@@ -69,7 +69,7 @@ class InstallerTests(unittest.TestCase):
         # The pack in the game directory wins over the remembered selection.
         self.assertTrue(win.addons['cap'].get()); self.assertFalse(win.addons['shop'].get())
         self.assertEqual(win.values['cap'].get(), '50')
-        self.assertEqual(win.addon_summary.text_value, '已选 1 / 6')
+        self.assertEqual(win.addon_summary.text_value, '已选 1 / 7')
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         self.assertEqual(win.reinstall_cta_btn.text_value, '重新安装 / 更新')
         self.assertFalse(win._addons_open)
@@ -77,7 +77,7 @@ class InstallerTests(unittest.TestCase):
         win.addons['shop'].set(True)
         self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
         self.assertEqual(win.reinstall_cta_btn.text_value, '启动游戏')
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 6 · 未应用')
+        self.assertEqual(win.addon_summary.text_value, '已选 2 / 7 · 未应用')
         win.addons['shop'].set(False)
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         win.values['cap'].set('100')
@@ -97,8 +97,8 @@ class InstallerTests(unittest.TestCase):
         saved = json.loads(settings.read_text(encoding='utf-8'))
         self.assertEqual(set(saved), {'game', 'addons', 'addon_values'})
         self.assertEqual(saved['addons'], {'building': False, 'cap': True, 'agent_ai': False, 'shop': False, 'ballistic': False,
-                                           'friendly_fire': False})
-        self.assertEqual(saved['addon_values'], {'cap_value': '100', 'agent_ai_value': '100'})
+                                           'friendly_fire': False, 'siege_supply': False})
+        self.assertEqual(saved['addon_values'], {'cap_value': '100', 'agent_ai_value': '100', 'siege_supply_value': '5'})
         self.assertEqual(win.logs[-1][:4], '已安装：')
         win._draw_badge(inst.InstallStatus('error', '游戏目录无效', 'x'))
         self.assertEqual(win.primary_cta_btn.text_value, '一键安装')
@@ -118,10 +118,15 @@ class InstallerTests(unittest.TestCase):
         inst, win, settings = self.window(inst.InstallStatus('info', '尚未安装', ''), settings=desktop)
         self.assertTrue(win.addons['building'].get()); self.assertTrue(win.addons['agent_ai'].get())
         self.assertFalse(win.addons['cap'].get())
-        self.assertEqual((win.values['cap'].get(), win.values['agent_ai'].get()), ('60', '80'))
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 6')
+        self.assertEqual((win.values['cap'].get(), win.values['agent_ai'].get(), win.values['siege_supply'].get()), ('60', '80', '5'))
+        self.assertEqual(win.addon_summary.text_value, '已选 2 / 7')
         self.assertEqual(win.primary_cta_btn.text_value, '一键安装')
         self.assertEqual(win.selected_addons(), {'building': True, 'agent_ai': True, 'agent_ai_value': 80.0})
+        win.addons['siege_supply'].set(True)
+        win.values['siege_supply'].set('8')
+        self.assertEqual(win.selected_addons(), {'building': True, 'agent_ai': True, 'agent_ai_value': 80.0,
+                                                 'siege_supply': True, 'siege_supply_value': 8.0})
+        win.addons['siege_supply'].set(False)
         with patch.object(win, 'destroy') as destroy:
             win.close()
             destroy.assert_called_once()
@@ -141,6 +146,53 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '0～100'):
             inst.parse_value('agent_ai', '101')
         self.assertEqual(inst.parse_value('cap', ' 12.5 '), 12.5)
+
+    def test_steam_library_discovery_and_async_deploy(self):
+        import time
+        import ingame_installer as inst
+        from trainer_core import discover_game, parse_library_folders
+
+        vdf_v2 = '''
+        "libraryfolders"
+        {
+            "0" { "path" "C:\\\\Program Files (x86)\\\\Steam" }
+            "1" { "path" "E:\\\\SteamLibrary" }
+        }
+        '''
+        self.assertEqual(parse_library_folders(vdf_v2), [r'C:\Program Files (x86)\Steam', r'E:\SteamLibrary'])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            steam1 = root / 'SteamMain'
+            steam2 = root / 'SecondDrive/SteamLibrary'
+            (steam1 / 'steamapps').mkdir(parents=True)
+            escaped = str(steam2).replace('\\', '\\\\')
+            (steam1 / 'steamapps/libraryfolders.vdf').write_text(f'"libraryfolders"\n{{\n"1" {{ "path" "{escaped}" }}\n}}\n', encoding='utf-8')
+            game_dir = steam2 / 'steamapps/common/CustomWH3Dir'
+            (game_dir / 'data').mkdir(parents=True)
+            (game_dir / 'Warhammer3.exe').write_bytes(b'exe')
+            (game_dir / 'data/db.pack').write_bytes(b'db')
+            (steam2 / 'steamapps/appmanifest_1142710.acf').write_text('"AppState"\n{\n\t"installdir"\t\t"CustomWH3Dir"\n}\n', encoding='utf-8')
+            found = discover_game(default='C:/nonexistent', roots=[steam1])
+            self.assertEqual(Path(found), game_dir.resolve())
+
+            inst_mod, win, settings = self.window(inst.InstallStatus('info', '尚未安装', ''), settings={'game': 'C:/bad'})
+            with patch.object(inst_mod, 'discover_game', return_value=found):
+                win.rediscover()
+            self.assertEqual(win.path.get(), found)
+
+            with patch.object(inst_mod, 'prepare_payload', side_effect=lambda *_: (time.sleep(0.08), b'payload')[1]), \
+                    patch.object(inst_mod, 'install', return_value=game_dir / 'data/zz_wh3_personal_trainer.pack'):
+                win.deploy(async_mode=True)
+                self.assertTrue(win._busy)
+                self.assertFalse(win.primary_cta_btn.enabled)
+                deadline = time.monotonic() + 3.0
+                while win._busy and time.monotonic() < deadline:
+                    win.update()
+                    time.sleep(0.02)
+            self.assertFalse(win._busy)
+            self.assertTrue(win.primary_cta_btn.enabled)
+            self.assertTrue(any('已安装：' in line for line in win.logs))
 
 
 if __name__ == '__main__':

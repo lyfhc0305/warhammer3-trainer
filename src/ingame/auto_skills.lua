@@ -1,14 +1,16 @@
--- Spends the skill points of the player's lords and heroes. The game's own add_skill
--- checks rank, parent skills and points as a click in the skill tree would, and
--- spends a real point; this file only picks the skill. Choices between options
--- (mounts, lores, god blessings) stay with the player, and the skills CA's AI calls
--- useless come last.
+-- Spends the skill points of the player's lords and heroes. The skill tree says what is
+-- open: Status 'active' is a skill the character may put points in (a rank-locked skill
+-- turns 'active' on the rank-up, never 'inactive'), and the next level must not be rank
+-- locked. add_skill then spends a real point the way CA's own start-up scripts do, with
+-- the engine's requirement check off, since this file has made it. Choices between
+-- options (mounts, lores, god blessings) stay with the player, and the skills CA's AI
+-- calls useless come last.
 local function create_auto_skills(env)
     local api, enabled, running, waiting, again, generation = {}, false, false, false, false, 0
     local data = env.data or {}
     local exclusive, useless = data.exclusive or {}, data.useless or {}
     -- A character whose picks keep failing is skipped; a run never loops forever.
-    local MAX_FAILURES, MAX_STEPS = 3, 400
+    local MAX_FAILURES, MAX_STEPS, ATTEMPTS = 3, 400, 5
     -- Runs happen at turn start and after battles, when lua_mod_log.txt is about to be
     -- emptied; the file keeps what they did.
     local trace = env.journal and env.journal('wh3pt_skills.log', 1024 * 1024)
@@ -22,6 +24,7 @@ local function create_auto_skills(env)
         if type(common) ~= 'table' or type(common.get_context_value) ~= 'function' then return nil end
         local ok, value = pcall(common.get_context_value, 'CcoCampaignCharacter', cqi, expression)
         if ok then return value end
+        return nil
     end
     -- Skills that can take a point now, best first: useful before useless, then left
     -- to right and top to bottom as the tree is drawn.
@@ -32,19 +35,27 @@ local function create_auto_skills(env)
         for i = 0, count - 1 do
             local path = 'SkillList.At(' .. i .. ')'
             local status = ask(cqi, path .. '.Status')
-            statuses[tostring(status)] = (statuses[tostring(status)] or 0) + 1
-            if status == 'available' then
+            if status == 'active' then
                 local key = ask(cqi, path .. '.Key')
                 local level, levels = ask(cqi, path .. '.Level'), ask(cqi, path .. '.TotalLevels')
-                if type(key) == 'string' and choices[key] then
-                    skipped = skipped + 1
-                elseif type(key) == 'string' and key ~= '' and not refused[key]
-                    and ask(cqi, path .. '.IsBackgroundSkill') == false
+                if type(level) == 'number' and type(levels) == 'number' and level >= levels then
+                    status = 'complete'
+                elseif ask(cqi, path .. '.IsBackgroundSkill') == false
                     and type(level) == 'number' and type(levels) == 'number' and level < levels then
-                    found[#found + 1] = {key = key, useless = useless[key] == true,
-                        x = tonumber(ask(cqi, path .. '.Indent')) or 0, y = tonumber(ask(cqi, path .. '.Tier')) or 0}
+                    local next_locked = ask(cqi, path .. '.NextLevelContext.IsLocked')
+                    if next_locked == true then
+                        status = 'locked_upgrade_rank'
+                    elseif next_locked ~= false then
+                        status = 'next_level_unread'
+                    elseif type(key) == 'string' and choices[key] then
+                        skipped = skipped + 1
+                    elseif type(key) == 'string' and key ~= '' and not refused[key] then
+                        found[#found + 1] = {key = key, path = path, level = level, useless = useless[key] == true,
+                            x = tonumber(ask(cqi, path .. '.Indent')) or 0, y = tonumber(ask(cqi, path .. '.Tier')) or 0}
+                    end
                 end
             end
+            statuses[tostring(status)] = (statuses[tostring(status)] or 0) + 1
         end
         table.sort(found, function(a, b)
             if a.useless ~= b.useless then return b.useless end
@@ -85,20 +96,25 @@ local function create_auto_skills(env)
         end
     end
     local step
-    -- add_skill lands between ticks; the point is judged spent only once it is gone.
-    local function await(run, item, key, points)
+    -- add_skill lands between ticks; judge it spent when the node level advances
+    -- or the available pool shrinks, retrying briefly if the engine tick has not yet committed.
+    local function await(run, item, skill, points, tries)
         env.callback(function()
             if run.token ~= generation then return end
             local ok = env.guard(function()
                 local now = ask(item.cqi, 'SkillPointsAvailable')
-                if type(now) == 'number' and now < points then
+                local now_lv = skill.path and ask(item.cqi, skill.path .. '.Level') or nil
+                if (type(now_lv) == 'number' and now_lv > skill.level)
+                    or (type(now) == 'number' and now < points) then
                     item.learned = item.learned + 1
                     run.learned = run.learned + 1
+                elseif tries > 1 then
+                    return await(run, item, skill, points, tries - 1)
                 else
-                    item.refused[key] = true
+                    item.refused[skill.key] = true
                     item.failures = item.failures + 1
                     run.failed = run.failed + 1
-                    log('not learned: ' .. key .. ' for character ' .. tostring(item.cqi)
+                    log('not learned: ' .. skill.key .. ' for character ' .. tostring(item.cqi)
                         .. ', points ' .. tostring(points) .. ' -> ' .. tostring(now))
                 end
                 step(run)
@@ -124,11 +140,12 @@ local function create_auto_skills(env)
                     log('cannot read the skill tree of character ' .. tostring(item.cqi))
                 elseif list[1] then
                     run.steps = run.steps + 1
-                    local key = list[1].key
-                    local ok, err = pcall(function() cm:add_skill(ch, key, false, false) end)
+                    local skill = list[1]
+                    local key = skill.key
+                    local ok, err = pcall(function() cm:add_skill(ch, key, true, false) end)
                     log((ok and 'add_skill ' or 'add_skill failed ') .. key .. ' for character ' .. tostring(item.cqi)
                         .. (ok and '' or (': ' .. tostring(err))))
-                    return await(run, item, key, points)
+                    return await(run, item, skill, points, ok and ATTEMPTS or 1)
                 else
                     run.left = run.left + 1
                     log('character ' .. tostring(item.cqi) .. ' keeps ' .. points .. ' points; '

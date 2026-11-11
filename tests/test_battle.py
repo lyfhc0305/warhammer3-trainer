@@ -757,8 +757,8 @@ class BattleTests(BattleCase):
             runtime.ui()
             panel=self.g.widgets.wh3pt_battle_panel
             self.assertEqual(self.g.widgets.wh3pt_battle_open.w,int(112*scale))
-            self.assertEqual((panel.w,panel.h),(int(336*scale),int(262*scale)))
-            self.assertLess(panel.h/height,0.25)
+            self.assertEqual((panel.w,panel.h),(int(368*scale),int(372*scale)))
+            self.assertLess(panel.h/height,0.35)
             self.assertTrue(self.g.widgets.wh3pt_battle_probe.dead)
 
     def test_battle_panel_scale_falls_back_without_text_measurement(self):
@@ -924,6 +924,105 @@ class BattleTests(BattleCase):
         launcher.MoveTo(launcher,700,300)
         self.click('open');self.click('open')
         self.assertEqual((status.x-panel.x,status.y-panel.y),offset)
+
+    def test_section_cards_and_status_dot_reflect_active_busy_and_danger_states(self):
+        from build_ingame import mock_font_lua, UI_MARGINS, PLAIN_CARDS
+        self.lua.execute(mock_font_lua())
+        self.api.start(); self.g.timers['wh3pt_battle_ui']()
+        self.assertEqual(self.g.widgets.wh3pt_battle_header_bg.state, 'rail_bg')
+        self.assertEqual(self.g.widgets.wh3pt_battle_logo.state, 'logo')
+        self.assertEqual(self.g.widgets.wh3pt_battle_footer_bg.state, 'rail_bg')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status_dot.state, 'ok_dot')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status.state, 'muted')
+
+        # Supply section card toggles between active and enabled gold
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_supply.state, 'active')
+        self.assertEqual(self.g.widgets.wh3pt_battle_sec_supply.state, 'section')
+        self.click('mode')  # inherit -> on
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_supply.state, 'enabled')
+        self.assertEqual(self.g.widgets.wh3pt_battle_sec_supply.state, 'accent_sm')
+        self.click('mode')  # on -> off
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_supply.state, 'active')
+
+        # Magic section card toggles between active and enabled gold
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_magic.state, 'active')
+        self.click('magic')
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_magic.state, 'enabled')
+        self.assertEqual(self.g.widgets.wh3pt_battle_sec_magic.state, 'accent_sm')
+        self.click('magic')
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_magic.state, 'active')
+
+        # AI section card lights up on mode or hotkey capture
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_ai.state, 'active')
+        self.click('general')
+        self.assertEqual(self.g.widgets.wh3pt_battle_card_ai.state, 'enabled')
+        self.assertEqual(self.g.widgets.wh3pt_battle_sec_ai.state, 'accent_sm')
+
+        # Pending readback shows busy_dot; completion returns ok_dot; error shows danger_dot
+        self.api.action('heal')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status_dot.state, 'busy_dot')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status.state, 'accent_sm')
+        self.g.flush_battle()
+        self.assertEqual(self.g.widgets.wh3pt_battle_status_dot.state, 'ok_dot')
+
+        self.g.player_army.current = 5
+        self.g.player_army.reject = True
+        self.api.action('magic')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status_dot.state, 'danger_dot')
+        self.assertEqual(self.g.widgets.wh3pt_battle_status.state, 'danger')
+
+        # 9-slice margin check across all battle widgets at 2.0x scale
+        self.g.screen_width, self.g.screen_height, self.g.text_scale = 3840, 2160, 2.0
+        other = self.module.new(self.g.bm)
+        other.ui()
+        for w in self.g.widgets.values():
+            if w.id.startswith('wh3pt_battle_') and not w.dead:
+                kind = (w.template or '').rsplit('/', 1)[-1]
+                if kind == 'card' and w.state not in PLAIN_CARDS:
+                    margin = 20 if w.state == 'panel_bg' else UI_MARGINS['box']
+                    self.assertGreaterEqual(min(w.w, w.h), 2 * margin * 1.6, (w.id, w.state))
+                elif kind == 'button':
+                    self.assertGreaterEqual(min(w.w, w.h), 2 * UI_MARGINS['box'] * 1.6, (w.id, w.state))
+
+    def test_independent_panel_drag_clamps_persists_and_redocks_on_launcher_move(self):
+        self.api.start(); self.g.timers['wh3pt_battle_ui']()
+        launcher = self.g.widgets.wh3pt_battle_open
+        panel = self.g.widgets.wh3pt_battle_panel
+        self.assertTrue(panel.moveable)
+        self.click('open')
+        self.assertTrue(panel.visible)
+
+        # Drag panel past bottom-right corner -> clamped and saved
+        panel.MoveTo(panel, 9999, 9999)
+        self.g.core.trigger_event(self.g.core, 'ComponentMoved', self.lua.table_from({'string': 'wh3pt_battle_panel'}))
+        expected_x = self.g.screen_width - panel.w
+        expected_y = self.g.screen_height - panel.h
+        self.assertEqual((panel.x, panel.y), (expected_x, expected_y))
+        self.assertEqual(self.g.svr.wh3pt_battle_panel, f'{expected_x},{expected_y}')
+
+        # Close and reopen: stays at custom dragged position, and survives into next battle
+        self.click('open'); self.click('open')
+        self.assertEqual((panel.x, panel.y), (expected_x, expected_y))
+        other = self.module.new(self.g.bm)
+        other.ui()
+        self.assertEqual((self.g.widgets.wh3pt_battle_panel.x, self.g.widgets.wh3pt_battle_panel.y), (expected_x, expected_y))
+
+        # Dragging the launcher resets custom panel offset back under the launcher
+        launcher.MoveTo(launcher, 600, 120)
+        self.click('open')  # registers launcher drop
+        self.assertEqual(panel.y, 120 + launcher.h + 4)
+        self.assertEqual(self.g.svr.wh3pt_battle_panel, '')
+
+    def test_long_dynamic_text_truncates_cleanly_and_keeps_help_tooltip(self):
+        from build_ingame import mock_font_lua
+        self.lua.execute(mock_font_lua())
+        self.lua.execute("common = {get_context_value = function() return 'Ctrl + Shift + Alt + SuperLongCustomShortcutKeyName' end}")
+        self.api.start(); self.g.timers['wh3pt_battle_ui']()
+        key_btn = self.g.widgets.wh3pt_battle_general_key
+        self.assertTrue(key_btn.text.endswith('…'))
+        self.assertLessEqual(self.g.measure_text(key_btn.text, 12), key_btn.w)
+        self.assertIn('SuperLongCustomShortcutKeyName', key_btn.tooltip)
+        self.assertIn('保存视角 5', key_btn.tooltip)
 
 
 class GeneralPanelTests(BattleCase):
@@ -1181,14 +1280,12 @@ class GeneralPanelTests(BattleCase):
         self.open_panel()
         self.g.common.selected[self.g.own.id] = True
 
-    def test_the_hotkey_says_why_it_does_nothing_in_a_walled_siege(self):
+    def test_the_hotkey_hands_units_over_in_a_walled_siege(self):
         self.g.siege = True
         self.g.battle_type = 'settlement_standard'
         self.hotkey_panel()
         self.press('camera_bookmark_save0')
-        self.assertFalse(self.api.general.managed(self.g.own.id))
-        self.assertIn('原生 AI', self.api.status()[0])
-        self.assertEqual(self.g.widgets.wh3pt_battle_open.text, '城墙战不托管')
+        self.assertTrue(self.api.general.managed(self.g.own.id))
 
     def test_a_settlement_without_walls_is_no_walled_siege(self):
         self.g.siege = True
@@ -1464,6 +1561,215 @@ class GeneralPanelTests(BattleCase):
         self.g.own.men = 10
         self.api.action('revive')
         self.assertGreater(self.g.own.men, 10)
+
+    def test_cooldown_and_fatigue_never_leave_native_planner_units_orphaned(self):
+        self.battlefield()
+        self.lua.execute('''
+            siege = true; battle_type = 'settlement_standard'
+            own.spells = {'fireball'}; ordinary.spells = {'buff'}
+            function own:is_player_controlled() return not self.ai_controlled end
+            planner_units = {}
+            local planner_obj = {
+                add_units = function(_, u) u.ai_controlled = true; planner_units[u.id] = true end,
+                remove_units = function(_, u) u.ai_controlled = false; planner_units[u.id] = nil end,
+            }
+            function bm:get_player_alliance()
+                return {armies = function() return collection(battle_armies) end,
+                    is_attacker = function() return true end,
+                    create_ai_unit_planner = function() return planner_obj end}
+            end
+            local create = player_army.create_unit_controller
+            function player_army:create_unit_controller()
+                local uc = create(self)
+                local rel = uc.release_control
+                function uc:release_control()
+                    if self.unit then planner_units[self.unit.id] = nil end
+                    rel(self)
+                end
+                return uc
+            end
+        ''')
+        self.publish_campaign_magic()
+        self.g.svr.wh3pt_vigour_enabled = True
+        self.open_panel()
+        self.g.common.selected[self.g.own.id] = True
+        self.click('general_pick')  # hand `own` to ai_unit_planner, keep `ordinary` manual
+        self.g.timers.wh3pt_battle_general()
+        self.assertTrue(self.g.planner_units[self.g.own.id])
+        self.assertIsNone(self.g.planner_units[self.g.ordinary.id])
+
+        # Cooldown refresh skips planned `own` (preserving planner control) while refreshing manual `ordinary`.
+        self.g.timers.wh3pt_battle_magic()
+        self.assertTrue(self.g.planner_units[self.g.own.id])
+        self.assertEqual(self.g.ordinary.cooldowns['buff'], 0)
+
+        # One-shot fatigue clear releases control on fatigued `own`, marks it unplanned, and the next tick re-adopts it.
+        self.g.own.fatigue = 'threshold_tired'
+        self.api.fatigue_tick()
+        self.assertEqual(self.g.own.fatigue, 'threshold_fresh')
+        self.assertFalse(self.api.general.planned(self.g.own))
+        self.g.timers.wh3pt_battle_general()
+        self.assertTrue(self.g.planner_units[self.g.own.id])
+        self.assertTrue(self.api.general.planned(self.g.own))
+
+    def test_battle_ui_survives_boolean_text_dimensions_docks_top_right_and_opens_via_click_or_f9(self):
+        self.lua.execute('''
+            local orig_create = root.CreateComponent
+            local function patch_dims(comp)
+                local orig_td = comp.TextDimensions
+                function comp:TextDimensions()
+                    local w, h = orig_td(self)
+                    return w, h, true
+                end
+                local cc = comp.CreateComponent
+                function comp:CreateComponent(name, path)
+                    return patch_dims(cc(self, name, path))
+                end
+                return comp
+            end
+            patch_dims(root)
+        ''')
+        self.api.start()
+        self.g.timers.wh3pt_battle_ui()
+        launcher = self.g.widgets.wh3pt_battle_open
+        panel = self.g.widgets.wh3pt_battle_panel
+        self.assertIsNotNone(launcher)
+        self.assertIsNotNone(panel)
+        self.assertTrue(launcher.moveable)
+        self.assertTrue(panel.moveable)
+        self.assertGreater(launcher.x, 1000)
+        self.assertFalse(panel.visible)
+        self.assertEqual(self.g.widgets.wh3pt_battle_status_dot.state, 'ok_dot')
+        self.assertNotIn('操作失败', self.api.status()[0])
+
+        self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_open'})")
+        self.assertTrue(panel.visible)
+        self.lua.execute("core:trigger_event('ShortcutTriggered', {string='camera_bookmark_view0'})")
+        self.assertFalse(panel.visible)
+        self.lua.execute("core:trigger_event('ShortcutTriggered', {string='script_F9'})")
+        self.assertTrue(panel.visible)
+
+    def test_battle_panel_drag_holds_dropped_position_and_ignores_hidden_moves(self):
+        self.api.start()
+        self.g.timers.wh3pt_battle_ui()
+        panel = self.g.widgets.wh3pt_battle_panel
+        # Programmatic move while hidden must not save panel coordinates.
+        panel.MoveTo(panel, 220, 180)
+        self.lua.execute("core:trigger_event('ComponentMoved', {string='wh3pt_battle_panel'})")
+        self.assertIsNone(self.g.svr.wh3pt_battle_panel)
+
+        # Open panel, drag to (300, 160), simulate engine snap-back on release, and verify hold.
+        self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_open'})")
+        self.assertTrue(panel.visible)
+        orig_x, orig_y = panel.x, panel.y
+        self.lua.execute("core:trigger_event('ComponentMouseOn', {string='wh3pt_battle_panel'})")
+        panel.dragged = True
+        panel.MoveTo(panel, 300, 160)
+        self.g.timers.wh3pt_battle_watch()
+        panel.dragged = False
+        panel.MoveTo(panel, orig_x, orig_y)  # engine snaps back on drop
+        self.g.timers.wh3pt_battle_watch()
+        self.assertEqual((panel.x, panel.y), (300, 160))
+        self.assertEqual(self.g.svr.wh3pt_battle_panel, '300,160')
+
+    def test_siege_battle_displays_live_player_defender_supplies_and_rate(self):
+        self.g.GENERAL_DATA.siege_supply_rate = 5
+        self.lua.execute('''
+            siege_supplies = 501500
+            function player_army:has_currency(kind) return kind == 'supplies_currency' end
+            function player_army:currency_amount(kind)
+                assert(kind == 'supplies_currency')
+                return siege_supplies
+            end
+        ''')
+        other = self.module.new(self.g.bm)
+        other.start()
+        self.g.timers.wh3pt_battle_ui()
+        self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_open'})")
+        sec = self.g.widgets.wh3pt_battle_sec_supply
+        self.assertEqual(sec.text, '兵力与补给 · 守城补给 501500 (5x)')
+        self.g.siege_supplies = 502250
+        other.tick(False)
+        self.assertEqual(sec.text, '兵力与补给 · 守城补给 502250 (5x)')
+
+    def test_locked_control_group_unit_does_not_pause_cooldown_fatigue_or_silence(self):
+        self.publish_campaign_magic()
+        self.g.svr.wh3pt_vigour_enabled = True
+        self.lua.execute('''
+            own.spells = {'wh_main_spell_fire_fireball'}
+            ordinary.spells = {'wh_main_spell_fire_flaming_sword'}
+            own.fatigue = 'threshold_winded'
+            ordinary.fatigue = 'threshold_winded'
+            local locked_summon = make_unit(40, false)
+            locked_summon.key = 'skeletons_summoned'
+            local free_summon = make_unit(41, false)
+            free_summon.key = 'skeletons_summoned'
+            enemy_army.items = {enemy}
+            locked_summon.owner_army = enemy_army
+            free_summon.owner_army = enemy_army
+            own.in_locked_group = true
+            locked_summon.in_locked_group = true
+            for _, army in ipairs({player_army, enemy_army}) do
+                local orig = army.create_unit_controller
+                function army:create_unit_controller()
+                    local uc = orig(self)
+                    local orig_add = uc.add_units
+                    function uc:add_units(u)
+                        if u.in_locked_group then error('unit is in another group') end
+                        return orig_add(self, u)
+                    end
+                    return uc
+                end
+            end
+            function spawn_summons()
+                enemy_army.items = {enemy, locked_summon, free_summon}
+            end
+        ''')
+        self.api.start()
+        self.api.action('silence')
+        self.g.spawn_summons()
+        self.g.timers.wh3pt_battle_revival()
+        self.g.timers.wh3pt_battle_magic()
+        self.api.silence_tick()
+        self.assertEqual(self.api.magic_state(), (True, True))
+        self.assertTrue(self.api.fatigue_state()[0])
+        self.assertTrue(self.api.silence_state()[0])
+        self.assertEqual(self.g.ordinary.cooldowns['wh_main_spell_fire_flaming_sword'], 0)
+        self.assertEqual(self.g.ordinary.fatigue, 'threshold_fresh')
+        self.assertEqual(self.g.enemy_army['items'][3].men, 0)
+        self.assertEqual(self.g.enemy_army['items'][2].men, 50)
+        self.assertNotIn('已暂停', self.api.status()[0])
+
+    def test_component_moved_during_active_drag_and_settle_does_not_overwrite_drop_position(self):
+        self.api.start()
+        self.g.timers.wh3pt_battle_ui()
+        panel = self.g.widgets.wh3pt_battle_panel
+        self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_open'})")
+        orig_x, orig_y = panel.x, panel.y
+        self.lua.execute("core:trigger_event('ComponentMouseOn', {string='wh3pt_battle_header'})")
+        panel.dragged = True
+        panel.MoveTo(panel, 360, 210)
+        self.g.timers.wh3pt_battle_watch()
+        panel.dragged = False
+        # Engine snaps back and fires ComponentMoved before settle completes.
+        panel.MoveTo(panel, orig_x, orig_y)
+        self.lua.execute("core:trigger_event('ComponentMoved', {string='wh3pt_battle_panel'})")
+        self.g.timers.wh3pt_battle_watch()
+        self.assertEqual((panel.x, panel.y), (360, 210))
+        self.assertEqual(self.g.svr.wh3pt_battle_panel, '360,210')
+
+    def test_survival_battle_omits_siege_supply_rate_tag(self):
+        self.g.GENERAL_DATA.siege_supply_rate = 5
+        self.g.battle_type = 'survival'
+        self.lua.execute('''
+            function player_army:has_currency(kind) return kind == 'supplies_currency' end
+            function player_army:currency_amount(kind) return 3200 end
+        ''')
+        other = self.module.new(self.g.bm)
+        other.start()
+        self.g.timers.wh3pt_battle_ui()
+        self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_open'})")
+        self.assertEqual(self.g.widgets.wh3pt_battle_sec_supply.text, '兵力与补给 · 补给 3200')
 
 
 if __name__ == '__main__':

@@ -9,14 +9,32 @@ CATALOG_TABLES = frozenset({
     'mercenary_pool_to_groups_junctions_tables', 'mercenary_unit_groups_tables', 'faction_to_mercenary_set_junctions_tables',
     'land_units_tables', 'unit_variants_tables', 'melee_weapons_tables', 'ui_unit_groupings_tables', 'ui_unit_group_parents_tables',
 })
-SOURCE_TABLES = CATALOG_TABLES | {'unit_set_to_unit_junctions_tables', 'campaign_mercenary_unit_character_level_restrictions_tables'}
+ROR_JUNCTION_FIELDS = {
+    'main_units_tables': 'unit',
+    'unit_set_to_unit_junctions_tables': 'unit_record',
+    'campaign_map_attrition_unit_immunities_tables': 'unit',
+    'unit_purchasable_effect_sets_tables': 'unit',
+    'unit_missile_weapon_junctions_tables': 'unit',
+    'effect_bonus_value_unit_record_junctions_tables': 'unit_record_key',
+    'main_unit_ownership_content_pack_junctions_tables': 'main_unit',
+    'ui_unit_bullet_point_unit_overrides_tables': 'unit_key',
+    'unit_banner_unit_height_offsets_tables': 'unit_record',
+}
+CAP_BONUS_IDS = frozenset({'unit_cap', 'faction_mercenary_cap_mod'})
+SOURCE_TABLES = CATALOG_TABLES | set(ROR_JUNCTION_FIELDS) | {
+    'effect_bonus_value_missile_weapon_junctions_tables',
+    'campaign_mercenary_unit_character_level_restrictions_tables',
+}
 
 
 def chinese_labels(game):
     labels = {}
     path = Path(game) / 'data/local_cn.pack'
     if not path.is_file():
-        return labels
+        fallbacks = sorted((Path(game) / 'data').glob('local_*.pack'))
+        if not fallbacks:
+            return labels
+        path = fallbacks[0]
     for data in read_pack(path, lambda n: n.endswith('.loc')).values():
         if data[:6] != b'\xff\xfeLOC\x00':
             raise ValueError('Unsupported localisation header')
@@ -85,10 +103,10 @@ def strategic_catalog(game):
                               faction='wh3_dlc29_nag_host_of_nagash' if regional else None,
                               icon='ui/skins/default/' + row['optional_icon_path']))
     sigil_icon = 'ui/skins/default/dlc29_nag_black_pyramid/icon_mystic_sigil.png'
-    assert sigil_icon in images, 'Missing native mystic sigil icon'
-    resources.append(dict(id='wh3_dlc29_pyramid_initiative_set', kind='sigils',
-                          label='可强化符印', min=0, max=10000,
-                          faction='wh3_dlc29_nag_host_of_nagash', icon=sigil_icon))
+    if sigil_icon in images:
+        resources.append(dict(id='wh3_dlc29_pyramid_initiative_set', kind='sigils',
+                              label='可强化符印', min=0, max=10000,
+                              faction='wh3_dlc29_nag_host_of_nagash', icon=sigil_icon))
     groups = {r['key']: r['unit_record'] for r in tables['mercenary_unit_groups_tables']}
     pools = {r['key'] for r in tables['mercenary_pools_tables'] if r['ui_recruitment_info'] == 'renown'}
     pool_factions = {}
@@ -144,10 +162,31 @@ def strategic_catalog(game):
                               eligibility=eligibility.get(row['unit'], [])))
     # An encounter's boss shares its name with the regiment the player really gets, and no
     # script ever grants it. It stays on the elite page as a choice, not as a second card.
-    regiments = {u['label'] for u in units if u['label'] and not u['id'].endswith('_boss')}
+    regiments = {u['label'] for u in units if u['label'] and not u['id'].endswith(('_boss', '_mp'))}
     for unit in units:
-        if unit['id'].endswith('_boss') and unit['label'] in regiments:
+        if unit['id'].endswith(('_boss', '_mp')) and unit['label'] in regiments:
             unit['eligibility'] = []
+            unit['label'] = unit['label'] + (' · 首领版' if unit['id'].endswith('_boss') else ' · 遭遇战版')
+
+    race_labels = {
+        '_bst_': '野兽人', '_sla_': '色孽', '_chs_': '混沌勇士', '_woc_': '混沌勇士',
+        '_kho_': '恐虐', '_nor_': '诺斯卡', '_nur_': '纳垢', '_tze_': '奸奇',
+        '_dae_': '混沌恶魔', '_chd_': '混沌矮人', '_emp_': '帝国', '_dwf_': '矮人',
+        '_hef_': '高等精灵', '_def_': '黑暗精灵', '_wef_': '木精灵', '_lzd_': '蜥蜴人',
+        '_skv_': '斯卡文鼠人', '_vmp_': '吸血鬼伯爵', '_cst_': '吸血鬼海岸',
+        '_tmb_': '古墓王', '_grn_': '绿皮', '_brt_': '巴托尼亚', '_cth_': '震旦',
+        '_ksl_': '基斯里夫', '_ogr_': '食人魔', '_nag_': '纳迦什',
+    }
+    label_counts = {}
+    for unit in units:
+        if unit['label']:
+            label_counts[unit['label']] = label_counts.get(unit['label'], 0) + 1
+    for unit in units:
+        if label_counts.get(unit['label'], 0) > 1:
+            suffix = next((name for tok, name in race_labels.items() if tok in unit['id']), '')
+            if suffix:
+                unit['label'] = f"{unit['label']} · {suffix}"
+
     return dict(resources=sorted(resources, key=lambda r: r['id']), units=sorted(units, key=lambda r: r['id']))
 
 
@@ -161,28 +200,66 @@ def native_recruitment_files(game, strategic):
     keys = {u['id']: u['native_key'] for u in strategic['units']}
     # unit_variants.unit references LAND units. Our main units reuse the native
     # land_unit, so their native variants are already available; do not clone them.
-    wanted = {'main_units_tables', 'unit_set_to_unit_junctions_tables'}
-    result, grouped = {}, {}
-    for name, data in read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in wanted).items():
+    wanted = set(ROR_JUNCTION_FIELDS) | {'effect_bonus_value_missile_weapon_junctions_tables'}
+    raw_by_table = {t: [] for t in wanted}
+    versions = {}
+    for name, data in sorted(read_pack(
+        Path(game) / 'data/db.pack',
+        lambda n: n.startswith('db\\') and n.split('\\')[1] in wanted,
+    ).items()):
         table = name.split('\\')[1]
         version, rows = decode(table, data)
+        if table in versions:
+            assert versions[table] == version, 'Conflicting native table versions'
+        else:
+            versions[table] = version
+        raw_by_table[table].extend(rows)
+
+    used_mw_ids = {r['id'] for r in raw_by_table['unit_missile_weapon_junctions_tables']}
+    next_mw_id = 1_910_000_000
+    mw_id_map = {}
+
+    result = {}
+    for table, field in ROR_JUNCTION_FIELDS.items():
+        if table not in versions:
+            continue
         cloned = []
-        for row in rows:
-            field = 'unit_record' if table == 'unit_set_to_unit_junctions_tables' else 'unit'
+        for row in raw_by_table[table]:
             if row[field] not in keys:
+                continue
+            if table == 'effect_bonus_value_unit_record_junctions_tables' and row['bonus_value_id'] in CAP_BONUS_IDS:
                 continue
             copy = dict(row)
             copy[field] = keys[row[field]]
             if table == 'main_units_tables':
                 copy.update(campaign_cap=-1, additional_building_requirement=None, resource_requirement=None)
+            elif table == 'unit_missile_weapon_junctions_tables':
+                while next_mw_id in used_mw_ids:
+                    next_mw_id += 1
+                assert next_mw_id <= 2_147_483_647, 'Missile weapon junction ID overflow'
+                used_mw_ids.add(next_mw_id)
+                mw_id_map[row['id']] = next_mw_id
+                copy['id'] = next_mw_id
+                next_mw_id += 1
             cloned.append(copy)
-        if table in grouped:
-            assert grouped[table][0] == version, 'Conflicting native table versions'
-            grouped[table][1].extend(cloned)
-        else:
-            grouped[table] = (version, cloned)
-    for table, (version, cloned) in grouped.items():
-        result['db\\' + table + '\\wh3pt_native_ror'] = encode(table, version, cloned)
+        if cloned or table in ('main_units_tables', 'unit_set_to_unit_junctions_tables'):
+            result['db\\' + table + '\\wh3pt_native_ror'] = encode(table, versions[table], cloned)
+
+    if mw_id_map and 'effect_bonus_value_missile_weapon_junctions_tables' in versions:
+        mw_effects = []
+        for row in raw_by_table['effect_bonus_value_missile_weapon_junctions_tables']:
+            new_id = mw_id_map.get(row['missile_weapon_junction'])
+            if new_id is not None:
+                copy = dict(row)
+                copy['missile_weapon_junction'] = new_id
+                mw_effects.append(copy)
+        if mw_effects:
+            result['db\\effect_bonus_value_missile_weapon_junctions_tables\\wh3pt_native_ror'] = encode(
+                'effect_bonus_value_missile_weapon_junctions_tables',
+                versions['effect_bonus_value_missile_weapon_junctions_tables'],
+                mw_effects,
+            )
+
     result['db\\mercenary_unit_groups_tables\\wh3pt_native_ror'] = encode('mercenary_unit_groups_tables', table_version(game, 'mercenary_unit_groups_tables'), [
         dict(key=k, unit_record=k, chance_to_replenish=0, max_count=0,
              max_replenish_per_turn=0, use_partial_replenishment=False, ui_order=i)
@@ -202,7 +279,7 @@ def validate_native_recruitment_files(game, files):
     Binary round trips alone cannot detect main-unit vs land-unit reference errors.
     Unchanged native fields retain the source game's references.
     """
-    wanted = {'main_units_tables', 'land_units_tables', 'unit_variants_tables'}
+    wanted = {'main_units_tables', 'land_units_tables', 'unit_variants_tables', 'unit_missile_weapon_junctions_tables'}
     base = {t: [] for t in wanted}
     for name, data in read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in wanted).items():
         base[name.split('\\')[1]].extend(decode(name.split('\\')[1], data)[1])
@@ -220,12 +297,33 @@ def validate_native_recruitment_files(game, files):
         'unit_set_to_unit_junctions_tables': ('unit_record', main),
         'mercenary_unit_groups_tables': ('unit_record', main),
         'campaign_mercenary_unit_character_level_restrictions_tables': ('unit', main),
+        'campaign_map_attrition_unit_immunities_tables': ('unit', main),
+        'unit_purchasable_effect_sets_tables': ('unit', main),
+        'unit_missile_weapon_junctions_tables': ('unit', main),
+        'effect_bonus_value_unit_record_junctions_tables': ('unit_record_key', main),
+        'main_unit_ownership_content_pack_junctions_tables': ('main_unit', main),
+        'ui_unit_bullet_point_unit_overrides_tables': ('unit_key', main),
+        'unit_banner_unit_height_offsets_tables': ('unit_record', main),
     }
     for table, (field, targets) in links.items():
         for row in generated.get(table, []):
             value = row[field]
             if value is not None and value not in targets:
                 raise ValueError(f'{table}.{field}: missing referenced record {value}')
+    for row in generated.get('effect_bonus_value_unit_record_junctions_tables', []):
+        if row['bonus_value_id'] in CAP_BONUS_IDS:
+            raise ValueError('Cloned RoR must not inherit unit cap bonus: ' + row['bonus_value_id'])
+    base_mw_ids = {r['id'] for r in base['unit_missile_weapon_junctions_tables']}
+    gen_mw_ids = [r['id'] for r in generated.get('unit_missile_weapon_junctions_tables', [])]
+    if len(gen_mw_ids) != len(set(gen_mw_ids)):
+        raise ValueError('Duplicate generated missile weapon junction IDs')
+    for mid in gen_mw_ids:
+        if mid in base_mw_ids or not (0 < mid <= 2_147_483_647):
+            raise ValueError(f'Invalid or colliding missile weapon junction ID: {mid}')
+    gen_mw_set = set(gen_mw_ids)
+    for row in generated.get('effect_bonus_value_missile_weapon_junctions_tables', []):
+        if row['missile_weapon_junction'] not in gen_mw_set:
+            raise ValueError(f"Missing missile_weapon_junction target: {row['missile_weapon_junction']}")
     for row in generated.get('main_units_tables', []):
         if row['land_unit'] not in variants:
             raise ValueError('Missing native default land-unit variant: ' + row['land_unit'])

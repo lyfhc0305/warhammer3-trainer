@@ -5,12 +5,14 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from attributes import ATTRIBUTES
+from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, SIEGE_SUPPLY_RATE_RANGE
 from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, VERSION, Options,
-                          atomic_write, install, uninstall, game_path, owned)
+                          atomic_write, discover_game, install, uninstall, game_path, owned)
 from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, manifest_addons
 from pack_io import read_pack, db_header
 import ui_kit as ui
@@ -25,6 +27,7 @@ ADDON_SPECS = [
     ('shop', '基斯里夫祈祷神器奖励', '支持军队／行省四神祈祷，启动时获神器；保留原生消耗与效果'),
     ('ballistic', '旧版全局弹道 / 爆炸覆盖', '兼容移植旧数值，含加强/削弱且影响敌方；旧独有键跳过'),
     ('friendly_fire', '关闭友军伤害', '弹丸、爆炸和漩涡不再伤自己人，也影响敌方；治疗不受影响，数值不变'),
+    ('siege_supply', '守城补给增长倍速', '按倍数调整守城与次级城镇战实时补给增速，守方同效（攻城时敌方守军同样加速；仅我方生效请在战役 F9 开启「守城防御补给」）'),
 ]
 ADDON_NAMES = {key: title for key, title, _ in ADDON_SPECS}
 assert tuple(ADDON_NAMES) == ADDON_KEYS
@@ -47,6 +50,8 @@ ADDON_VALUE_SPECS = {
     'cap': ValueSpec(ADDON_VALUES['cap'], '倍数', '倍', *CAP_VALUE_RANGE, Options.cap_value, 5, width=9),
     'agent_ai': ValueSpec(ADDON_VALUES['agent_ai'], '减益', ATTRIBUTES['agent_ai'][6],
                           0, ATTRIBUTES['agent_ai'][4], ATTRIBUTES['agent_ai'][5], 5),
+    'siege_supply': ValueSpec(ADDON_VALUES['siege_supply'], '倍速', '倍',
+                              *SIEGE_SUPPLY_RATE_RANGE, DEFAULT_SIEGE_SUPPLY_RATE, 1, width=7),
 }
 
 
@@ -91,8 +96,11 @@ def prepare_payload(game, addons=None, package=BUNDLE):
 
     addons: {key: True, ...} for the chosen modules, plus 'cap_value' / 'agent_ai_value'.
     """
-    if not addons and check_compatibility(game_path(game), package).usable:
-        return verify_game(game, package)
+    if not addons and Path(package).is_file():
+        comp = check_compatibility(game_path(game), package)
+        recorded = manifest_addons(comp.manifest)
+        if comp.usable and comp.manifest.get('trainer_version') == VERSION and not (recorded and recorded['enabled']):
+            return verify_game(game, package)
     from build_ingame import build_ingame
     return verify_game(game, build_ingame(game, addons=addons or None, local_dir=REFERENCE)[0])
 
@@ -213,8 +221,9 @@ class Installer(tk.Tk):
         self.logs = []
         self.status = InstallStatus('info', '正在检查…', '')
         self._synced_path = None
+        self._busy = False
         settings = load_settings()
-        self.path = tk.StringVar(value=settings['game'] or GAME)
+        self.path = tk.StringVar(value=settings['game'] or discover_game())
         self.addons = {k: tk.BooleanVar(value=settings['addons'][k]) for k, _, _ in ADDON_SPECS}
         self.values = {k: tk.StringVar(value=settings['addon_values'].get(spec.key, ui.fmt_number(spec.default)))
                        for k, spec in ADDON_VALUE_SPECS.items()}
@@ -252,7 +261,8 @@ class Installer(tk.Tk):
         self.primary_cta_btn.pack(side='left')
         self.reinstall_cta_btn = ui.Button(self.hero.actions, '验证安装', self.verify_only, variant='secondary', size='lg')
         self.reinstall_cta_btn.pack(side='left', padx=(px(10), 0))
-        ui.Button(self.hero.actions, '卸载', self.remove, variant='ghost', size='lg').pack(side='left', padx=(px(6), 0))
+        self.uninstall_btn = ui.Button(self.hero.actions, '卸载', self.remove, variant='ghost', size='lg')
+        self.uninstall_btn.pack(side='left', padx=(px(6), 0))
 
         ui.section_title(body, '使用步骤').pack(fill='x', pady=(px(22), px(8)))
         ui.steps_row(body).pack(fill='x')
@@ -302,8 +312,8 @@ class Installer(tk.Tk):
         entry = tk.Entry(field, textvariable=self.path, bd=0, relief='flat', bg=THEME['input_bg'], fg=THEME['ink'],
                          insertbackground=THEME['gold'], font=ui.font(self, 'body'), highlightthickness=0)
         entry.pack(fill='x', padx=px(10), pady=px(8))
-        entry.bind('<FocusOut>', lambda *_: self.refresh_status())
-        entry.bind('<Return>', lambda *_: self.refresh_status())
+        entry.bind('<FocusOut>', lambda *_: not self._busy and self.refresh_status())
+        entry.bind('<Return>', lambda *_: not self._busy and self.refresh_status())
         ui.label(self._path_body, '需包含 Warhammer3.exe 与 data/db.pack', 'sm', anchor='w').pack(fill='x')
 
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -402,14 +412,24 @@ class Installer(tk.Tk):
         self.logs.append(msg)
 
     def browse(self):
+        if self._busy:
+            return
         path = filedialog.askdirectory(initialdir=self.path.get())
         if path:
+            p = Path(path)
+            if p.name.lower() == 'data' and (p.parent / 'Warhammer3.exe').is_file():
+                path = str(p.parent)
             self.path.set(path)
             self.refresh_status()
 
     def rediscover(self):
-        self.path.set(GAME)
+        if self._busy:
+            return
+        found = discover_game()
+        self.path.set(found)
         self.refresh_status()
+        if self.status.kind != 'error':
+            self.log('自动定位游戏目录：' + found)
 
     def refresh_status(self):
         path = self.path.get()
@@ -427,14 +447,24 @@ class Installer(tk.Tk):
                       {spec.key: self.values[key].get() for key, spec in ADDON_VALUE_SPECS.items()})
 
     def close(self):
+        if self._busy:
+            messagebox.showinfo('正在安装', '正在后台编译并写入修改器包，请等待完成后再关闭窗口。')
+            return
         try:
             self.save()
         except OSError as exc:
             messagebox.showerror('保存设置', f'设置未能保存：{exc}')
         self.destroy()
 
+    def _set_busy(self, busy):
+        self._busy = bool(busy)
+        for btn in (self.primary_cta_btn, self.reinstall_cta_btn, self.uninstall_btn):
+            btn.set_enabled(not self._busy)
+
     # -------------------------------------------------------------- actions
     def verify_only(self):
+        if self._busy:
+            return
         try:
             verify_game(self.path.get())
             status = detect_installed_mode(self.path.get())
@@ -446,26 +476,74 @@ class Installer(tk.Tk):
             self._draw_badge(InstallStatus('error', '验证未通过', str(exc)))
             messagebox.showerror('验证失败', str(exc))
 
-    def deploy(self):
+    def _finish_deploy(self, game_dir, target=None, error=None, saved=None):
+        self._set_busy(False)
+        if error is not None:
+            self.refresh_status()
+            self.log('安装失败：' + str(error))
+            messagebox.showerror('安装失败', str(error) + '\n\n如果游戏刚更新，可先点「卸载」移除修改器包，保证游戏能启动。')
+            return
+        if saved is not None:
+            save_settings(game_dir, saved[0], saved[1])
+        else:
+            self.save()
+        # Read the installed pack back: the status card now describes what
+        # is really in the game directory.
+        self._synced_path = game_dir
+        status = detect_installed_mode(game_dir)
+        self._draw_badge(replace(status, desc='已写入并通过回读校验。' + status.desc))
+        self.log('已安装：' + str(target))
+
+    def deploy(self, async_mode=None):
+        if self._busy:
+            return
         try:
             chosen = self.selected_addons()
         except ValueError as exc:
             messagebox.showerror('附加模块参数', str(exc))
             return
-        try:
-            target = install(self.path.get(), prepare_payload(self.path.get(), chosen), HOME / 'history')
-            self.save()
-            # Read the installed pack back: the status card now describes what
-            # is really in the game directory.
-            self._synced_path = self.path.get()
-            status = detect_installed_mode(self.path.get())
-            self._draw_badge(replace(status, desc='已写入并通过回读校验。' + status.desc))
-            self.log('已安装：' + str(target))
-        except Exception as exc:
-            self.log('安装失败：' + str(exc))
-            messagebox.showerror('安装失败', str(exc) + '\n\n如果游戏刚更新，可先点「卸载」移除修改器包，保证游戏能启动。')
+        game_dir = self.path.get()
+        saved_snap = (
+            {k: v.get() for k, v in self.addons.items()},
+            {spec.key: self.values[key].get() for key, spec in ADDON_VALUE_SPECS.items()},
+        )
+        use_async = bool(self.winfo_viewable()) if async_mode is None else bool(async_mode)
+        if not use_async:
+            try:
+                target = install(game_dir, prepare_payload(game_dir, chosen), HOME / 'history')
+            except Exception as exc:
+                self._finish_deploy(game_dir, error=exc)
+                return
+            self._finish_deploy(game_dir, target=target, saved=saved_snap)
+            return
+
+        self._set_busy(True)
+        self.hero.set_state('info', '正在编译并安装…', '正在后台校验游戏数据并生成修改器包，请勿关闭窗口或启动游戏…')
+        outcome = {}
+
+        def worker():
+            try:
+                outcome['target'] = install(game_dir, prepare_payload(game_dir, chosen), HOME / 'history')
+            except Exception as exc:
+                outcome['error'] = exc
+            finally:
+                outcome['done'] = True
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        def poll():
+            if not self.winfo_exists():
+                return
+            if not outcome.get('done'):
+                self.after(50, poll)
+                return
+            self._finish_deploy(game_dir, target=outcome.get('target'), error=outcome.get('error'), saved=saved_snap)
+
+        self.after(50, poll)
 
     def remove(self):
+        if self._busy:
+            return
         if not messagebox.askyesno(
             '卸载修改器',
             '建议先在游戏面板内点击「全关」并保存战役，再退出游戏执行卸载。\n'

@@ -199,6 +199,22 @@ class PreparePayloadTests(unittest.TestCase):
     def test_addons_always_rebuild(self):
         self.assertEqual(self.run_prepare({'cap': True})[0], b'rebuilt')
 
+    def test_version_mismatched_or_addon_tainted_bundle_rebuilds_and_data_subdir_normalizes(self):
+        old_pack = self.game.pack(CompatibilityTests.TRACKED, version='2.20.0')
+        with patch('ingame_installer.verify_game', side_effect=lambda game, package: package), \
+                patch('build_ingame.build_ingame', return_value=(b'rebuilt', {})) as rebuild:
+            self.assertEqual(prepare_payload(self.game.path, None, old_pack), b'rebuilt')
+            self.assertEqual(rebuild.call_count, 1)
+
+        tainted_pack = self.game.pack(CompatibilityTests.TRACKED, addons=addon_record(['friendly_fire']))
+        with patch('ingame_installer.verify_game', side_effect=lambda game, package: package), \
+                patch('build_ingame.build_ingame', return_value=(b'rebuilt', {})) as rebuild:
+            self.assertEqual(prepare_payload(self.game.path, None, tainted_pack), b'rebuilt')
+            self.assertEqual(rebuild.call_count, 1)
+
+        # Selecting ".../Total War WARHAMMER III/data" normalizes to parent game root.
+        self.assertEqual(trainer_core.game_path(str(self.game.path / 'data')), self.game.path.resolve())
+
 
 class TableMigrationTests(unittest.TestCase):
     HANDICAP = 'campaign_difficulty_handicap_effects_tables'
@@ -254,6 +270,7 @@ class GameDataTests(unittest.TestCase):
         from income_data import SOURCE_TABLES as income
         from strategic_data import SOURCE_TABLES as strategic
         from skill_data import SOURCE_TABLES as skills
+        from trait_data import SOURCE_TABLES as traits
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / PACK_NAME
             path.write_bytes(build_ingame()[0])
@@ -262,7 +279,7 @@ class GameDataTests(unittest.TestCase):
         self.assertEqual(status.state, 'current')
         self.assertEqual(status.manifest['trainer_version'], trainer_core.VERSION)
         self.assertEqual(manifest_addons(status.manifest), {'enabled': [], 'values': {}})
-        self.assertTrue((income | strategic | skills) <= set(status.manifest['tables']))
+        self.assertTrue((income | strategic | skills | traits) <= set(status.manifest['tables']))
         head = next(iter(script.values())).decode('utf-8').split('\n', 1)[0]
         self.assertIn('["trainer"]="' + trainer_core.VERSION + '"', head)
 

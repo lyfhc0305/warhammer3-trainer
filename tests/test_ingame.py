@@ -14,7 +14,7 @@ from ui_engine import FONT_SIZES, compensate, engine_rgb
 
 RESOLUTIONS = [(1280, 720), (1920, 1080), (2560, 1440)]
 TEXT_SCALES = [1.0, 1.5, 2.0]
-VIEWS = ['总览', '内政', '军队', '战斗', '精英', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
+VIEWS = ['总览', '内政', '军队', '战斗', '精英', '神器', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
 
 
 class InGameTests(unittest.TestCase):
@@ -492,6 +492,7 @@ class InGameTests(unittest.TestCase):
         from strategic_data import strategic_catalog
         units=strategic_catalog(GAME)['units']
         names={u['id']:u['label'] for u in units}
+        self.assertEqual(len(names),len(set(names.values())))
         offered={}
         for unit in units:
             for rule in unit['eligibility']:
@@ -499,6 +500,30 @@ class InGameTests(unittest.TestCase):
         for rule,ids in offered.items():
             labels=[names[i] for i in ids]
             self.assertEqual(len(labels),len(set(labels)),rule)
+
+    def test_own_faction_regiment_cards_can_be_toggled_individually(self):
+        self.strategic_fixture()
+        f=self.g.cm.get_faction(self.g.cm,'player')
+        owned=[(i,d) for i,d in self.api.strategic.units.items() if self.api.regiment_belongs(d,f)]
+        self.assertGreaterEqual(len(owned),2)
+        first_idx,first_def=owned[0]
+        second_idx,second_def=owned[1]
+        # Starting from master OFF: clicking one own-faction card unlocks ONLY that card.
+        self.api.native_select(first_idx); self.native_flush()
+        self.assertTrue(self.api.model.native_enabled)
+        self.assertEqual(self.g.native_pool[first_def.native_key].count,20)
+        self.assertIsNone(self.g.native_pool[second_def.native_key])
+        # Master ON resets exclusions and unlocks all own-faction cards.
+        self.api.native_toggle(True); self.native_flush()
+        self.assertEqual(self.g.native_pool[first_def.native_key].count,20)
+        self.assertEqual(self.g.native_pool[second_def.native_key].count,20)
+        # Clicking one own-faction card while master ON excludes ONLY that card.
+        self.api.native_select(first_idx); self.native_flush()
+        self.assertEqual(self.g.native_pool[first_def.native_key].count,0)
+        self.assertEqual(self.g.native_pool[second_def.native_key].count,20)
+        # Clicking it again puts it back into the pool.
+        self.api.native_select(first_idx); self.native_flush()
+        self.assertEqual(self.g.native_pool[first_def.native_key].count,20)
 
     def test_dragons_and_bosses_can_still_be_added_by_hand(self):
         self.strategic_fixture()
@@ -1045,7 +1070,7 @@ class InGameTests(unittest.TestCase):
         self.api.click('tab_军队')
         self.assertIn('全军免疫战役非战斗损耗',self.g.widgets['wh3pt_info_attrition'].text)
         self.api.click('tab_战斗')
-        self.assertEqual(len(self.list_rows()),24)
+        self.assertEqual(len(self.list_rows()),25)
         self.api.click('search_open')
         self.g.widgets['wh3pt_search'].text='不存在的功能'
         self.api.click('search_go')
@@ -1061,14 +1086,14 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(self.list_rows(),{'order'})  # search reaches every page too
         self.api.click('search_clear')
         self.assertEqual(self.g.widgets['wh3pt_search'].text,'')
-        self.assertEqual(len(self.list_rows()),24)
+        self.assertEqual(len(self.list_rows()),25)
         self.api.click('search_clear')  # a second clear closes the bar
         self.assertTrue(self.g.widgets['wh3pt_search'].dead)
         self.api.click('favourites_only')
         self.api.click('fav_ward')
         self.assertIn('收藏夹还是空的',self.g.widgets['wh3pt_empty_t1'].text)
         self.api.click('clear_filter')
-        self.assertEqual(len(self.list_rows()),24)
+        self.assertEqual(len(self.list_rows()),25)
         self.api.click('rail_count')
         self.assertEqual(self.g.widgets['wh3pt_title'].text,'正在生效')
         self.api.click('sheet_close')
@@ -1189,11 +1214,14 @@ class InGameTests(unittest.TestCase):
     def test_army_commands_and_clear_all(self):
         self.api.click('tab_军队')
         self.assertEqual(self.g.widgets['wh3pt_cinput_unit_rank'].text, '9')
-        self.api.click('cmd_free_skills')
-        self.assertTrue(self.api.targets().enabled())
-        self.assertEqual(self.g.widgets['wh3pt_cmd_free_skills'].text, '● 开')
-        self.api.clear(); self.g.flush()
-        self.assertFalse(self.api.targets().enabled())
+        self.assertEqual(self.g.widgets['wh3pt_cinput_skill_points'].text, '10')
+        self.api.click('cminus_skill_points')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_skill_points'].text, '9')
+        self.g.widgets['wh3pt_cinput_skill_points'].SetStateText(self.g.widgets['wh3pt_cinput_skill_points'], '1')
+        self.api.click('cminus_skill_points')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_skill_points'].text, '0')
+        self.api.click('cminus_skill_points')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_skill_points'].text, '0')
         self.assertIn('script\\battle\\mod\\wh3pt_battle.lua', self.files)
 
     def test_auto_upgrade_switch_is_saved_cleared_and_undone(self):
@@ -1228,8 +1256,9 @@ class InGameTests(unittest.TestCase):
         self.api.apply('recruit_time', True, '3'); self.g.flush()
         entries = {(e.key(), e.scope()): e.value() for e in self.g.bundles['wh3pt_recruit_time'].entries.values()}
         self.assertEqual(entries, {
-            ('wh2_main_effect_faction_trait_unit_recruitment_duration_all', 'faction_to_province_own'): -3,
-            ('wh_dlc05_effect_global_recruitment_duration_all', 'faction_to_faction_own'): -3,
+            ('wh2_main_effect_building_recruitment_duration_reduction_all', 'faction_to_province_own'): -3,
+            ('wh2_main_effect_faction_trait_unit_recruitment_duration_all', 'faction_to_force_own'): -3,
+            ('wh_dlc05_effect_global_recruitment_duration_all', 'faction_to_force_own'): -3,
             ('wh3_dlc25_effect_local_recruitment_duration', 'faction_to_force_own'): -3,
         })
         self.assertEqual(self.api.read(self.feature('recruit_time')), (True, 3))
@@ -1237,7 +1266,7 @@ class InGameTests(unittest.TestCase):
                  for r in decode('effects_tables', d)[1]}
         self.assertLessEqual({key for key, _ in entries}, known)
         # A bundle missing one of its effects is not passed off as working.
-        self.g.bundles['wh3pt_recruit_time'].entries[3] = None
+        self.g.bundles['wh3pt_recruit_time'].entries[4] = None
         with self.assertRaisesRegex(Exception, '无法识别'):
             self.api.read(self.feature('recruit_time'))
 
@@ -1438,7 +1467,7 @@ class InGameTests(unittest.TestCase):
 
     def test_selected_commands_reject_missing_ineligible_and_stale_targets(self):
         def assert_rejected():
-            for command,value in [('move_selected','1'),('xp_selected','10000')]:
+            for command,value in [('move_selected','1'),('xp_selected','10000'),('skill_points','10')]:
                 with self.subTest(command=command):
                     with self.assertRaisesRegex(Exception,'请先选中我方在役领主或英雄'):
                         self.api.command(command,value)
@@ -1460,7 +1489,7 @@ class InGameTests(unittest.TestCase):
         self.assertIsNone(self.g.character_xp['character_cqi:101'])
         self.assertEqual(self.g.character_xp['character_cqi:102'],10000)
         self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return {is_null_interface=function() return false end,faction=function() return {is_null_interface=function() return false end,name=function() return 'enemy' end} end} end})")
-        for command,value in [('move_selected','1'),('xp_selected','10000')]:
+        for command,value in [('move_selected','1'),('xp_selected','10000'),('skill_points','10')]:
             with self.assertRaisesRegex(Exception,'请先选中我方在役领主或英雄'):
                 self.api.command(command,value)
         self.assertEqual(list(self.g.replenished_characters.values()),['character_cqi:102'])
@@ -1471,7 +1500,7 @@ class InGameTests(unittest.TestCase):
             with self.subTest(event=event):
                 self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return characters[1] end})")
                 self.lua.execute(f"core:trigger_event('{event}', {{}})")
-                for command,value in [('move_selected','1'),('xp_selected','10000')]:
+                for command,value in [('move_selected','1'),('xp_selected','10000'),('skill_points','10')]:
                     with self.assertRaisesRegex(Exception,'请先选中我方在役领主或英雄'):
                         self.api.command(command,value)
                 with self.assertRaisesRegex(Exception,'请先选中我方军队'):
@@ -1909,8 +1938,8 @@ class InGameTests(unittest.TestCase):
         self.api.click('open')
         self.assertIn('查看全部',self.g.widgets['wh3pt_sheet_open'].text)
         self.api.click('sheet_open')
-        self.assertIn('37 项',self.g.widgets['wh3pt_sheet_count'].text)
-        self.assertEqual(len(self.list_rows()),37)
+        self.assertIn('39 项',self.g.widgets['wh3pt_sheet_count'].text)
+        self.assertEqual(len(self.list_rows()),39)
         self.api.click('sheet_close')
         self.assertTrue(self.g.widgets['wh3pt_sheet_count'].dead)
         self.assertFalse(any(r.startswith('sheet_') for r in self.list_rows()))
@@ -2026,8 +2055,9 @@ class InGameTests(unittest.TestCase):
 
     def test_pack_has_no_always_on_handicaps_or_global_cap_and_unique_abilities(self):
         self.assertFalse(any('campaign_difficulty_handicap' in n or '_kv_' in n for n in self.files))
-        self.assertEqual(len(self.report['features']),38)
+        self.assertEqual(len(self.report['features']),40)
         self.assertIn('chainsword',[f['id'] for f in self.report['features']])
+        self.assertIn('siege_supplies',[f['id'] for f in self.report['features']])
         self.assertEqual(self.feature('health').scope,'faction_to_character_own')
         self.assertIn('领主与英雄',self.feature('health').label)
         self.assertEqual(self.feature('recruitment').scope,'faction_to_province_own')
@@ -2053,18 +2083,20 @@ class InGameTests(unittest.TestCase):
         payload,report=build_ingame(addons={
             'building':True,'cap':True,'cap_value':888,
             'shop':True,'ballistic':True,'agent_ai':True,'agent_ai_value':50,'friendly_fire':True,
+            'siege_supply':True,'siege_supply_value':8,
         })
-        self.assertEqual(set(report['addons']),{'building','cap','shop','ballistic','agent_ai','friendly_fire'})
+        self.assertEqual(set(report['addons']),{'building','cap','shop','ballistic','agent_ai','friendly_fire','siege_supply'})
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'addons.pack'; p.write_bytes(payload)
             files=read_pack(p)
             self.assertEqual(manifest_addons(read_manifest(p)),{
-                'enabled':['building','cap','agent_ai','shop','ballistic','friendly_fire'],
-                'values':{'cap_value':888.0,'agent_ai_value':50.0}})
-            self.assertEqual(report['addon_values'],{'cap_value':888.0,'agent_ai_value':50.0})
+                'enabled':['building','cap','agent_ai','shop','ballistic','friendly_fire','siege_supply'],
+                'values':{'cap_value':888.0,'agent_ai_value':50.0,'siege_supply_value':8.0}})
+            self.assertEqual(report['addon_values'],{'cap_value':888.0,'agent_ai_value':50.0,'siege_supply_value':8.0})
             self.assertTrue(any('_kv_unit_ability_scaling_rules_tables' in k for k in files))
             self.assertTrue(any('campaign_difficulty_handicap_effects_tables' in k for k in files))
             self.assertTrue(any('projectiles_tables' in k for k in files))
+            self.assertTrue(any('battle_secondary_currency_sources_links_tables' in k for k in files))
 
     def test_restoration_variants_have_only_their_selected_mechanics_and_matching_ui(self):
         tables={}
@@ -2120,6 +2152,275 @@ class InGameTests(unittest.TestCase):
         for feature in ('healing','revive','ammo'):
             self.assertIn('自身',self.feature(feature).hint)
             self.assertEqual(self.feature(feature).unit,'%/秒')
+
+    def test_hint_search_and_unified_active_toggles_with_quick_off(self):
+        self.api.click('open'); self.api.click('tab_内政')
+        self.api.click('search_open')
+        self.g.widgets['wh3pt_search'].text = '魔屏护盾'
+        self.api.click('search_go')
+        self.assertEqual(self.list_rows(), {'barrier'})
+        self.g.widgets['wh3pt_search'].text = '留存底线'
+        self.api.click('search_go')
+        self.assertEqual(self.list_rows(), {'auto_upgrade'})
+        self.api.click('search_clear'); self.api.click('search_clear')
+
+        self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return characters[1] end})")
+        self.api.click('cmd_auto_upgrade')
+        self.assertEqual(self.g.widgets['wh3pt_card_cmd_auto_upgrade'].state, 'enabled')
+        self.api.click('tab_军队')
+        self.api.click('cmd_auto_skills')
+        self.assertEqual(self.g.widgets['wh3pt_card_cmd_auto_skills'].state, 'enabled')
+        self.api.click('cmd_teleport')
+        self.assertEqual(self.g.widgets['wh3pt_card_cmd_teleport'].state, 'enabled')
+        self.assertEqual(self.g.widgets['wh3pt_cmd_teleport'].text, '● 待选')
+        self.api.native_toggle(True); self.native_flush()
+
+        self.assertIn('4 项', self.g.widgets['wh3pt_rail_count'].text)
+        self.api.click('rail_count')
+        self.assertEqual(self.list_rows(), {'sheet_native_ror', 'sheet_auto_upgrade', 'sheet_auto_skills', 'sheet_teleport'})
+        self.api.click('off_teleport')
+        self.assertFalse(self.api.teleport().enabled())
+        self.api.click('off_auto_skills')
+        self.assertFalse(self.api.auto_skills().enabled())
+        self.api.click('off_auto_upgrade')
+        self.assertFalse(self.api.auto_upgrade().enabled())
+        self.api.click('off_native_ror'); self.native_flush()
+        self.assertFalse(self.api.model.native_enabled)
+        self.assertIn('0 项', self.g.widgets['wh3pt_rail_count'].text)
+
+    def test_auto_upgrade_reserve_ui_apply_revert_and_undo(self):
+        self.api.click('open'); self.api.click('tab_内政')
+        self.api.click('cplus_auto_upgrade'); self.api.click('cplus_auto_upgrade')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_auto_upgrade'].text, '2000')
+        self.api.click('cmd_auto_upgrade')
+        self.assertTrue(self.api.auto_upgrade().enabled())
+        self.assertEqual(self.api.auto_upgrade().reserve(), 2000)
+
+        self.api.click('cplus_auto_upgrade')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_auto_upgrade'].text, '3000')
+        self.assertIsNotNone(self.g.widgets['wh3pt_capply_auto_upgrade'])
+        self.api.click('cmd_auto_upgrade')
+        self.assertIn('留存底线已修改', self.g.widgets['wh3pt_status'].text)
+        self.assertTrue(self.api.auto_upgrade().enabled())
+
+        self.api.click('crevert_auto_upgrade')
+        self.assertEqual(self.g.widgets['wh3pt_cinput_auto_upgrade'].text, '2000')
+        self.api.click('cplus_auto_upgrade')
+        self.api.click('capply_auto_upgrade')
+        self.assertEqual(self.api.auto_upgrade().reserve(), 3000)
+
+        snap = self.api.snapshot()
+        self.api.auto_upgrade().set_reserve(0, True)
+        self.api.clear(); self.g.flush()
+        self.assertFalse(self.api.auto_upgrade().enabled())
+        self.api.restore(snap, '测试'); self.g.flush()
+        self.assertTrue(self.api.auto_upgrade().enabled())
+        self.assertEqual(self.api.auto_upgrade().reserve(), 3000)
+        self.assertIn('恢复 1 项', self.g.widgets['wh3pt_status'].text)
+
+    def test_army_barrier_and_campaign_teleport_commands(self):
+        barrier = self.feature('barrier')
+        self.assertEqual(barrier.effect, 'wh3_main_effect_battle_barrier_health_add')
+        self.assertEqual(barrier.scope, 'faction_to_force_own')
+        self.assertTrue(barrier.manual_battle)
+        known = {r['effect'] for n, d in read_pack(Path(GAME) / 'data/db.pack', lambda n: n.startswith('db\\effects_tables\\')).items()
+                 for r in decode('effects_tables', d)[1]}
+        self.assertIn(barrier.effect, known)
+        self.api.apply('barrier', True, '1600')
+        self.assertEqual(self.api.read(barrier), (True, 1600))
+
+        self.api.click('open'); self.api.click('tab_军队')
+        self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return characters[1] end})")
+        self.api.click('cmd_teleport_camera'); self.g.flush()
+        self.assertEqual((self.g.characters[1].pos_x, self.g.characters[1].pos_y), (161, 241))
+        self.assertIn('镜头中心', self.g.widgets['wh3pt_status'].text)
+
+    def test_ancillary_dispenser_page_filters_and_grants(self):
+        self.api.click('open'); self.api.click('tab_神器')
+        self.assertGreater(len(self.list_rows()), 50)
+        self.assertIn('发入宝库', next(w.text for w in self.live() if w.id.startswith('wh3pt_anc_do_')))
+
+        self.api.click('anc_slots')
+        self.assertIsNotNone(self.g.widgets['wh3pt_ancslot_weapon'])
+        self.api.click('ancslot_weapon')
+        self.assertGreater(len(self.list_rows()), 5)
+
+        self.api.click('anc_faction')
+        all_weapons = len(self.list_rows())
+        self.assertGreater(all_weapons, 100)
+
+        self.api.click('search_open')
+        self.g.widgets['wh3pt_search'].text = '武器威力'
+        self.api.click('search_go')
+        self.assertGreater(len(self.list_rows()), 0)
+
+        self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return characters[2] end})")
+        btn = next(w for w in self.live() if w.id.startswith('wh3pt_anc_do_'))
+        idx = btn.id[len('wh3pt_anc_do_'):]
+        self.assertEqual(btn.text, '赐予角色')
+        self.api.click('anc_do_' + idx); self.g.flush()
+        self.assertIn('已赐予', self.g.widgets['wh3pt_status'].text)
+        self.assertEqual(self.g.widgets['wh3pt_anc_card_' + idx].state, 'enabled')
+
+    def test_campaign_ops_commands_wired_through_panel_and_context_strip(self):
+        self.lua.execute('''
+            local player_fac = cm:get_faction('player')
+            local enemy_fac = {war = true}
+            function enemy_fac:is_null_interface() return false end
+            function enemy_fac:is_human() return false end
+            function enemy_fac:is_dead() return false end
+            function enemy_fac:is_rebels() return false end
+            function enemy_fac:name() return 'wh_main_grn_greenskins' end
+            function player_fac:at_war_with(tf) return tf == enemy_fac and enemy_fac.war end
+            local old_get = cm.get_faction
+            function cm:get_faction(name)
+                if name == 'wh_main_grn_greenskins' then return enemy_fac end
+                return old_get(self, name)
+            end
+            function cm:force_make_peace(a, b) enemy_fac.war = false end
+            mock_reg_own = {lv = 2}
+            function mock_reg_own:is_null_interface() return false end
+            function mock_reg_own:name() return 'wh3_main_combi_region_altdorf' end
+            function mock_reg_own:province_name() return 'wh3_main_combi_province_reikland' end
+            function mock_reg_own:is_abandoned() return false end
+            function mock_reg_own:owning_faction() return player_fac end
+            function mock_reg_own:settlement()
+                return {
+                    is_null_interface = function() return false end,
+                    is_province_capital = function() return true end,
+                    region = function() return mock_reg_own end,
+                    primary_slot = function()
+                        return {has_building = function() return true end,
+                                building = function() return {building_level = function() return mock_reg_own.lv end} end}
+                    end,
+                }
+            end
+            mock_reg_foe = {}
+            function mock_reg_foe:is_null_interface() return false end
+            function mock_reg_foe:name() return 'wh3_main_combi_region_black_crag' end
+            function mock_reg_foe:is_abandoned() return false end
+            function mock_reg_foe:owning_faction() return enemy_fac end
+            function cm:get_region(k)
+                if k == 'wh3_main_combi_region_altdorf' then return mock_reg_own end
+                if k == 'wh3_main_combi_region_black_crag' then return mock_reg_foe end
+            end
+            function cm:instantly_set_settlement_primary_slot_level(_, lv) mock_reg_own.lv = lv end
+            function cm:stop_character_convalescing(cqi)
+                for _, ch in ipairs(characters) do
+                    if ch:cqi() == cqi then function ch:is_wounded() return false end end
+                end
+            end
+            common = common or {}
+            local old_loc = common.get_localised_string
+            function common.get_localised_string(k)
+                if k == 'regions_onscreen_wh3_main_combi_region_altdorf' then return '阿尔道夫' end
+                if k == 'factions_screen_name_wh_main_grn_greenskins' then return '绿皮部落' end
+                return old_loc and old_loc(k) or ''
+            end
+        ''')
+        self.api.click('open'); self.api.click('tab_内政')
+        self.lua.execute("core:trigger_event('SettlementSelected', {region=function() return mock_reg_foe end})")
+        self.lua.execute("core:trigger_event('SettlementSelected', {region=function() return mock_reg_own end})")
+        ctx = self.g.widgets['wh3pt_strip_main'].text
+        self.assertIn('城镇：阿尔道夫', ctx)
+        self.assertIn('外交：绿皮部落', ctx)
+
+        self.api.click('cmd_settlement_level'); self.g.flush()
+        self.assertEqual(self.g.mock_reg_own.lv, 5)
+        self.assertIn('5 级', self.g.widgets['wh3pt_status'].text)
+
+        self.api.click('cmd_diplo_peace'); self.g.flush()
+        self.assertIn('和平', self.g.widgets['wh3pt_status'].text)
+
+        self.api.click('tab_军队')
+        self.api.click('cmd_revive_wounded'); self.g.flush()
+        self.assertIn('唤醒 1 名', self.g.widgets['wh3pt_status'].text)
+
+    def test_siege_supplies_infinite_preset_and_player_only_region_scope(self):
+        defn = self.feature('siege_supplies')
+        self.assertEqual(defn.scope, 'faction_to_region_own_regions')
+        self.assertFalse(defn.manual_battle)
+        self.api.click('open'); self.api.click('tab_内政')
+        self.assertEqual(self.g.widgets['wh3pt_presetval_4_siege_supplies'].text, '无限补给')
+        self.api.click('presetval_4_siege_supplies'); self.g.flush()
+        self.assertEqual(self.api.read(defn), (True, 999999))
+        entries = list(self.g.bundles['wh3pt_siege_supplies'].entries.values())
+        self.assertEqual(
+            {(e.key(), e.scope(), e.value()) for e in entries},
+            {
+                ('wh3_main_effect_building_settlement_initial_supply_points', 'faction_to_region_own_regions', 999999),
+                ('wh3_main_effect_building_settlement_supply_points', 'faction_to_region_own_regions', 999999),
+            },
+        )
+
+    def test_cloned_ror_junction_tables_preserve_perks_and_strip_unit_caps(self):
+        for table_name in (
+            'campaign_map_attrition_unit_immunities_tables',
+            'unit_purchasable_effect_sets_tables',
+            'unit_missile_weapon_junctions_tables',
+            'effect_bonus_value_missile_weapon_junctions_tables',
+            'effect_bonus_value_unit_record_junctions_tables',
+            'main_unit_ownership_content_pack_junctions_tables',
+            'ui_unit_bullet_point_unit_overrides_tables',
+            'unit_banner_unit_height_offsets_tables',
+        ):
+            path = f'db\\{table_name}\\wh3pt_native_ror'
+            self.assertIn(path, self.files, table_name)
+            _, rows = decode(table_name, self.files[path])
+            self.assertGreater(len(rows), 0, table_name)
+
+        _, unit_bonuses = decode(
+            'effect_bonus_value_unit_record_junctions_tables',
+            self.files['db\\effect_bonus_value_unit_record_junctions_tables\\wh3pt_native_ror'],
+        )
+        self.assertTrue(all(r['unit_record_key'].startswith('wh3pt_ror_') for r in unit_bonuses))
+        self.assertTrue(all(r['bonus_value_id'] not in {'unit_cap', 'faction_mercenary_cap_mod'} for r in unit_bonuses))
+
+        _, mw_rows = decode(
+            'unit_missile_weapon_junctions_tables',
+            self.files['db\\unit_missile_weapon_junctions_tables\\wh3pt_native_ror'],
+        )
+        mw_ids = [r['id'] for r in mw_rows]
+        self.assertEqual(len(mw_ids), len(set(mw_ids)))
+        self.assertTrue(all(1_910_000_000 <= i <= 2_147_483_647 for i in mw_ids))
+
+        card_xml = ET.fromstring(self.files['ui\\wh3pt\\card.twui.xml'].decode('utf-8'))
+        card_node = next(el for el in card_xml.iter('card') if el.find('states') is not None)
+        raise_state = card_node.find('states/raise')
+        self.assertIsNotNone(raise_state)
+        self.assertEqual(raise_state.attrib.get('interactive'), 'true')
+
+    def test_pre_battle_dialog_completes_apply_synchronously_and_clear_undo_restores_native_ror_selections(self):
+        # 1. With popup_pre_battle visible, apply completes immediately without queueing cm:callback or stranding busy.
+        self.lua.execute("root:CreateComponent('popup_pre_battle', 'ui/wh3pt/card')")
+        defn = self.feature('growth')
+        self.api.apply('growth', True, 200)
+        self.assertFalse(self.api.busy)
+        self.assertEqual(len(self.g.queue), 0)
+        self.assertEqual(self.api.read(defn), (True, 200))
+        self.lua.execute("widgets['popup_pre_battle']:SetVisible(false)")
+
+        # 2. Clear -> Undo restores per-unit native_excluded and cross-faction native_selected.
+        self.strategic_fixture()
+        own_idx = next(i for i, d in self.api.strategic.units.items()
+                       if self.api.regiment_belongs(d, self.g.cm.get_faction(self.g.cm, 'player')))
+        cross_idx = next(i for i, d in self.api.strategic.units.items() if '_tmb_' in d.id)
+        own_unit = self.api.strategic.units[own_idx]
+        cross_unit = self.api.strategic.units[cross_idx]
+
+        self.api.native_toggle(True); self.native_flush()
+        self.api.native_select(own_idx); self.native_flush()   # exclude own RoR
+        self.api.native_select(cross_idx); self.native_flush() # select cross-faction RoR
+        self.assertEqual(self.g.native_pool[own_unit.native_key].count, 0)
+        self.assertEqual(self.g.native_pool[cross_unit.native_key].count, 20)
+
+        self.api.click('open'); self.api.click('rail_count')
+        self.api.click('clear'); self.api.click('clear'); self.native_flush(); self.g.flush()
+        self.assertFalse(self.g.saved['wh3pt_player_native_ror_enabled'])
+        self.api.click('undo'); self.native_flush(); self.g.flush()
+        self.assertTrue(self.g.saved['wh3pt_player_native_ror_enabled'])
+        self.assertEqual(self.g.native_pool[own_unit.native_key].count, 0)
+        self.assertEqual(self.g.native_pool[cross_unit.native_key].count, 20)
 
 
 if __name__ == '__main__': unittest.main()

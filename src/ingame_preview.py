@@ -6,10 +6,12 @@ It reads everything from the pack, so old packs can be replayed for comparison.
 Needs Pillow, NumPy and lupa; none of them ship in the executables.
 """
 from pathlib import Path
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 from pack_io import read_pack
 from database import decode
+from trainer_core import GAME
 import ui_engine as engine
 
 ROOT = Path(__file__).parent
@@ -23,15 +25,61 @@ FONT_PATHS = {
 SCREEN_4K = dict(screen=(3840, 2160), text_ratio=2.0, ui_scale=1.6, fallback_px=13.0, phys=1.036)
 SCREEN_1440 = dict(screen=(2560, 1440), text_ratio=1.5, ui_scale=1.25, fallback_px=12.0, phys=1.0)
 SETUP_EFFECTS = [
-    ('vigour', '1'), ('unbreakable', '1'), ('healing', '3'), ('ward', '45'),
-    ('attack', '35'), ('order', '50'), ('growth', '500'),
+    ('vigour', '1'), ('unbreakable', '1'), ('healing', '3'), ('barrier', '1000'),
+    ('ward', '45'), ('attack', '35'), ('order', '50'), ('growth', '500'),
 ]
 VIEWS = [
     ('总览', '总览'), ('内政', '内政与经济'), ('军队', '军队与将领'),
-    ('战斗', '手动战斗加成'), ('精英', '精英部队招募'), ('search', '跨页搜索'),
-    ('preset', '预设预览'), ('sheet', '正在生效与全关'), ('collapsed', '收起为侧栏'),
+    ('战斗', '手动战斗加成'), ('battle_ward', '手动战斗 · 护盾与属性'), ('精英', '精英部队招募'),
+    ('神器', '全派系紫装与神器'), ('anc_search', '神器跨派系与词条搜索'), ('search', '跨页名称与说明搜索'),
+    ('preset', '预设改动预览'), ('sheet', '正在生效与全关'), ('collapsed', '收起为侧栏'),
 ]
 NATIVE_INPUT = dict(fill=(14, 40, 51), line=(120, 76, 45), keyline=(6, 18, 24), text=(255, 248, 215))
+_ICON_CACHE = {}
+
+
+def load_game_icons(wanted):
+    """Read native PNG icons referenced by the preview from installed *ui*.pack archives."""
+    missing = {p.replace('\\', '/') for p in wanted if p and p.replace('\\', '/') not in _ICON_CACHE}
+    if not missing:
+        return _ICON_CACHE
+    data_dir = Path(GAME) / 'data'
+    if not data_dir.is_dir():
+        for key in missing:
+            _ICON_CACHE[key] = None
+        return _ICON_CACHE
+    from compression import zstd
+    for pack_path in sorted(data_dir.glob('*ui*.pack')):
+        if not missing:
+            break
+        try:
+            with pack_path.open('rb') as stream:
+                header = stream.read(28)
+                if len(header) != 28 or header[:4] != b'PFH5':
+                    continue
+                flags, _, dep_size, count, index_size, _ = struct.unpack('<6I', header[4:])
+                stream.seek(dep_size, 1)
+                index = stream.read(index_size)
+                pos, offset = 0, 28 + dep_size + index_size
+                for _ in range(count):
+                    size = struct.unpack_from('<I', index, pos)[0]
+                    pos += 4 + (4 if flags & 64 else 0)
+                    compressed = index[pos]
+                    pos += 1
+                    end = index.index(0, pos)
+                    name = index[pos:end].decode('utf-8', errors='ignore').replace('\\', '/')
+                    pos = end + 1
+                    if name in missing:
+                        stream.seek(offset)
+                        raw = stream.read(size)
+                        _ICON_CACHE[name] = zstd.decompress(raw[4:]) if compressed else raw
+                        missing.discard(name)
+                    offset += size
+        except OSError:
+            continue
+    for key in missing:
+        _ICON_CACHE[key] = None
+    return _ICON_CACHE
 
 
 def unpack(payload):
@@ -93,6 +141,7 @@ def snapshot(lua_code, templates, view, env, effects=True, bundle_keys=()):
     api = rt.execute(lua_code)
     g = rt.globals()
     g.first_tick()
+    api.click('open')
     if effects:
         for key, value in SETUP_EFFECTS:
             api.apply(key, True, value)
@@ -100,7 +149,12 @@ def snapshot(lua_code, templates, view, env, effects=True, bundle_keys=()):
         api.click('fav_ward')
         api.click('fav_order')
         rt.execute("core:trigger_event('CharacterSelected', {character=function() return characters[2] end})")
-    api.click('open')
+        api.click('tab_内政')
+        g.widgets['wh3pt_cinput_auto_upgrade'].text = '2000'
+        api.click('cmd_auto_upgrade')
+        api.click('tab_军队')
+        api.click('cmd_teleport')
+        api.click('tab_总览')
     if view == 'collapsed':
         api.click('collapse')
     elif view == 'sheet':
@@ -111,7 +165,37 @@ def snapshot(lua_code, templates, view, env, effects=True, bundle_keys=()):
     elif view == 'search':
         api.click('tab_内政')
         api.click('search_open')
-        g.widgets['wh3pt_search'].text = '加速'
+        g.widgets['wh3pt_search'].text = '恢复'
+        api.click('search_go')
+    elif view == 'battle_ward':
+        api.click('tab_战斗')
+        target = g.widgets['wh3pt_card_ward']
+        content = g.widgets['wh3pt_list_content']
+        if target and content:
+            dy = max(0, (target.y - content.y) - int(round(32 * env['ui_scale'])))
+            content.MoveTo(content, content.x, content.y - dy)
+    elif view == '精英':
+        api.click('tab_精英')
+        api.click('native_toggle')
+        g.flush()
+        g.flush()
+        api.click('strategy_filter')
+    elif view == '神器':
+        api.click('tab_神器')
+        first_btn = min(
+            (w for w in g.widgets.values() if not w.dead and w.visible and str(w.id).startswith('wh3pt_anc_do_')),
+            key=lambda w: w.y,
+            default=None,
+        )
+        if first_btn:
+            api.click(str(first_btn.id)[len('wh3pt_'):])
+            g.flush()
+    elif view == 'anc_search':
+        api.click('tab_神器')
+        api.click('anc_rarity_all')
+        api.click('anc_faction')
+        api.click('search_open')
+        g.widgets['wh3pt_search'].text = '特殊保护'
         api.click('search_go')
     elif view != 'closed':
         api.click('tab_' + view)
@@ -132,19 +216,21 @@ def snapshot(lua_code, templates, view, env, effects=True, bundle_keys=()):
         items.append(dict(
             id=w.id, seq=int(w.seq or 0), template=w.template or '', text=w.text or '',
             state=w.state or 'active', x=w.x, y=w.y, w=w.w, h=w.h, clip=clip_rect(w),
+            image=w.image_path or '',
         ))
     items.sort(key=lambda it: it['seq'])
     return items, (panel.x, panel.y, panel.w, panel.h), dict(api.layout())
 
 
 class Painter:
-    def __init__(self, files, templates, env):
+    def __init__(self, files, templates, env, icons=None):
         import numpy
         self.np = numpy
         from PIL import Image, ImageDraw, ImageFont
         self.Image, self.ImageDraw, self.ImageFont = Image, ImageDraw, ImageFont
         self.files, self.templates, self.env = files, templates, env
-        self.fonts, self.tinted = {}, {}
+        self.icons = icons or {}
+        self.fonts, self.tinted, self.icon_images = {}, {}, {}
 
     def font(self, px, bold=False):
         key = (round(px, 1), bold)
@@ -243,6 +329,15 @@ class Painter:
             draw.rectangle(box, fill=NATIVE_INPUT['fill'] + (255,), outline=NATIVE_INPUT['line'] + (255,), width=3)
             self.text(canvas, it['text'], 12, NATIVE_INPUT['text'], 'Center', (x, y, x + w, y + h))
             return
+        if template == 'ui/wh3pt/icon':
+            img_key = (it.get('image') or '').replace('\\', '/')
+            raw = self.icons.get(img_key)
+            if raw:
+                if img_key not in self.icon_images:
+                    import io
+                    self.icon_images[img_key] = self.Image.open(io.BytesIO(raw)).convert('RGBA')
+                self.paste(canvas, self.icon_images[img_key], x, y, x + w, y + h)
+            return
         kind = template.rsplit('/', 1)[-1]
         states = self.templates.get(kind)
         if not states:
@@ -254,7 +349,7 @@ class Painter:
         self.text(canvas, it['text'], spec['size'], colour, spec['align'], (x, y, x + w, y + h))
 
     def clipped(self, canvas, items, offset):
-        """Paint list content through its clip rectangle; the scroll offset is always 0 here."""
+        """Paint list content through its clip rectangle."""
         layer = self.Image.new('RGBA', canvas.size, (0, 0, 0, 0))
         for it in items:
             self.widget(layer, it, *offset)
@@ -265,7 +360,7 @@ class Painter:
         ))
         canvas.alpha_composite(layer.crop(box), box[:2])
 
-    def scrollbar(self, canvas, it, content_h, offset):
+    def scrollbar(self, canvas, it, content, offset):
         """Stand-in for the native parchment_slider_vertical art."""
         phys, ui = self.env['phys'], self.env['ui_scale']
         draw = self.ImageDraw.Draw(canvas)
@@ -274,8 +369,13 @@ class Painter:
         x0 = x1 - width
         y0, y1 = offset[1] + it['y'] * phys, offset[1] + (it['y'] + it['h']) * phys
         draw.rectangle([x0, y0, x1, y1], fill=(10, 14, 17, 255), outline=(107, 74, 44, 255), width=2)
+        content_h = content['h']
+        track = y1 - y0 - 4
         length = max(39 * ui, (y1 - y0) * min(1.0, it['h'] / max(1, content_h)))
-        draw.rectangle([x0 + 2, y0 + 2, x1 - 2, y0 + length], fill=(25, 92, 121, 255), outline=(70, 180, 200, 255), width=1)
+        max_scroll = max(1, content_h - it['h'])
+        frac = min(1.0, max(0.0, (it['y'] - content['y']) / max_scroll))
+        ty = y0 + 2 + max(0.0, track - length) * frac
+        draw.rectangle([x0 + 2, ty, x1 - 2, ty + length], fill=(25, 92, 121, 255), outline=(70, 180, 200, 255), width=1)
 
     def view(self, items, background, offset=(0, 0)):
         canvas = background.copy().convert('RGBA')
@@ -293,7 +393,7 @@ class Painter:
             if it['id'] == 'wh3pt_list':
                 content = next((i for i in items if i['id'] == 'wh3pt_list_content'), None)
                 if content:
-                    self.scrollbar(canvas, it, content['h'], offset)
+                    self.scrollbar(canvas, it, content, offset)
             index += 1
         return canvas
 
@@ -306,7 +406,8 @@ def render_view(payload, view, env=SCREEN_4K, background=None, offset=None, marg
     bundle_keys = {r['key'] for n, data in files.items() if n.startswith('db\\effect_bundles_tables\\')
                    for r in decode('effect_bundles_tables', data)[1]}
     items, rect, layout = snapshot(files[LUA_NAME].decode('utf-8'), templates, view, env, effects, bundle_keys)
-    painter = Painter(files, templates, env)
+    icons = load_game_icons(it['image'] for it in items if it.get('template') == 'ui/wh3pt/icon')
+    painter = Painter(files, templates, env, icons=icons)
     phys = env['phys']
     if background is None:
         px, py, pw, ph = rect

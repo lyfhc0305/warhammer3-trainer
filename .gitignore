@@ -12,3 +12,4 @@ __pycache__/
 # Local settings and install backups
 /settings.json
 /history/
+/docs/3DM论坛更新说明.txt

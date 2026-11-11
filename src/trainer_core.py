@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.18.0'
+VERSION = '2.21.1'
 GAME = r'D:\Program Files (x86)\Steam\steamapps\common\Total War WARHAMMER III'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
@@ -184,9 +185,152 @@ def sha(data):
 
 def game_path(path):
     path = Path(path).resolve()
+    if path.name.lower() == 'data' and (path.parent / 'Warhammer3.exe').is_file():
+        path = path.parent
     if not (path / 'Warhammer3.exe').is_file() or not (path / 'data/db.pack').is_file():
         raise ValueError('请选择包含 Warhammer3.exe 和 data/db.pack 的游戏目录')
     return path
+
+
+_VDF_KV_PATTERN = re.compile(r'"([^"]+)"\s+"([^"]+)"')
+STEAM_APP_ID = '1142710'
+STEAM_FOLDER_NAME = 'Total War WARHAMMER III'
+
+
+def parse_library_folders(vdf_text):
+    """Extract library root paths from Steam's libraryfolders.vdf (v1 and v2 formats)."""
+    folders = []
+    for key, raw_val in _VDF_KV_PATTERN.findall(vdf_text or ''):
+        if key == 'path' or (key.isdigit() and (':' in raw_val or raw_val.startswith('/'))):
+            cleaned = raw_val.replace('\\\\', '\\').strip()
+            if cleaned and cleaned not in folders:
+                folders.append(cleaned)
+    return folders
+
+
+def _installdir_from_acf(acf_path):
+    try:
+        text = Path(acf_path).read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return None
+    for key, val in _VDF_KV_PATTERN.findall(text):
+        if key == 'installdir' and val.strip():
+            return val.replace('\\\\', '\\').strip()
+    return None
+
+
+def _valid_game_dir(candidate):
+    if not candidate:
+        return None
+    try:
+        p = Path(candidate)
+        if p.name.lower() == 'data' and (p.parent / 'Warhammer3.exe').is_file():
+            p = p.parent
+        if (p / 'Warhammer3.exe').is_file() and (p / 'data/db.pack').is_file():
+            return str(p.resolve())
+    except OSError:
+        return None
+    return None
+
+
+def _registry_candidates():
+    if os.name != 'nt':
+        return [], []
+    direct, steam_roots = [], []
+    try:
+        import winreg
+        uninstall_keys = [
+            (winreg.HKEY_LOCAL_MACHINE, rf'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App {STEAM_APP_ID}'),
+            (winreg.HKEY_LOCAL_MACHINE, rf'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App {STEAM_APP_ID}'),
+        ]
+        for hive, subkey in uninstall_keys:
+            try:
+                with winreg.OpenKey(hive, subkey) as k:
+                    loc, _ = winreg.QueryValueEx(k, 'InstallLocation')
+                    if isinstance(loc, str) and loc.strip():
+                        direct.append(loc.strip())
+            except OSError:
+                pass
+        steam_keys = [
+            (winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam', 'SteamPath'),
+            (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath'),
+            (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Valve\Steam', 'InstallPath'),
+        ]
+        for hive, subkey, value_name in steam_keys:
+            try:
+                with winreg.OpenKey(hive, subkey) as k:
+                    val, _ = winreg.QueryValueEx(k, value_name)
+                    if isinstance(val, str) and val.strip():
+                        steam_roots.append(val.strip())
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return direct, steam_roots
+
+
+def discover_game(default=GAME, roots=None):
+    """Locate Total War: WARHAMMER III across Registry, Steam libraries, and drives."""
+    seen_libs = set()
+    lib_queue = []
+
+    def enqueue_lib(path):
+        if not path:
+            return
+        norm = os.path.normcase(str(path))
+        if norm not in seen_libs:
+            seen_libs.add(norm)
+            lib_queue.append(Path(path))
+
+    if roots is not None:
+        for r in roots:
+            hit = _valid_game_dir(r)
+            if hit:
+                return hit
+            enqueue_lib(r)
+    else:
+        direct_hits, reg_steam_roots = _registry_candidates()
+        for cand in direct_hits + ([default] if default else []):
+            hit = _valid_game_dir(cand)
+            if hit:
+                return hit
+        for sroot in reg_steam_roots:
+            enqueue_lib(sroot)
+        if default:
+            p_def = Path(default)
+            if p_def.parent.name.lower() == 'common' and p_def.parent.parent.name.lower() == 'steamapps':
+                enqueue_lib(p_def.parent.parent.parent)
+        for code in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+            drive = f'{code}:\\'
+            if not os.path.exists(drive):
+                continue
+            for rel in ('SteamLibrary', 'Steam', 'Program Files (x86)\\Steam', 'Program Files\\Steam', 'Games\\Steam'):
+                cand_root = Path(drive) / rel
+                if cand_root.is_dir():
+                    enqueue_lib(cand_root)
+
+    idx = 0
+    while idx < len(lib_queue):
+        lib = lib_queue[idx]
+        idx += 1
+        steamapps = lib / 'steamapps' if (lib / 'steamapps').is_dir() else lib
+        vdf = steamapps / 'libraryfolders.vdf'
+        if vdf.is_file():
+            try:
+                for extra in parse_library_folders(vdf.read_text(encoding='utf-8', errors='ignore')):
+                    enqueue_lib(extra)
+            except OSError:
+                pass
+        acf = steamapps / f'appmanifest_{STEAM_APP_ID}.acf'
+        custom_dir = _installdir_from_acf(acf) if acf.is_file() else None
+        folder_names = ([custom_dir] if custom_dir and custom_dir != STEAM_FOLDER_NAME else []) + [STEAM_FOLDER_NAME]
+        for folder in folder_names:
+            for base in (steamapps / 'common' / folder, lib / 'common' / folder, lib / folder):
+                hit = _valid_game_dir(base)
+                if hit:
+                    return hit
+
+    return default
 
 
 def discover(game, workshop=None, local_dir=None):

@@ -169,19 +169,25 @@ function f:income()
     return math.floor(regular_income*(1+amount/100)+.5)
 end
 local function make_char(cqi,wounded,garrison)
-    local ch={}
+    local ch={pos_x=100+cqi, pos_y=200+cqi}
     function ch:cqi() return cqi end
     function ch:character_subtype_key() return 'wh_main_emp_lord' end
     function ch:is_null_interface() return false end
     function ch:is_wounded() return wounded or false end
     function ch:faction() return f end
+    function ch:logical_position_x() return self.pos_x end
+    function ch:logical_position_y() return self.pos_y end
+    function ch:is_at_sea() return false end
     function ch:has_military_force() return garrison ~= nil end
     function ch:military_force()
-        return {is_armed_citizenry=function() return garrison or false end}
+        return {is_null_interface=function() return false end, is_armed_citizenry=function() return garrison or false end}
     end
     return ch
 end
 characters = {make_char(101,false,false), make_char(102,false,false), make_char(103,true,false), make_char(104,false,true)}
+ancillaries_owned, reject_ancillary, reject_teleport = {}, false, false
+camera_x, camera_y = 320, 480
+function f:num_ancillaries_owned(key) return ancillaries_owned[key] or 0 end
 function f:character_list() return list(characters) end
 regions = {}
 function f:region_list() return list(regions) end
@@ -220,6 +226,24 @@ function cm:replenish_action_points(lookup)
 end
 function cm:add_agent_experience(lookup,amount)
     character_xp[lookup] = (character_xp[lookup] or 0) + amount
+end
+function cm:get_camera_position() return camera_x, camera_y end
+function cm:dis_to_log(x, y) return math.floor(x / 2), math.floor(y / 2) end
+function cm:find_valid_spawn_location_for_character_from_position(_, x, y, _, _) return x + 1, y + 1 end
+function cm:find_valid_spawn_location_for_character_from_settlement(_, _, _, _, _) return 250, 350 end
+function cm:find_valid_spawn_location_for_character_from_character(_, _, _, _) return 260, 360 end
+function cm:teleport_to(lookup, x, y)
+    if reject_teleport then return end
+    local cqi = tonumber(string.match(lookup, '(%d+)$'))
+    local ch = cqi and cm:get_character_by_cqi(cqi)
+    if ch then ch.pos_x, ch.pos_y = x, y end
+end
+function cm:force_add_ancillary(_, key, _, _)
+    if not reject_ancillary then ancillaries_owned[key] = (ancillaries_owned[key] or 0) + 1 end
+end
+function cm:add_ancillary_to_faction(target, key, _)
+    assert(target == f)
+    if not reject_ancillary then ancillaries_owned[key] = (ancillaries_owned[key] or 0) + 1 end
 end
 function cm:create_new_custom_effect_bundle(key)
     assert(known_bundle_keys, 'Harness must load actual effect bundle definitions from the Pack')

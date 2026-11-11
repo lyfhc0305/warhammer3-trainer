@@ -17,6 +17,7 @@ local function create_views(ctx)
         group = '总览', query = '', search_text = '', search_open = false, only_favourites = false,
         visible = false, collapsed = false, sheet = false, overlay = nil,
         strategic_sort = 'recruitment_cost', strategic_category = 'all', own_regiments = true,
+        anc_rarity = 'legendary', anc_slot = 'all', anc_sort = 'rarity', own_ancillaries = true,
         home_resource_page = 1, armed = nil, undo = nil,
     }
     V.ui = ui
@@ -106,6 +107,12 @@ local function create_views(ctx)
             sub = targets and targets.summary() or '请先选中我方军队'
         elseif ui.group == '内政' then
             main = '国库 ' .. ((ok_f and f.treasury) and (group_digits(f:treasury()) .. ' 金') or '—')
+            local ops = ctx.ops and ctx.ops()
+            local sel = ops and ops.summary and ops.summary() or nil
+            if sel then
+                lit = true
+                main = main .. ' · ' .. sel
+            end
             local ok_i, income = pcall(function() return f:income() end)
             sub = ok_i and type(income) == 'number' and ('预计每回合收入 ' .. group_digits(income) .. ' 金') or '预计收入以顶栏为准'
         else
@@ -127,8 +134,16 @@ local function create_views(ctx)
     -- only when its signature changes, moves when rows above it change height,
     -- and goes when a render no longer draws it.
     -- ------------------------------------------------------------------
+    local function prune_controls()
+        local keep = ui.panel_controls
+        if not keep then return end
+        for k in pairs(ctx.controls) do
+            if not keep[k] then ctx.controls[k] = nil end
+        end
+    end
+
     local function close_list()
-        if list_ui then list_ui.view:Destroy(); list_ui = nil end
+        if list_ui then list_ui.view:Destroy(); list_ui = nil; prune_controls() end
     end
 
     local function child_of(parent, name)
@@ -259,10 +274,13 @@ local function create_views(ctx)
         button(parent, 'plus_' .. def.id, right - 88, ry + 13, 26, 26, '+', 'active')
         local line = ry + ROW_H - 2
         if def.presets then
-            local pw = (ROW_W - 36 - 8 - 18) / 4
+            local count = #def.presets
+            local pw = (ROW_W - 36 - 8 - 6 * (count - 1)) / count
             for i, v in ipairs(def.presets) do
-                button(parent, 'incomequick_' .. tostring(v), CX + 36 + (i - 1) * (pw + 6), line,
-                    pw, 26, '+' .. tostring(v) .. '%', 'active'):SetDisabled(not ok or M.busy)
+                local btn_id = def.id == 'income' and ('incomequick_' .. tostring(v)) or ('presetval_' .. tostring(i) .. '_' .. def.id)
+                local btn_txt = (def.preset_labels and def.preset_labels[i]) or ('+' .. tostring(v) .. def.unit)
+                button(parent, btn_id, CX + 36 + (i - 1) * (pw + 6), line,
+                    pw, 26, btn_txt, 'active'):SetDisabled(not ok or M.busy)
             end
             line = line + 32
         end
@@ -279,37 +297,54 @@ local function create_views(ctx)
 
     local function draw_command_row(parent, cmd, ry)
         local row = {def = cmd, is_cmd = true}
-        card(parent, 'card_cmd_' .. cmd.id, CX, ry, ROW_W, ROW_H, '', 'active')
         local right = CX + ROW_W - 8
         local text, disabled, state = cmd.btn, M.busy, 'accent'
-        local targets, mortarchs = ctx.targets(), ctx.mortarchs()
-        if cmd.id == 'free_skills' then
-            local on = targets and targets.enabled()
-            text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
-        elseif cmd.id == 'mortarchs' then
-            local on = mortarchs and mortarchs.enabled()
+        local lit, changed, reserve_val = false, false, 0
+        local mortarchs = ctx.mortarchs()
+        if cmd.id == 'mortarchs' then
+            local on = mortarchs and mortarchs.enabled() == true
+            lit = on
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
             disabled = M.busy or not (mortarchs and mortarchs.supported())
         elseif cmd.id == 'mortarch_buildings' then
             disabled = M.busy or not (mortarchs and mortarchs.buildings_supported())
         elseif cmd.id == 'auto_upgrade' then
             local upgrades = ctx.auto_upgrade()
-            local on = upgrades and upgrades.enabled()
+            local on = upgrades and upgrades.enabled() == true
+            reserve_val = upgrades and upgrades.reserve() or 0
+            lit = on
+            changed = on and tonumber(cmd_draft.auto_upgrade) ~= reserve_val
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
         elseif cmd.id == 'auto_skills' then
             local skills = ctx.auto_skills()
-            local on = skills and skills.enabled()
+            local on = skills and skills.enabled() == true
+            lit = on
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
+        elseif cmd.id == 'teleport' then
+            local tp = ctx.teleport and ctx.teleport()
+            local on = tp and tp.enabled() == true
+            lit = on
+            text, state = on and '● 待选' or '○ 关', on and 'enabled' or 'active'
         end
+        local h = ROW_H + (changed and CHIP_H or 0)
+        card(parent, 'card_cmd_' .. cmd.id, CX, ry, ROW_W, h, '', lit and 'enabled' or 'active')
         button(parent, 'cmd_' .. cmd.id, right - 56, ry + 13, 56, 26, text, state):SetDisabled(disabled)
         if cmd.toggle then
-            row_head(parent, cmd, ry, ROW_W - 36 - 72, false, cmd.hint)
+            row_head(parent, cmd, ry, ROW_W - 36 - 72, lit, cmd.hint)
             return row
         end
-        row_head(parent, cmd, ry, ROW_W - 36 - 198, false, cmd.hint)
+        row_head(parent, cmd, ry, ROW_W - 36 - 198, lit, cmd.hint)
         button(parent, 'cminus_' .. cmd.id, right - 182, ry + 13, 26, 26, '−', 'active')
         row.input = input(parent, 'cinput_' .. cmd.id, right - 154, ry + 13, 64, 26, cmd_draft[cmd.id])
         button(parent, 'cplus_' .. cmd.id, right - 88, ry + 13, 26, 26, '+', 'active')
+        if changed then
+            local line = ry + ROW_H - 2
+            label(parent, 'cpending_' .. cmd.id, CX + 36, line, ROW_W - 36 - 160, 24,
+                '留存 ' .. tostring(reserve_val) .. '金 · 未应用', 'hint')
+            button(parent, 'capply_' .. cmd.id, right - 148, line, 90, 24,
+                '应用 ' .. tostring(cmd_draft[cmd.id]) .. '金', 'accent'):SetDisabled(M.busy)
+            button(parent, 'crevert_' .. cmd.id, right - 54, line, 54, 24, '还原', 'ghost_lit')
+        end
         return row
     end
 
@@ -324,12 +359,14 @@ local function create_views(ctx)
     end
 
     local function command_signature(def)
-        local targets, mortarchs, upgrades, skills = ctx.targets(), ctx.mortarchs(), ctx.auto_upgrade(), ctx.auto_skills()
+        local mortarchs, upgrades, skills = ctx.mortarchs(), ctx.auto_upgrade(), ctx.auto_skills()
+        local tp = ctx.teleport and ctx.teleport()
         return table.concat({tostring(cmd_draft[def.id]), tostring(favourites[def.id]), tostring(M.busy),
-            tostring(def.id == 'free_skills' and targets and targets.enabled()),
             tostring(def.id == 'mortarchs' and mortarchs and mortarchs.enabled()),
             tostring(def.id == 'auto_upgrade' and upgrades and upgrades.enabled()),
-            tostring(def.id == 'auto_skills' and skills and skills.enabled())}, '|')
+            tostring(def.id == 'auto_upgrade' and upgrades and upgrades.reserve()),
+            tostring(def.id == 'auto_skills' and skills and skills.enabled()),
+            tostring(def.id == 'teleport' and tp and tp.enabled())}, '|')
     end
 
     local function feature_signature(def)
@@ -346,7 +383,9 @@ local function create_views(ctx)
     -- Appends one feature or command row entry; returns the height it takes.
     local function entry_for(def)
         if command_defs[def.id] then
-            return {def = def, h = ROW_H, signature = command_signature(def), draw = draw_command_row}
+            local upgrades = def.id == 'auto_upgrade' and ctx.auto_upgrade() or nil
+            local changed = upgrades and upgrades.enabled() and tonumber(cmd_draft.auto_upgrade) ~= upgrades.reserve()
+            return {def = def, h = ROW_H + (changed and CHIP_H or 0), signature = command_signature(def), draw = draw_command_row}
         end
         local signature, changed = feature_signature(def)
         return {def = def, h = row_height(def, changed), signature = signature, draw = draw_row}
@@ -355,7 +394,10 @@ local function create_views(ctx)
     local function matches(def)
         if ui.only_favourites and not favourites[def.id] then return false end
         if ui.query == '' then return true end
-        return literal_find(def.short or def.label, ui.query, 1, true) or literal_find(def.id, ui.query, 1, true)
+        return literal_find(def.short or def.label, ui.query, 1, true)
+            or literal_find(def.label, ui.query, 1, true)
+            or literal_find(def.id, ui.query, 1, true)
+            or (def.hint ~= nil and def.hint ~= '' and literal_find(def.hint, ui.query, 1, true) ~= nil)
     end
 
     -- ------------------------------------------------------------------
@@ -636,9 +678,11 @@ local function create_views(ctx)
             in_list(function()
                 for slot, item in ipairs(matches_) do
                     local y = ELITE_LIST_Y + (slot - 1) * ELITE_ROW_H
-                    local signature = table.concat({tostring(M.native_enabled), tostring(M.native_selected[item.def.id]), tostring(M.busy)}, '|')
+                    local excluded = item.own and M.native_excluded and M.native_excluded[item.def.id] or false
+                    local selected = M.native_enabled and (item.own and not excluded or (not item.own and M.native_selected[item.def.id] == true))
+                    local signature = table.concat({tostring(M.native_enabled), tostring(selected), tostring(M.busy)}, '|')
                     list_row('elite_' .. item.index, y, 60, signature, function(holder)
-                        card(holder, 'strategy_card_' .. slot, CX, y, ROW_W, 60, '', 'active')
+                        card(holder, 'strategy_card_' .. slot, CX, y, ROW_W, 60, '', selected and 'enabled' or 'active')
                         local icon = K.icon(holder, 'strategy_icon_' .. slot, CX + 6, y + 4, 28, 56)
                         if item.def.icon and item.def.icon ~= '' then icon:SetImagePath(item.def.icon, 0, false) end
                         local category = item.def.category_label or '其他'
@@ -648,10 +692,8 @@ local function create_views(ctx)
                         name_ui:SetTooltipText(tooltip, true)
                         label(holder, 'strategy_info_' .. slot, CX + 42, y + 31, ROW_W - 162, 26,
                             '招募 ' .. tostring(item.def.recruitment_cost or 0) .. ' · 维护 ' .. tostring(item.def.upkeep_cost or 0), 'quiet')
-                        local selected = item.own and M.native_enabled or (not item.own and M.native_selected[item.def.id])
                         button(holder, 'strategy_do_' .. item.index, CX + ROW_W - 112, y + 31, 104, 26,
-                            item.own and (M.native_enabled and '关闭解锁' or '开启解锁')
-                            or (M.native_selected[item.def.id] and '移出招募池' or '加入招募池'), selected and 'enabled' or 'active')
+                            selected and '移出招募池' or '加入招募池', selected and 'enabled' or 'active')
                     end)
                 end
             end)
@@ -670,6 +712,134 @@ local function create_views(ctx)
                 button(overlay_parent, 'strategycat_' .. option.id,
                     CX + 6 + ((i - 1) % 2) * (bw + 6), my + 6 + math.floor((i - 1) / 2) * 34,
                     bw, 30, option.label .. ' · ' .. count, ui.strategic_category == option.id and 'chip_on' or 'chip')
+            end
+            overlay_parent:PropagatePriority(230)
+        end
+    end
+
+    -- ------------------------------------------------------------------
+    -- Ancillaries: cross-faction purple/crafted/rare dispenser.
+    -- ------------------------------------------------------------------
+    local ANC_SLOT_ORDER = {
+        {id = 'all', label = '全部部位'},
+        {id = 'weapon', label = '武器'},
+        {id = 'armour', label = '护甲'},
+        {id = 'talisman', label = '护符'},
+        {id = 'enchanted_item', label = '魔法物品'},
+        {id = 'arcane_item', label = '奥术物品'},
+        {id = 'banner', label = '战旗'},
+        {id = 'follower', label = '随从'},
+    }
+    local ANC_RARITIES = {
+        {id = 'all', label = '全部品质'},
+        {id = 'legendary', label = '传奇紫装'},
+        {id = 'crafted', label = '特殊锻造'},
+        {id = 'rare', label = '稀有蓝装'},
+    }
+
+    local function draw_ancillaries()
+        local parent = rows_parent
+        local f = ctx.faction()
+        local anc = ctx.ancillaries and ctx.ancillaries() or nil
+        local list_src = STRATEGIC.ancillaries or {}
+        if ui.search_open then
+            draw_search(parent)
+        else
+            card(parent, 'strip', CX, 60, CW, 32, '', 'active')
+            label(parent, 'strip_main', CX + 14, 64, CW - 28 - 56, 24,
+                M.selected_cqi and '已选中我方角色：点按钮直接穿戴' or '未选中角色：点按钮发入派系装备库', 'muted')
+            button(parent, 'search_open', CX + CW - 50, 62, 44, 28, '搜索', 'chip')
+        end
+
+        local matches_, slot_counts, total = {}, {}, 0
+        for index, def in ipairs(list_src) do
+            local usable = not ui.own_ancillaries or (anc and anc.can_faction_use(def, f))
+            if usable and (ui.anc_rarity == 'all' or def.rarity == ui.anc_rarity) then
+                local name = def.label or def.id
+                if ui.query == '' or literal_find(name, ui.query, 1, true)
+                    or literal_find(def.id, ui.query, 1, true)
+                    or (def.details and literal_find(def.details, ui.query, 1, true)) then
+                    total = total + 1
+                    local slot_key = def.slot or 'weapon'
+                    slot_counts[slot_key] = (slot_counts[slot_key] or 0) + 1
+                    if ui.anc_slot == 'all' or ui.anc_slot == slot_key then
+                        matches_[#matches_ + 1] = {index = index, def = def, name = name}
+                    end
+                end
+            end
+        end
+
+        if ui.anc_sort == 'slot' then
+            table.sort(matches_, function(a, b)
+                local ao, bo = a.def.slot_order or 99, b.def.slot_order or 99
+                if ao ~= bo then return ao < bo end
+                local ar, br = a.def.rarity_rank or 0, b.def.rarity_rank or 0
+                if ar ~= br then return ar > br end
+                return a.def.id < b.def.id
+            end)
+        end
+
+        local rw = (CW - 3 * 6) / 4
+        for i, rar in ipairs(ANC_RARITIES) do
+            button(parent, 'anc_rarity_' .. rar.id, CX + (i - 1) * (rw + 6), 98, rw, 26,
+                rar.label, ui.anc_rarity == rar.id and 'chip_on' or 'chip')
+        end
+
+        local slot_name = '全部部位'
+        for _, opt in ipairs(ANC_SLOT_ORDER) do
+            if opt.id == ui.anc_slot then slot_name = opt.label; break end
+        end
+        button(parent, 'anc_faction', CX, 128, 132, 24, ui.own_ancillaries and '本阵营可用 ▼' or '全部派系 ▼', 'chip')
+        button(parent, 'anc_slots', CX + 138, 128, 128, 24, slot_name .. (ui.overlay == 'anc_slot' and ' ▲' or ' ▼'), 'chip')
+        button(parent, 'anc_sort', CX + 272, 128, CW - 272 - 66, 24, ui.anc_sort == 'slot' and '部位排序' or '品质优先 ↓', 'chip')
+        label(parent, 'anc_pages', CX + CW - 62, 128, 62, 24, #matches_ .. ' 项', 'quiet_right')
+
+        if #matches_ == 0 then
+            close_list()
+            label(parent, 'anc_empty', CX, ELITE_LIST_Y + 40, CW, 40, '无匹配神器；可切换全部派系、品质或部位', 'quiet_center')
+        else
+            local ids = {}
+            for i, item in ipairs(matches_) do ids[i] = tostring(item.index) end
+            open_list('anc:' .. table.concat(ids, ','), #matches_ * ELITE_ROW_H - ROW_GAP, ELITE_LIST_Y, nil, ELITE_ROW_H)
+            in_list(function()
+                for slot, item in ipairs(matches_) do
+                    local y = ELITE_LIST_Y + (slot - 1) * ELITE_ROW_H
+                    local owned = anc and anc.owned(item.def, f) or 0
+                    local signature = table.concat({tostring(M.selected_cqi ~= nil), tostring(owned), tostring(M.busy)}, '|')
+                    list_row('anc_' .. item.index, y, 60, signature, function(holder)
+                        card(holder, 'anc_card_' .. item.index, CX, y, ROW_W, 60, '', owned > 0 and 'enabled' or 'active')
+                        if item.def.frame and item.def.frame ~= '' then
+                            local frame_ui = K.icon(holder, 'anc_frame_' .. item.index, CX + 6, y + 10, 40, 40)
+                            frame_ui:SetImagePath(item.def.frame, 0, false)
+                        end
+                        local icon = K.icon(holder, 'anc_icon_' .. item.index, CX + 10, y + 14, 32, 32)
+                        if item.def.icon and item.def.icon ~= '' then icon:SetImagePath(item.def.icon, 0, false) end
+                        local tooltip = item.name .. '\n' .. (item.def.rarity_label or '') .. ' · ' .. (item.def.slot_label or '')
+                            .. (owned > 0 and (' · 已拥有 ' .. tostring(owned)) or '')
+                            .. '\n' .. (item.def.details or '')
+                        icon:SetTooltipText(tooltip, true)
+                        local name_ui = label(holder, 'anc_name_' .. item.index, CX + 52, y + 3, ROW_W - 58, 25, item.name, 'body')
+                        name_ui:SetTooltipText(tooltip, true)
+                        local meta_str = (item.def.rarity_short or '传奇') .. ' · ' .. (item.def.slot_label or '装备')
+                            .. (owned > 0 and (' · 已有' .. tostring(owned)) or '')
+                        label(holder, 'anc_info_' .. item.index, CX + 52, y + 31, ROW_W - 160, 26, meta_str, 'quiet')
+                        button(holder, 'anc_do_' .. item.index, CX + ROW_W - 104, y + 31, 96, 26,
+                            M.selected_cqi and '赐予角色' or '发入宝库', 'accent'):SetDisabled(M.busy)
+                    end)
+                end
+            end)
+        end
+
+        if ui.overlay == 'anc_slot' then
+            local my, mh = 154, math.ceil(#ANC_SLOT_ORDER / 2) * 34 + 12
+            overlay_parent = label(panel, 'anc_slot_overlay', CX, my, CW, mh, '')
+            card(overlay_parent, 'anc_slot_background', CX, my, CW, mh, '', 'raise')
+            local bw = (CW - 18) / 2
+            for i, option in ipairs(ANC_SLOT_ORDER) do
+                local count = option.id == 'all' and total or (slot_counts[option.id] or 0)
+                button(overlay_parent, 'ancslot_' .. option.id,
+                    CX + 6 + ((i - 1) % 2) * (bw + 6), my + 6 + math.floor((i - 1) / 2) * 34,
+                    bw, 30, option.label .. ' · ' .. count, ui.anc_slot == option.id and 'chip_on' or 'chip')
             end
             overlay_parent:PropagatePriority(230)
         end
@@ -749,6 +919,7 @@ local function create_views(ctx)
         K.set_origin(panel:Position())   -- the player may have dragged the panel
         if rows_parent then rows_parent:Destroy(); rows_parent = nil end
         if overlay_parent then overlay_parent:Destroy(); overlay_parent = nil end
+        prune_controls()
         current_rows, search = {}, nil
         strategic_inputs = {}
         local act_list = ctx.active_items()
@@ -767,7 +938,7 @@ local function create_views(ctx)
         if title_ui then refit(title_ui, ui.sheet and '正在生效' or PAGES[ui.group].title) end
         if status_ui then
             local w = ui.undo and (CW - 16 - 70) or (CW - 16)
-            status_ui:Resize(px(w), px(30))
+            K.set_size(status_ui, px(w), px(30))
             local m_ok = pcall(function() refit(status_ui, M.status, M.status_error and 'danger' or 'muted') end)
             if not m_ok then status_ui:SetStateText(tostring(M.status)) end
         end
@@ -785,6 +956,8 @@ local function create_views(ctx)
             draw_home(act_list)
         elseif ui.group == '精英' then
             draw_strategic()
+        elseif ui.group == '神器' then
+            draw_ancillaries()
         else
             draw_strip(rows_parent)
             draw_catalog()
@@ -817,6 +990,8 @@ local function create_views(ctx)
 
     function V.show_status()
         if status_ui then
+            local w = ui.undo and (CW - 16 - 70) or (CW - 16)
+            K.set_size(status_ui, px(w), px(30))
             local ok = pcall(function() refit(status_ui, M.status, M.status_error and 'danger' or 'muted') end)
             if not ok then status_ui:SetStateText(tostring(M.status)) end
         end
@@ -830,6 +1005,12 @@ local function create_views(ctx)
     function V.sync_input(id)
         for _, row in ipairs(current_rows) do
             if row.def and row.def.id == id and row.input then row.input:SetStateText(tostring(draft[id])) end
+        end
+    end
+
+    function V.sync_cmd_input(id)
+        for _, row in ipairs(current_rows) do
+            if row.is_cmd and row.def and row.def.id == id and row.input then row.input:SetStateText(tostring(cmd_draft[id])) end
         end
     end
 
@@ -885,7 +1066,9 @@ local function create_views(ctx)
         panel, launcher, rows_parent, overlay_parent, title_ui, rail_count_ui = nil, nil, nil, nil, nil, nil
         search, status_ui, status_dot_ui, list_ui = nil, nil, nil, nil
         current_rows, strategic_inputs = {}, {}
+        ui.panel_controls = nil
         for k in pairs(ctx.controls) do ctx.controls[k] = nil end
+        if K.clear_meta then K.clear_meta() end
         local rw, rh = K.compute_scale(root)
         local panel_h = ui.collapsed and K.RAIL_H or K.PANEL_H
         local pw, ph = px(ui.collapsed and RAIL_W or DESIGN_W), px(panel_h)
@@ -921,6 +1104,8 @@ local function create_views(ctx)
             status_dot_ui = card(panel, 'status_dot', CX, K.FOOTER_Y + 19, 8, 8, '', M.status_error and 'danger_dot' or 'ok_dot')
             status_ui = label(panel, 'status', CX + 16, K.FOOTER_Y + 8, CW - 16, 30, M.status, M.status_error and 'danger' or 'muted')
         end
+        ui.panel_controls = {}
+        for k in pairs(ctx.controls) do ui.panel_controls[k] = true end
 
         render()
         panel:PropagatePriority(200)
@@ -1056,6 +1241,11 @@ local function create_views(ctx)
         elseif substring(id, 1, 4) == 'off_' then
             local key = substring(id, 5)
             if definitions[key] then ctx.apply(key, false, draft[key]); return end
+            if key == 'native_ror' then ctx.native_toggle(false)
+            elseif key == 'auto_upgrade' and ctx.auto_upgrade() then ctx.auto_upgrade().toggle(false)
+            elseif key == 'auto_skills' and ctx.auto_skills() then ctx.auto_skills().toggle(false)
+            elseif key == 'mortarchs' and ctx.mortarchs() then ctx.mortarchs().toggle(false)
+            elseif key == 'teleport' and ctx.teleport and ctx.teleport() then ctx.teleport().toggle(false) end
         elseif id == 'native_toggle' then
             ctx.native_toggle(not M.native_enabled)
         elseif substring(id, 1, 10) == 'elite_tab_' then
@@ -1083,10 +1273,46 @@ local function create_views(ctx)
             V.capture()
             ctx.native_select(tonumber(substring(id, 13)))
             return
+        elseif id == 'anc_faction' then
+            V.capture(); ui.own_ancillaries = not ui.own_ancillaries
+            ui.anc_slot, ui.overlay = 'all', nil
+        elseif id == 'anc_sort' then
+            V.capture(); ui.anc_sort = ui.anc_sort == 'slot' and 'rarity' or 'slot'
+            ui.overlay = nil
+        elseif id == 'anc_slots' then
+            V.capture(); ui.overlay = ui.overlay ~= 'anc_slot' and 'anc_slot' or nil
+        elseif substring(id, 1, 11) == 'anc_rarity_' then
+            V.capture(); ui.anc_rarity = substring(id, 12)
+            ui.overlay = nil
+        elseif substring(id, 1, 8) == 'ancslot_' then
+            V.capture(); ui.anc_slot = substring(id, 9)
+            ui.overlay = nil
+        elseif substring(id, 1, 7) == 'anc_do_' then
+            V.capture()
+            if ctx.ancillaries and ctx.ancillaries() then
+                ctx.ancillaries().grant(tonumber(substring(id, 8)))
+                return
+            end
+        elseif id == 'capply_auto_upgrade' then
+            V.capture()
+            ctx.command('auto_upgrade_reserve', cmd_draft.auto_upgrade)
+            return
+        elseif id == 'crevert_auto_upgrade' then
+            V.capture()
+            local up = ctx.auto_upgrade()
+            if up then cmd_draft.auto_upgrade = tostring(up.reserve()); V.sync_cmd_input('auto_upgrade') end
         elseif id == 'income_open' then
             V.capture(); go_page('内政')
         elseif substring(id, 1, 12) == 'incomequick_' then
             V.capture(); ctx.apply('income', true, substring(id, 13)); return
+        elseif substring(id, 1, 10) == 'presetval_' then
+            V.capture()
+            local idx_s, fid = string.match(id, '^presetval_(%d+)_(.+)$')
+            local idx = tonumber(idx_s)
+            local def = fid and definitions[fid]
+            if def and def.presets and idx and def.presets[idx] then
+                ctx.apply(fid, true, tostring(def.presets[idx])); return
+            end
         elseif id == 'preset_apply' then
             local kind = ui.overlay == 'preset_campaign' and 'campaign' or ui.overlay == 'preset_battle' and 'battle'
             ui.overlay = nil
@@ -1109,8 +1335,18 @@ local function create_views(ctx)
         elseif substring(id, 1, 4) == 'cmd_' then
             V.capture()
             local key = substring(id, 5)
-            ctx.command(key, cmd_draft[key])
-            return
+            if key == 'auto_upgrade' then
+                local up = ctx.auto_upgrade()
+                if up and up.enabled() and tonumber(cmd_draft.auto_upgrade) ~= up.reserve() then
+                    ctx.message('留存底线已修改：点「应用」生效，或「还原」放弃')
+                else
+                    ctx.command(key, cmd_draft[key])
+                    return
+                end
+            else
+                ctx.command(key, cmd_draft[key])
+                return
+            end
         elseif substring(id, 1, 6) == 'cplus_' or substring(id, 1, 7) == 'cminus_' then
             V.capture()
             local is_minus = substring(id, 1, 7) == 'cminus_'
@@ -1118,7 +1354,7 @@ local function create_views(ctx)
             local cmd = command_defs[key]
             if not cmd then return end
             local n = ctx.validate(cmd, cmd_draft[key])
-            n = math.max(cmd.step, math.min(cmd.max, n + (is_minus and -cmd.step or cmd.step)))
+            n = math.max(cmd.min or cmd.step, math.min(cmd.max, n + (is_minus and -cmd.step or cmd.step)))
             cmd_draft[key] = tostring(n)
             for _, row in ipairs(current_rows) do
                 if row.is_cmd and row.def.id == key and row.input then row.input:SetStateText(cmd_draft[key]) end
@@ -1167,7 +1403,8 @@ local function create_views(ctx)
     -- A new player faction gets a fresh UI state; saved drafts are the model's.
     function V.reset()
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
-        ui.home_resource_page, ui.own_regiments = 1, true
+        ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
+        ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'legendary', 'all', 'rarity'
         ui.strategic_category, ui.overlay, ui.sheet, ui.armed, ui.undo = 'all', nil, false, nil, nil
         strategic_inputs, strategic_draft, current_rows, search = {}, {}, {}, nil
         for index, def in ipairs(STRATEGIC.resources) do

@@ -16,7 +16,9 @@ from game_compat import MANIFEST, addon_record, game_version, make_manifest, man
 from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, general_data
 from pack_io import read_pack, write_pack
 from shop_addon import SHOP_FILENAME
+from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, siege_supply_entries
 from skill_data import SOURCE_TABLES as SKILL_TABLES, skill_data
+from trait_data import SOURCE_TABLES as TRAIT_TABLES, negative_traits
 from ballistic_addon import BALLISTIC_FILENAME
 from ui_engine import FONT_SIZES, on_screen
 
@@ -344,8 +346,8 @@ def ui_template(kind):
             attrs = dict(
                 this=guid(name + state), uniqueguid=guid(name + state),
                 name=state, width='200', height='32',
-                # The panel takes the mouse too: it is dragged by its background.
-                interactive=str(is_target and (kind == 'button' or state == 'panel_bg')).lower(),
+                # The panel and modal raise overlays take the mouse; ordinary row cards let drags pass through.
+                interactive=str(is_target and (kind == 'button' or state in ('panel_bg', 'raise'))).lower(),
             )
             if state == 'inactive':
                 attrs['disabled'] = 'true'
@@ -387,8 +389,10 @@ def ui_template(kind):
 
 
 def lua(value):
+    if value is None:
+        return 'nil'
     if isinstance(value, dict):
-        return '{' + ','.join('[' + lua(k) + ']=' + lua(v) for k, v in value.items()) + '}'
+        return '{' + ','.join('[' + lua(k) + ']=' + lua(v) for k, v in value.items() if v is not None) + '}'
     if isinstance(value, list):
         return '{' + ','.join(map(lua, value)) + '}'
     if isinstance(value, bool):
@@ -444,22 +448,34 @@ def skill_tables(game):
         return {'complete': False, 'exclusive': {}, 'useless': {}}
 
 
+def trait_tables(game):
+    """Unreadable trait tables degrade clean_traits gracefully without breaking builds."""
+    try:
+        return negative_traits(game)
+    except Exception:
+        return {'negative': {}}
+
+
 # Modules that stop shots hurting friends: the commander's shooters start out relying on that.
 FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
 
-def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False):
+def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None):
     """Everything in the pack that defines the look of the panel."""
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
         'local CATALOG = ' + lua(catalog) + '; local STRATEGIC = '
-        + lua(dict(strategic or {'resources': [], 'units': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
+        + lua(dict(strategic or {'resources': [], 'units': [], 'ancillaries': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
         + 'local UI_FONTS = ' + lua(ui_font_table()) + '\n'
         + 'local SKILL_DATA = ' + lua(skill_tables(game)) + '\n'
+        + 'local TRAIT_DATA = ' + lua(trait_tables(game)) + '\n'
         + (ROOT / 'ingame/manual_battle.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/mortarchs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/auto_upgrade.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/auto_skills.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/teleport.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/ancillaries.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/campaign_ops.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/income.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/elite_tabs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/kit.lua').read_text(encoding='utf-8') + '\n'
@@ -468,7 +484,8 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False):
     ).encode('utf-8')}
     files['script\\battle\\mod\\wh3pt_battle.lua'] = (
         'local ENEMY_SUMMONS = ' + lua(enemy_summons(game)) + '\n'
-        + 'local GENERAL_DATA = ' + lua(dict(general_tables(game), friendly_fire_off=friendly_fire_off, version=VERSION)) + '\n'
+        + 'local GENERAL_DATA = ' + lua(dict(general_tables(game), friendly_fire_off=friendly_fire_off,
+                                             siege_supply_rate=siege_supply_rate, version=VERSION)) + '\n'
         + (ROOT / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/battle.lua').read_text(encoding='utf-8')
     ).encode('utf-8')
@@ -503,6 +520,12 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
             catalog[-1]['hint'] = '直击与破甲伤害，不含爆炸'
         elif key == 'movement':
             catalog[-1]['hint'] = '下回合生效，事务官不变'
+    catalog.append(dict(
+        id='barrier', label='全军护盾', effect='wh3_main_effect_battle_barrier_health_add',
+        scope='faction_to_force_own', group='部队', min=1, max=50000,
+        default=1000, step=200, integer=True, sign=1, unit='点',
+        hint='全军获得可恢复魔屏护盾',
+    ))
     # Resolve effect scopes from the inspected source instead of guessing them.
     basic = _unpack(build(game, Options(**{k: True for k in EFFECTS}), workshop=workshop, local_dir=local_dir)[0])
     basic_rows = [
@@ -551,15 +574,28 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
             default=abs(row['effect_value']), step=10,
             sign=-1 if row['effect_value'] < 0 else 1, unit=unit,
         ))
-    # Recruitment time is three bonus values: local recruitment in a province, global
-    # recruitment, and armies that recruit in their own camp. Each effect is the all-units
-    # one the game's technologies and buildings use, at the scope they use it.
+    # Recruitment time is queried across province and military-force bonus holders:
+    # province local recruitment reads unit-set recruit_time_mod on the province,
+    # global recruitment reads global_recruit_time_mod_land on the military force,
+    # and camp/horde/ark recruitment reads local recruitment duration on the force.
     catalog.append(dict(
-        id='recruit_time', label='招募加速', effect='wh2_main_effect_faction_trait_unit_recruitment_duration_all',
+        id='recruit_time', label='招募加速', effect='wh2_main_effect_building_recruitment_duration_reduction_all',
         scope='faction_to_province_own', group='战役', max=10, default=10, step=1, integer=True,
-        sign=-1, unit='回合', hint='本地、全局和营地招募都减少', also=[
-            dict(effect='wh_dlc05_effect_global_recruitment_duration_all', scope='faction_to_faction_own'),
+        sign=-1, unit='回合', hint='本地、全局和营地招募都减少（最少 1 回合）', also=[
+            dict(effect='wh2_main_effect_faction_trait_unit_recruitment_duration_all', scope='faction_to_force_own'),
+            dict(effect='wh_dlc05_effect_global_recruitment_duration_all', scope='faction_to_force_own'),
             dict(effect='wh3_dlc25_effect_local_recruitment_duration', scope='faction_to_force_own'),
+        ],
+    ))
+    catalog.append(dict(
+        id='siege_supplies', label='守城防御补给', effect='wh3_main_effect_building_settlement_initial_supply_points',
+        scope='faction_to_region_own_regions', group='战役', min=1, max=999999,
+        default=500000, step=50000, integer=True, sign=1, unit='点',
+        presets=[10000, 50000, 200000, 999999],
+        preset_labels=['+1万', '+5万', '+20万', '无限补给'],
+        hint='仅我方守城生效；被围城前开启立得初始补给',
+        also=[
+            dict(effect='wh3_main_effect_building_settlement_supply_points', scope='faction_to_region_own_regions'),
         ],
     ))
     # Independent ability variants: enabling ammo must not implicitly heal or resurrect.
@@ -687,18 +723,32 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         if addons.get('friendly_fire'):
             files.update(friendly_fire_entries(game, files))
             enabled_addons.append('friendly_fire')
+        if addons.get('siege_supply'):
+            val = float(addons.get('siege_supply_value', DEFAULT_SIEGE_SUPPLY_RATE))
+            files.update(siege_supply_entries(game, files, val))
+            addon_values['siege_supply_value'] = val
+            enabled_addons.append('siege_supply')
 
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
     strategic = strategic_catalog(game)
+    from ancillary_data import SOURCE_TABLES as ANCILLARY_TABLES, ancillary_catalog, native_ancillary_files
+    strategic['ancillaries'] = ancillary_catalog(game)
     from income_data import SOURCE_TABLES as INCOME_TABLES, native_income_files
     files.update(native_income_files(game, strategic))
     files.update(native_recruitment_files(game, strategic))
-    files.update(ui_files(catalog, strategic, game, bool(FRIENDLY_FIRE_ADDONS & set(enabled_addons))))
+    files.update(native_ancillary_files(game, strategic['ancillaries']))
+    files.update(ui_files(
+        catalog, strategic, game,
+        friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & set(enabled_addons)),
+        siege_supply_rate=addon_values.get('siege_supply_value'),
+    ))
     files['wh3_personal_trainer_marker.txt'] = b'WH3-PERSONAL-TRAINER-v1'
     files['wh3pt_mode.txt'] = b'ingame-v2'
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
-    files[MANIFEST] = make_manifest(game, shipped | STRATEGIC_TABLES | INCOME_TABLES | SKILL_TABLES, VERSION,
-                                    addon_record(enabled_addons, addon_values))
+    files[MANIFEST] = make_manifest(
+        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES,
+        VERSION, addon_record(enabled_addons, addon_values),
+    )
     payload = write_pack(files)
     report = dict(
         mode='ingame-v2', features=catalog, addons=enabled_addons, addon_values=addon_values, sha256=sha(payload),
@@ -719,9 +769,19 @@ def rebuild_ui_only(pack_path):
     for name in [n for n in files if n.startswith('ui\\wh3pt\\')]:
         del files[name]
     addons = manifest_addons(json.loads(files[MANIFEST])) if MANIFEST in files else None
-    files.update(ui_files([], friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & set((addons or {}).get('enabled', [])))))
+    enabled = set((addons or {}).get('enabled', []))
+    values = (addons or {}).get('values', {})
+    files.update(ui_files(
+        [],
+        friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & enabled),
+        siege_supply_rate=values.get('siege_supply_value') if 'siege_supply' in enabled else None,
+    ))
     fresh = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
     files['script\\campaign\\mod\\wh3pt_panel.lua'] = (catalog_line + fresh[fresh.index('\n'):]).encode('utf-8')
+    if MANIFEST in files:
+        manifest = json.loads(files[MANIFEST])
+        manifest['trainer_version'] = VERSION
+        files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
     return write_pack(files)
 
 

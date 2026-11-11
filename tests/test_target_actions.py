@@ -21,10 +21,43 @@ class TargetTests(unittest.TestCase):
             end
             f={name=function() return current_player end}
             owner=wrap({Key='player'})
-            char=wrap({CQI=101,IsPlayerCharacter=true,SkillPointsAvailable=0,HasUncommitedSkills=false})
-            ch={is_null_interface=function() return false end,faction=function() return f end,
+            cd={is_null_interface=function() return false end}
+            ch={cqi=function() return 101 end,
+                character_subtype_key=function() return 'emp_lord' end,
+                character_details=function() return cd end,
+                is_null_interface=function() return false end,faction=function() return f end,
                 is_wounded=function() return wounded==true end,has_military_force=function() return not no_force end}
-            skill=wrap({Key='skill1',Level=0,TotalLevels=3,CharacterContext=char,IsBackgroundSkill=false})
+            raw_points=0; is_player_char=true; uncommitted=false
+            skills={
+                {Key='choice_mount',Level=0,TotalLevels=1,IsBackgroundSkill=false,Status='active'},
+                {Key='skill1',Level=0,TotalLevels=3,IsBackgroundSkill=false,Status='active'},
+                {Key='skill2',Level=0,TotalLevels=3,IsBackgroundSkill=false,Status='inactive'},
+                {Key='skill_locked',Level=0,TotalLevels=2,IsBackgroundSkill=false,Status='locked_due_to_rank'},
+                {Key='bg_skill',Level=1,TotalLevels=1,IsBackgroundSkill=true,Status='active'},
+            }
+            function spendable_points()
+                local cap=0
+                for _,s in ipairs(skills) do
+                    if not s.IsBackgroundSkill and (s.Status=='active' or s.Status=='inactive') then
+                        cap=cap+math.max(0,s.TotalLevels-s.Level)
+                    end
+                end
+                return math.min(raw_points,cap)
+            end
+            common={get_context_value=function(kind,cqi,expr)
+                assert(kind=='CcoCampaignCharacter' and cqi==101)
+                if unreadable then return nil end
+                if expr=='IsPlayerCharacter' then return is_player_char end
+                if expr=='HasUncommitedSkills' then return uncommitted end
+                if expr=='SkillPointsAvailable' then return spendable_points() end
+                if expr=='SkillList.Size' then return #skills end
+                local idx,field=string.match(expr,'^SkillList%.At%((%d+)%)%.(.+)$')
+                if idx then
+                    local s=skills[tonumber(idx)+1]
+                    return s and s[field]
+                end
+                error('unexpected expression '..tostring(expr))
+            end}
             contexts={}
             native={}
             for i=1,4 do
@@ -42,24 +75,51 @@ class TargetTests(unittest.TestCase):
             function f:character_list() return {num_items=function() return 1 end,item_at=function() return ch end} end
             function cco(kind,id) assert(kind=='CcoCampaignUnit'); return contexts[id] end
             function component(kind, value) return {GetContextObject=function(_,requested) if requested==kind then return value end end} end
+            local function find_skill(key)
+                for _,s in ipairs(skills) do if s.Key==key then return s end end
+            end
             cm={}
             function cm:get_saved_value(key) return saved[key] end
             function cm:set_saved_value(key,value) saved[key]=value end
+            function cm:char_lookup_str(id) return 'character_cqi:'..tostring(id) end
             function cm:get_character_by_cqi(id) assert(id==101); return ch end
             function cm:add_experience_to_unit(u,delta)
                 if not reject_rank and u:command_queue_index()~=reject_unit then local c=contexts[u:command_queue_index()]; c.ExperienceLevel=c.ExperienceLevel+delta end
             end
+            function cm:character_details_add_skill_point(details,key)
+                assert(details==cd)
+                local s=assert(find_skill(key))
+                assert(s.Level<s.TotalLevels)
+                if not reject_skill_points then s.Level=s.Level+1 end
+            end
             function cm:add_skill(c,key,ignore_requirements,ignore_points)
-                assert(c==ch and key=='skill1' and ignore_requirements==false and ignore_points==true)
-                if not locked_skill then skill.Level=skill.Level+1 end
+                assert(c==ch and ignore_requirements==true and ignore_points==false)
+                local s=assert(find_skill(key))
+                assert((s.Status=='active' or s.Level>0) and s.Level<s.TotalLevels and raw_points>0)
+                if not reject_skill_points then
+                    s.Level=s.Level+1
+                    raw_points=raw_points-1
+                end
+            end
+            function cm:remove_skill_point(lookup,key,refund)
+                assert(lookup=='character_cqi:101')
+                local s=assert(find_skill(key))
+                if not reject_skill_points then
+                    assert(s.Level>0)
+                    s.Level=s.Level-1
+                    if refund~=false then raw_points=raw_points+1 end
+                end
             end
             env={faction=function() return f end,
                 character=function() if not no_selection then return ch end end,
                 setting=function(id,field) return current_player..'_'..id..'_'..field end,
+                data={exclusive={emp_lord={choice_mount=true}}},
                 message=function(text) notices[#notices+1]=text end,
                 callback=function(fn) queue[#queue+1]=fn end,
                 guard=function(fn) local ok,err=pcall(fn); if not ok then notices[#notices+1]=tostring(err) end end,
-                render=function() render_count=(render_count or 0)+1 end}
+                render=function() render_count=(render_count or 0)+1 end,
+                journal=function(name) journal_name=name; return function(text) journal[#journal+1]=text end end}
+            journal={}
             function flush() local q=queue; queue={}; for _,fn in ipairs(q) do fn() end end
         ''')
         factory = self.lua.execute((SRC / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\nreturn create_target_actions')
@@ -68,9 +128,6 @@ class TargetTests(unittest.TestCase):
 
     def card(self, index=1):
         return self.g.component('CcoCampaignUnit', self.g.contexts[index])
-
-    def skill(self):
-        return self.g.component('CcoCampaignCharacterSkill', self.g.skill)
 
     def test_all_regular_and_elite_units_change_but_lord_and_hero_do_not(self):
         self.api.rank(9);self.g.flush()
@@ -101,36 +158,105 @@ class TargetTests(unittest.TestCase):
         self.assertIn('2',self.g.notices[1])
         self.assertEqual(self.g.contexts[3].ExperienceLevel,1)
 
-    def test_zero_points_native_skill_and_requirements(self):
-        self.api.skill(self.skill())
-        self.assertEqual(self.g.skill.Level, 0)
-        self.api.toggle(True)
-        self.api.skill(self.skill()); self.g.flush()
-        self.assertEqual(self.g.skill.Level, 1)
-        self.assertEqual(self.g.char.SkillPointsAvailable, 0)
-        self.g.locked_skill = True
-        self.api.skill(self.skill()); self.g.flush()
-        self.assertIn('未学会', list(self.g.notices.values())[-1])
+    def settle(self):
+        for _ in range(30):
+            if not self.g.queue[1]:
+                return
+            self.g.flush()
+        self.fail('target_actions callbacks did not finish')
 
-    def test_uncommitted_foreign_background_and_max_skills_rejected(self):
-        self.api.toggle(True)
-        for obj, key, value in [(self.g.char,'HasUncommitedSkills',True),
-                                (self.g.char,'IsPlayerCharacter',False),
-                                (self.g.skill,'IsBackgroundSkill',True),
-                                (self.g.skill,'Level',3)]:
-            before = obj[key]; obj[key] = value
-            with self.assertRaises(Exception): self.api.skill(self.skill())
-            obj[key] = before
-        self.assertEqual(self.g.skill.Level, 0)
+    def test_skill_points_increase_and_decrease_preserve_learned_levels(self):
+        self.api.skill_points(5); self.g.flush()
+        self.assertEqual(self.g.spendable_points(), 5)
+        self.assertEqual([self.g.skills[i].Level for i in range(1, 6)], [0, 0, 0, 0, 1])
+        self.assertIn('设为 5 点', list(self.g.notices.values())[-1])
+        self.assertEqual(self.g.journal_name, 'wh3pt_skills.log')
+        self.assertIn('skill_points: character 101: 0 -> target 5 via skill1', list(self.g.journal.values()))
 
-    def test_switch_state_is_per_player_and_selection_clears(self):
-        self.api.toggle(True)
-        self.g.current_player = 'other'
-        self.api.reset()
-        self.assertFalse(self.api.enabled())
-        self.g.current_player = 'player'
-        self.api.reset()
-        self.assertTrue(self.api.enabled())
+        # Decreasing when raw_points exceeds spendable cap drains across ticks down to exact target.
+        self.g.raw_points = 20
+        self.assertEqual(self.g.spendable_points(), 7)
+        self.api.skill_points(2); self.settle()
+        self.assertEqual(self.g.spendable_points(), 2)
+        self.assertEqual(self.g.raw_points, 2)
+        self.assertEqual([self.g.skills[i].Level for i in range(1, 6)], [0, 0, 0, 0, 1])
+
+        # Roaming hero (no military force) is valid for skill point modification.
+        self.g.no_force = True
+        self.api.skill_points(0); self.g.flush()
+        self.assertEqual(self.g.spendable_points(), 0)
+
+    def test_skill_points_decrease_with_deferred_engine_queue_never_overshoots(self):
+        # In the real WH3 campaign engine, cm:add_skill and cm:remove_skill_point execute
+        # asynchronously between ticks rather than mutating SkillPointsAvailable inline.
+        self.lua.execute('''
+            pending_cmds = {}; add_skill_calls = 0
+            local sync_add = cm.add_skill
+            local sync_remove = cm.remove_skill_point
+            local sync_details = cm.character_details_add_skill_point
+            function cm:add_skill(c, key, ir, ip)
+                add_skill_calls = add_skill_calls + 1
+                pending_cmds[#pending_cmds + 1] = function()
+                    if raw_points > 0 then sync_add(cm, c, key, ir, ip) end
+                end
+            end
+            function cm:remove_skill_point(lookup, key, refund)
+                pending_cmds[#pending_cmds + 1] = function()
+                    for _, s in ipairs(skills) do
+                        if s.Key == key and s.Level > 0 then sync_remove(cm, lookup, key, refund); break end
+                    end
+                end
+            end
+            function cm:character_details_add_skill_point(details, key)
+                pending_cmds[#pending_cmds + 1] = function() sync_details(cm, details, key) end
+            end
+            function flush()
+                local cmds = pending_cmds; pending_cmds = {}
+                for _, fn in ipairs(cmds) do fn() end
+                local q = queue; queue = {}
+                for _, fn in ipairs(q) do fn() end
+            end
+        ''')
+        self.g.raw_points = 5
+        self.api.skill_points(2)
+        self.assertEqual(self.g.add_skill_calls, 3)  # never loops 102 times inline
+        self.settle()
+        self.assertEqual(self.g.add_skill_calls, 3)
+        self.assertEqual(self.g.raw_points, 2)
+        self.assertEqual(self.g.spendable_points(), 2)
+        self.assertIn('设为 2 点', list(self.g.notices.values())[-1])
+
+        # Deferred excess pool (raw_points=20, spendable=7 -> target=2) drains in 4 batches (18 total calls).
+        self.g.raw_points = 20
+        self.g.add_skill_calls = 0
+        self.api.skill_points(2)
+        self.settle()
+        self.assertEqual(self.g.add_skill_calls, 18)
+        self.assertEqual(self.g.raw_points, 2)
+        self.assertEqual(self.g.spendable_points(), 2)
+
+    def test_skill_points_decrease_fallbacks_when_no_active_unmaxed_skill(self):
+        # Fallback to multi-level inactive skill when active skills are maxed/absent.
+        self.g.skills[1].Status = 'locked_by_skill'
+        self.g.skills[2].Status = 'inactive'
+        self.g.raw_points = 4
+        self.api.skill_points(1); self.g.flush()
+        self.assertEqual(self.g.spendable_points(), 1)
+        self.assertEqual(self.g.skills[2].Level, 0)
+
+    def test_skill_points_rejects_invalid_targets_and_reports_failed_readback(self):
+        for bad in (-1, 100, 1.5, 8):  # 8 exceeds spendable cap of 7
+            with self.assertRaises(Exception): self.api.skill_points(bad)
+        for flag in ('no_selection', 'wounded', 'garrison', 'uncommitted', 'unreadable'):
+            self.g[flag] = True
+            with self.assertRaises(Exception): self.api.skill_points(3)
+            self.g[flag] = False
+        self.g.is_player_char = False
+        with self.assertRaises(Exception): self.api.skill_points(3)
+        self.g.is_player_char = True
+        self.g.reject_skill_points = True
+        self.api.skill_points(4); self.g.flush()
+        self.assertIn('回读不一致', list(self.g.notices.values())[-1])
 
 
 if __name__ == '__main__':

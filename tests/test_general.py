@@ -221,15 +221,19 @@ class GeneralTests(unittest.TestCase):
 
     def test_a_locked_group_is_left_alone_and_the_rest_carry_on(self):
         stuck = self.player('swords', 0, 0, locked=True)
+        self.give(stuck, 'rage')
         free = self.player('swords', 30, 0)
-        self.enemy('swords', 0, 50)
-        self.go()
+        self.enemy('swords', 0, 20)
+        self.go('hold')
         self.run_ticks(1, walk=False)
         self.assertIsNone(self.order(stuck))
         self.assertIsNotNone(self.order(free))
+        self.assertIn('编组跳过 1 队', self.general.status())
         calls = len(self.g.order_log)
+        refusals = len(self.g.env_logs)
         self.run_ticks(1, walk=False)
         self.assertEqual(len(self.g.order_log), calls)
+        self.assertEqual(len(self.g.env_logs), refusals)
 
     # The player stays in command ----------------------------------------------------
     def test_a_players_order_wins_for_a_while(self):
@@ -2096,6 +2100,18 @@ class GeneralTests(unittest.TestCase):
         self.run_ticks(8, walk=False)
         self.assertEqual(len(self.cast_list()), 2)
 
+    def test_self_and_aura_abilities_are_not_recast_while_still_active(self):
+        lord = self.player('lord', 0, 0, lord=True, men=1, initial=1, fighting=True)
+        self.give(lord, 'rage', 'aura')
+        self.enemy('swords', 0, 3, fighting=True)
+        self.g.free_cooldowns = True
+        self.g.ready_text = 'rage,aura'
+        self.go('hold')
+        self.run_ticks(10, walk=False)
+        self.assertEqual([c.key for c in self.cast_list()], ['aura', 'rage'])
+        self.run_ticks(15, walk=False)
+        self.assertGreaterEqual(len(self.cast_list()), 4)
+
     # After the battle ---------------------------------------------------------------
     def test_pursuit_sends_the_fast_after_the_routed(self):
         knights = self.player('knights', 0, 0, class_='cav_shk', speed=9)
@@ -2443,17 +2459,17 @@ class GeneralTests(unittest.TestCase):
             return NEW_GENERAL(bm, {data=DATA, walled=function() return walled_battle end})
         ''')
 
-    def test_a_walled_siege_is_left_to_the_player(self):
-        self.siege()
-        unit = self.player('swords', 0, 0)
-        self.enemy('swords', 0, 40)
-        self.go()
-        self.run_ticks(3, walk=False)
-        self.assertEqual(len(self.g.order_log), 0)
-        self.assertEqual(self.g.planner_calls, 0)
-        self.assertFalse(self.general.managed(unit.id))
-        self.assertEqual(self.general.doctrine(), 'auto')
-        self.assertIn('原生 AI', self.general.status())
+    def test_a_walled_siege_goes_to_the_planner_whatever_the_doctrine(self):
+        for doctrine in ('auto', 'attack', 'hold'):
+            self.siege()
+            unit = self.player('swords', 0, 0)
+            self.enemy('swords', 0, 40)
+            self.go(doctrine)
+            self.run_ticks(2, walk=False)
+            self.assertEqual(len(self.g.order_log), 0)
+            self.assertIsNotNone(self.g.planner_units[unit.id])
+            self.assertTrue(self.general.managed(unit.id))
+            self.assertIn('城墙战由原生 AI 指挥', self.general.status())
 
     def test_an_open_field_is_commanded_as_ever(self):
         self.siege(walled=False)
@@ -2463,55 +2479,129 @@ class GeneralTests(unittest.TestCase):
         self.run_ticks(1, walk=False)
         self.assertIsNotNone(self.order(unit))
 
-    def test_no_scripted_doctrine_opens_a_walled_siege(self):
-        self.siege()
-        self.player('swords', 0, 0)
-        self.enemy('swords', 0, 40)
-        for doctrine in ('attack', 'hold'):
-            self.go(doctrine)
-            self.run_ticks(2, walk=False)
-            self.assertEqual(len(self.g.order_log), 0)
-            self.assertEqual(self.g.planner_calls, 0)
-
-    def test_picking_the_native_ai_takes_a_walled_siege_and_leaving_it_gives_it_back(self):
+    def test_leaving_the_native_ai_in_a_walled_siege_keeps_the_planner(self):
         self.siege()
         unit = self.player('swords', 0, 0)
         self.enemy('swords', 0, 40)
         self.go('native')
         self.run_ticks(1, walk=False)
         self.assertIsNotNone(self.g.planner_units[unit.id])
-        self.assertTrue(self.general.managed(unit.id))
         self.general.cycle_doctrine()
         self.assertEqual(self.general.doctrine(), 'auto')
         self.run_ticks(1, walk=False)
-        self.assertReleasedThenRemoved(unit)
-        self.assertFalse(self.general.managed(unit.id))
+        self.assertIsNotNone(self.g.planner_units[unit.id])
         self.assertEqual(len(self.g.order_log), 0)
 
-    def test_handing_units_over_is_refused_in_a_walled_siege(self):
+    def test_selected_units_can_be_handed_over_in_a_walled_siege(self):
         self.siege()
         unit = self.player('swords', 0, 0)
         self.enemy('swords', 0, 40)
-        self.g.selected_ids[unit.id] = True
-        given, text = self.general.toggle_selected()
-        self.assertIsNone(given)
-        self.assertIn('原生 AI', text)
-        self.assertFalse(self.general.managed(unit.id))
-
-    def test_units_picked_for_the_native_ai_do_not_stay_marked_after_it(self):
-        self.siege()
-        unit = self.player('swords', 0, 0)
-        self.enemy('swords', 0, 40)
-        self.go('native')
         self.general.set_mode('off')
         self.g.selected_ids[unit.id] = True
         self.assertEqual(self.general.toggle_selected(), (True, 1))
         self.run_ticks(1, walk=False)
         self.assertIsNotNone(self.g.planner_units[unit.id])
-        self.general.cycle_doctrine()
+
+    # The planner is watched in walled sieges -----------------------------------------
+    def window(self):
+        # The first tick hands the units over, the watch starts on the second.
+        return int(self.g.TUNE.watch_window / 1000) + 1
+
+    def test_a_unit_standing_about_on_the_planner_is_sent_at_the_nearest_enemy(self):
+        self.siege()
+        unit = self.player('swords', 0, 0)
+        self.enemy('swords', 0, 500)
+        near = self.enemy('swords', 100, 300)
+        self.go()
+        self.run_ticks(self.window(), walk=False)
+        self.assertIsNotNone(self.g.planner_units[unit.id])
         self.run_ticks(1, walk=False)
         self.assertIsNone(self.g.planner_units[unit.id])
-        self.assertFalse(self.general.managed(unit.id))
+        self.assertTargets(unit, near)
+        self.assertTrue(self.order(unit).run)
+        self.assertIn('督促 1 队', self.general.status())
+
+    def test_a_unit_that_kills_or_shoots_is_left_with_the_planner(self):
+        self.siege()
+        killer = self.player('swords', 0, 0)
+        archers = self.shooter('archers', 50, 0)
+        self.enemy('swords', 0, 300)
+        self.go()
+        for tick in range(self.window() + 5):
+            killer.kills = tick
+            archers.ammo = 1000 - tick
+            self.run_ticks(1, walk=False)
+        self.assertIsNotNone(self.g.planner_units[killer.id])
+        self.assertIsNotNone(self.g.planner_units[archers.id])
+        self.assertEqual(len(self.g.order_log), 0)
+
+    def test_a_unit_walking_away_from_the_enemy_is_turned_round(self):
+        self.siege()
+        unit = self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 200)
+        self.go()
+        for _ in range(self.window() + 1):
+            unit.z = unit.z - 4
+            self.run_ticks(1, walk=False)
+        self.assertIsNone(self.g.planner_units[unit.id])
+        self.assertTargets(unit, foe)
+
+    def test_a_nudged_unit_goes_back_once_fighting_or_after_its_time(self):
+        self.siege()
+        first = self.player('swords', 0, 0)
+        second = self.player('swords', 60, 0)
+        self.enemy('swords', 0, 300)
+        self.go()
+        self.run_ticks(self.window() + 1, walk=False)
+        self.assertIsNone(self.g.planner_units[first.id])
+        first.fighting = True
+        self.run_ticks(1, walk=False)
+        self.assertIsNotNone(self.g.planner_units[first.id])
+        self.assertIsNone(self.g.planner_units[second.id])
+        self.run_ticks(int(self.g.TUNE.nudge_time / 1000), walk=False)
+        self.assertIsNotNone(self.g.planner_units[second.id])
+
+    def test_a_caster_is_only_brought_into_spell_range(self):
+        self.siege()
+        mage = self.player('wizard', 0, 0, men=1, initial=1, magic=True)
+        self.enemy('swords', 0, 400)
+        self.go()
+        self.run_ticks(self.window() + 1, walk=False)
+        plan = self.order(mage)
+        self.assertEqual(plan.kind, 'move')
+        self.assertGreater(plan.z, 100)
+        self.assertLess(plan.z, 400)
+
+    def test_horse_waits_for_the_gate_until_someone_fights(self):
+        self.siege()
+        horse = self.player('knights', 0, 0, class_='cav_shk', large=True)
+        swords = self.player('swords', 60, 0)
+        self.enemy('swords', 0, 300)
+        self.go()
+        self.run_ticks(self.window() + 1, walk=False)
+        self.assertIsNotNone(self.g.planner_units[horse.id])
+        swords.fighting = True
+        self.run_ticks(self.window(), walk=False)
+        self.assertIsNone(self.g.planner_units[horse.id])
+
+    def test_riders_going_round_are_not_walking_away(self):
+        self.siege()
+        horse = self.player('knights', 0, 0, class_='cav_shk')
+        self.enemy('swords', 0, 200)
+        self.go()
+        for _ in range(self.window() + 1):
+            horse.z = horse.z - 4
+            self.run_ticks(1, walk=False)
+        self.assertIsNotNone(self.g.planner_units[horse.id])
+
+    def test_the_planner_is_not_watched_in_an_open_field(self):
+        self.siege(walled=False)
+        unit = self.player('swords', 0, 0)
+        self.enemy('swords', 0, 300)
+        self.go('native')
+        self.run_ticks(self.window() + 5, walk=False)
+        self.assertIsNotNone(self.g.planner_units[unit.id])
+        self.assertEqual(len(self.g.order_log), 0)
 
     def test_a_won_walled_siege_is_still_chased(self):
         self.siege()
@@ -2520,10 +2610,11 @@ class GeneralTests(unittest.TestCase):
         self.go()
         self.run_ticks(1, walk=False)
         self.assertEqual(len(self.g.order_log), 0)
+        self.assertIsNotNone(self.g.planner_units[unit.id])
         self.general.victory()
         self.run_ticks(1, walk=False)
+        self.assertIsNone(self.g.planner_units[unit.id])
         self.assertTargets(unit, foe)
-        self.assertEqual(self.g.planner_calls, 0)
 
     # The journal --------------------------------------------------------------------
     def journalled(self, name='general.log'):
@@ -2649,6 +2740,8 @@ class GeneralTests(unittest.TestCase):
         self.go('hold')
         self.run_ticks(1, walk=False)
         self.assertEqual(self.rows(path, 'cast')[0]['ability'], 'bolt')
+        # The engine's target is on file, not only the unit the choice was made against.
+        self.assertIn(self.rows(path, 'cast')[0]['aim'], ('unit', 'ground', 'self'))
         self.assertEqual(self.rows(path, 'fire')[0], {'unit': str(archers.id), 'key': 'guns', 'hold': 'true'})
 
     def test_the_end_of_a_battle_is_written_once(self):
@@ -2820,6 +2913,40 @@ class GeneralTests(unittest.TestCase):
         engaged = [u for u in ours if u.fighting or self.order(u)]
         self.assertGreaterEqual(len(engaged), len(ours) - 1)
 
+    def test_empty_ready_string_with_non_empty_ability_list_skips_unready_abilities(self):
+        self.lua.execute('''
+            ready_text = ''
+            local orig = common.get_context_value
+            function common.get_context_value(kind, id, expression)
+                if expression == 'BattleAbilityList.IsEmpty' then return false end
+                return orig(kind, id, expression)
+            end
+        ''')
+        wizard = self.player('wizard', 0, 0, men=1, initial=1)
+        self.give(wizard, 'bolt')
+        self.enemy('wizard', 0, 120, men=1, initial=1)
+        self.go('hold')
+        self.run_ticks(2, walk=False)
+        self.assertEqual(self.cast_list(), [])
+
+    def test_cloned_ror_prefix_inherits_base_unit_profile_and_invalid_usage_flags_block_cast(self):
+        ABILITIES['air_only_strike'] = [USES.index('snipe') + 1, ENEMY, 300, 0, 0, 30, -1, 0, 20, 32, 1]
+        self.g.DATA = self.table({'flags': FLAGS, 'uses': list(USES), 'units': UNITS, 'abilities': ABILITIES})
+        self.general = self.lua.execute('return NEW_GENERAL(bm, {data=DATA})')
+        hero = self.player('wh3pt_ror_dragon', 0, 0, men=1, initial=1, flies=True, flying=False)
+        self.give(hero, 'air_only_strike')
+        foe = self.enemy('lord', 0, 120, men=1, initial=1)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.cast_list(), [])
+        hero.flying = True
+        self.run_ticks(1, walk=False)
+        casts = self.cast_list()
+        self.assertEqual(len(casts), 1)
+        self.assertEqual(casts[0].key, 'air_only_strike')
+        self.assertEqual(casts[0].target.id, foe.id)
+        del ABILITIES['air_only_strike']
+
 
 class GeneralDataTests(unittest.TestCase):
     def test_role_tokens(self):
@@ -2893,6 +3020,17 @@ class LiveTableTests(unittest.TestCase):
         self.assertLessEqual(drifting[9], 100)
         bombardment = catalog['wh_main_spell_heavens_comet_of_casandora']
         self.assertEqual(bombardment[9], 50)
+
+    def test_quest_battle_summons_are_never_cast(self):
+        from general_data import USES, ability_catalog
+        from trainer_core import GAME
+        catalog = ability_catalog(GAME)
+        for key in ('wh_dlc08_quest_abilities_master_of_souls', 'wh_dlc04_quest_abilities_servant_of_nagash',
+                    'wh2_dlc10_quest_passive_the_rats_overwhelm'):
+            self.assertNotIn(key, catalog)
+        # Ordinary summons, including those that call up ordinary units, stay.
+        for key in ('wh3_main_lord_abilities_nurgling_tide', 'wh3_dlc29_lord_abilities_raise_legion'):
+            self.assertEqual(USES[catalog[key][0] - 1], 'summon')
 
     def test_known_units(self):
         halberds = self.units['wh_main_emp_inf_halberdiers']

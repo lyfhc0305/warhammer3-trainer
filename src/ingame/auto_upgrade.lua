@@ -3,7 +3,7 @@
 -- script call queues the construction, so cost, build time and requirements stay
 -- native. Settlements only: horde armies are left alone.
 local function create_auto_upgrade(env)
-    local api, enabled, active, generation = {}, false, false, 0
+    local api, enabled, active, generation, reserve = {}, false, false, 0, 0
     local ATTEMPTS = 5
     -- Every run is written down: a turn start passes unseen, and a battle empties
     -- lua_mod_log.txt before anyone can read it.
@@ -15,8 +15,10 @@ local function create_auto_upgrade(env)
     -- Everything is read from the settlement. Arguments resolve against that root, not
     -- against the object they are passed to, so `this` is the settlement and a slot
     -- argument has to spell out its whole path.
+    -- A path the game cannot follow comes back as no value at all, which tostring refuses:
+    -- the brackets make it one nil.
     local function ask(cqi, expression)
-        return common.get_context_value('CcoCampaignSettlement', cqi, expression)
+        return (common.get_context_value('CcoCampaignSettlement', cqi, expression))
     end
     -- An unreadable value fails the comparison, which leaves the building alone.
     local function all(cqi, prefix, names, wanted)
@@ -28,13 +30,42 @@ local function create_auto_upgrade(env)
     local function settlement_open(cqi)
         return ask(cqi, 'IsPlayerOwned') == true and all(cqi, '', {'IsUnderSiege', 'IsAbandoning'}, false)
     end
-    -- The conditions of the native upgrade arrow. Lifecycle buildings (Nurgle) have no
-    -- arrow, they advance on their own.
-    local function slot_free(cqi, slot)
-        return all(cqi, slot .. '.', {'CanUpgrade', 'IsActive', 'IsPlayerFaction', 'IsRegionSlot'}, true)
-            and all(cqi, slot .. '.', {'IsEmpty', 'IsBuildingNew', 'IsUpgrading', 'IsConverting',
-                'IsRepairing', 'IsDismantling', 'CanRepair', 'CanConvert'}, false)
-            and ask(cqi, 'IsContextValid(' .. slot .. '.LifecycleStateContext)') == false
+    -- The native upgrade arrow (settlement_building_slot.twui.xml) shows on
+    -- `CanUpgrade && (LifecycleStateContext == false || IsEmpty)`. On top of that, only
+    -- built slots of the player with no work under way; lifecycle buildings (Nurgle)
+    -- advance on their own. Returns the first check that fails, for the log.
+    local MUST, MUST_NOT = {'CanUpgrade', 'IsPlayerFaction'},
+        {'IsEmpty', 'IsBuildingNew', 'IsUpgrading', 'IsConverting', 'IsRepairing', 'IsDismantling', 'CanRepair'}
+    local function slot_check(cqi, slot)
+        for _, name in ipairs(MUST) do
+            if ask(cqi, slot .. '.' .. name) ~= true then return name end
+        end
+        for _, name in ipairs(MUST_NOT) do
+            if ask(cqi, slot .. '.' .. name) ~= false then return name end
+        end
+        if ask(cqi, slot .. '.LifecycleStateContext == false') ~= true
+            and ask(cqi, 'IsContextValid(' .. slot .. '.LifecycleStateContext)') ~= false then
+            return 'LifecycleStateContext'
+        end
+    end
+    local function slot_free(cqi, slot) return slot_check(cqi, slot) == nil end
+    -- Every check's raw value for a few refused slots, the ones the arrow skips included,
+    -- so a check that never passes in the game shows itself in one turn.
+    local PROBE = {'CanUpgrade', 'IsActive', 'IsPlayerFaction', 'IsRegionSlot', 'IsEmpty', 'IsBuildingNew',
+        'IsUpgrading', 'IsConverting', 'IsRepairing', 'IsDismantling', 'CanRepair', 'CanConvert',
+        'LifecycleStateContext == false', 'BuildingContext.BuildingLevelRecordContext.Key',
+        'BuildingContext.BuildingLevelRecordContext.UpgradesList.Size'}
+    local function probe(cqi, slot)
+        local parts = {}
+        for _, name in ipairs(PROBE) do parts[#parts + 1] = name .. '=' .. tostring(ask(cqi, slot .. '.' .. name)) end
+        log('slot ' .. tostring(cqi) .. ' ' .. slot .. ': ' .. table.concat(parts, ' '))
+    end
+    local function describe(counts)
+        local parts = {}
+        for name, count in pairs(counts) do parts[#parts + 1] = {name = name, count = count} end
+        table.sort(parts, function(a, b) if a.count ~= b.count then return a.count > b.count end return a.name < b.name end)
+        for i, part in ipairs(parts) do parts[i] = part.name .. '=' .. part.count end
+        return table.concat(parts, ' ')
     end
     -- Direct upgrades this settlement could ever build. A branch that is only locked by
     -- a technology for now is still the player's choice, so it counts. Returns the path
@@ -58,7 +89,7 @@ local function create_auto_upgrade(env)
     end
     local function candidates()
         local regions, found = env.faction():region_list(), {}
-        local seen = {regions = regions:num_items(), settlements = 0, slots = 0}
+        local seen = {regions = regions:num_items(), settlements = 0, slots = 0, why = {}, probed = 0}
         for i = 0, regions:num_items() - 1 do
             local region = regions:item_at(i)
             local cqi = region:cqi()
@@ -68,14 +99,22 @@ local function create_auto_upgrade(env)
                 assert(type(count) == 'number', '建筑格子读取失败')
                 for index = 0, count - 1 do
                     local slot = 'BuildingSlotList.At(' .. index .. ')'
-                    if slot_free(cqi, slot) then
+                    local why = slot_check(cqi, slot)
+                    if not why then
                         seen.slots = seen.slots + 1
                         local level, key = only_option(cqi, slot)
                         if level then
-                            found[#found + 1] = {cqi = cqi, region = region, index = index, slot = slot,
+                            found[#found + 1] = {cqi = cqi, region = region,
+                                region_name = region.name and region:name() or nil, index = index, slot = slot,
                                 level = level, key = key, built = ask(cqi, slot .. '.BuildingContext.BuildingLevelRecordContext.Key')}
+                        else
+                            why = 'options'
                         end
+                    elseif why ~= 'IsEmpty' and seen.probed < 3 then
+                        seen.probed = seen.probed + 1
+                        probe(cqi, slot)
                     end
+                    if why then seen.why[why] = (seen.why[why] or 0) + 1 end
                 end
             end
         end
@@ -93,6 +132,11 @@ local function create_auto_upgrade(env)
                 'HasEnoughDevelopmentPoints(this)', 'CanAfford(this)', 'CanAffordResourceCostForSlot' .. argument}) do
             if ask(cqi, level .. name) ~= true then return name end
         end
+        if reserve > 0 then
+            local cost = ask(cqi, level .. 'CreateCost(this)')
+            if type(cost) ~= 'number' then return 'CreateCost(this)' end
+            if cost > 0 and env.faction():treasury() - cost < reserve then return 'ReserveGold' end
+        end
         for _, name in ipairs({'IsEpisodicRestricted' .. argument, 'DoesBuildingExceedCap' .. argument,
                 'IsLockedByLevel' .. argument, 'IsLockedByAnyTech'}) do
             if ask(cqi, level .. name) ~= false then return name end
@@ -102,7 +146,9 @@ local function create_auto_upgrade(env)
     -- context counts in, but the building standing there has to agree before anything
     -- is queued; failing that, the one slot holding that building.
     local function script_slot(item)
-        local slots = item.region:slot_list()
+        local reg = (item.region_name and cm.get_region and cm:get_region(item.region_name)) or item.region
+        if not reg or (reg.is_null_interface and reg:is_null_interface()) then return nil end
+        local slots = reg:slot_list()
         local function holds(slot)
             return slot and not slot:is_null_interface() and slot:has_building() and slot:building():name() == item.built
         end
@@ -124,6 +170,7 @@ local function create_auto_upgrade(env)
     local function finish(run)
         active = false
         local spent = run.treasury - env.faction():treasury()
+        if next(run.seen.why) then log('slots left alone: ' .. describe(run.seen.why)) end
         log('run: ' .. run.seen.settlements .. ' of ' .. run.seen.regions .. ' settlements open, '
             .. run.seen.slots .. ' slots free, ' .. #run.items .. ' single upgrades; started ' .. run.done
             .. ', waiting ' .. run.blocked .. ', failed ' .. run.failed .. ', spent ' .. spent)
@@ -135,7 +182,8 @@ local function create_auto_upgrade(env)
             env.message(table.concat(parts, '；'), run.failed > 0)
             env.render()
         elseif run.announce then
-            env.message('建筑自动升级已开：' .. (run.blocked > 0 and (run.blocked .. ' 项暂不满足条件') or '当前没有符合条件的建筑'))
+            local floor_note = reserve > 0 and ('（保留底线 ' .. tostring(reserve) .. ' 金）') or ''
+            env.message('建筑自动升级已开' .. floor_note .. '：' .. (run.blocked > 0 and (run.blocked .. ' 项暂不满足条件') or '当前没有符合条件的建筑'))
         end
     end
     local step
@@ -184,6 +232,20 @@ local function create_auto_upgrade(env)
         finish(run)
     end
     function api.enabled() return enabled end
+    function api.reserve() return reserve end
+    function api.set_reserve(value, quiet)
+        env.faction()
+        assert(type(value) == 'number' and value >= 0 and value <= 10000000 and value % 1 == 0,
+            '保留存款须为 0～10000000 的整数')
+        reserve = value
+        cm:set_saved_value(env.setting('auto_upgrade', 'reserve'), reserve)
+        if not quiet then
+            env.message(reserve > 0
+                and ('建筑自动升级：保留存款底线已设为 ' .. tostring(reserve) .. ' 金')
+                or '建筑自动升级：已取消保留存款限制')
+            if enabled and cm:is_local_players_turn(true) and not active then api.check(false) end
+        end
+    end
     function api.check(announce)
         -- Commands only reach the game on the player's own turn.
         if not enabled or active or not cm:is_local_players_turn(true) then return end
@@ -199,13 +261,17 @@ local function create_auto_upgrade(env)
         enabled = value == nil and not enabled or value == true
         cm:set_saved_value(env.setting('auto_upgrade', 'enabled'), enabled)
         generation, active = generation + 1, false
-        env.message(enabled and '建筑自动升级已开：每回合开始检查一次' or '建筑自动升级已关闭；已开始的建造不受影响')
+        local floor_note = reserve > 0 and ('（保留底线 ' .. tostring(reserve) .. ' 金）') or ''
+        env.message(enabled and ('建筑自动升级已开' .. floor_note .. '：每回合开始检查一次') or '建筑自动升级已关闭；已开始的建造不受影响')
         -- A click means now. An explicit value is an undo, which only restores the switch.
         if enabled and value == nil then api.check(true) end
     end
     function api.reset()
         generation, active = generation + 1, false
         enabled = cm:get_saved_value(env.setting('auto_upgrade', 'enabled')) == true
+        local saved_reserve = cm:get_saved_value(env.setting('auto_upgrade', 'reserve'))
+        reserve = (type(saved_reserve) == 'number' and saved_reserve >= 0 and saved_reserve <= 10000000
+            and saved_reserve % 1 == 0) and saved_reserve or 0
     end
     core:remove_listener('wh3pt_auto_upgrade_turn')
     core:add_listener('wh3pt_auto_upgrade_turn', 'FactionTurnStart', true, function(c)

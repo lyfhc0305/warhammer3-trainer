@@ -19,7 +19,7 @@ local function create_kit(env)
     K.CW = K.DESIGN_W - K.CX - 14         -- content column width
     K.ROW_W = K.CW - 18                   -- list rows; the rest is the native scrollbar
     K.FRAME_INSET = 4
-    K.RAIL_H = 56 + (env.pages + 1) * 36 + 92   -- collapsed panel height
+    K.RAIL_H = 56 + env.pages * 36 + 92   -- collapsed panel height
     K.DRAG_SLOP = 6                       -- screen pixels a press may wander and stay a click
     K.LAUNCHER_W, K.LAUNCHER_H, K.LAUNCHER_GAP = 116, 30, 8
     K.LAUNCHER_CLEARANCE = 56             -- kept free left of the native tab strip
@@ -32,6 +32,19 @@ local function create_kit(env)
     local S, TS, ox, oy = 1, 1, 0, 0
     K.pref, K.info = 0, {}
     local meta = setmetatable({}, {__mode = 'k'})
+    local function mkey(u)
+        if type(u) == 'userdata' and u.Address then
+            local ok, addr = pcall(u.Address, u)
+            if ok and addr ~= nil then return tostring(addr) end
+        end
+        return u
+    end
+    function K.clear_meta() meta = setmetatable({}, {__mode = 'k'}) end
+    function K.set_size(u, w, h)
+        u:Resize(w, h)
+        local m = meta[mkey(u)]
+        if m then m.w, m.h = w, h end
+    end
 
     function K.layout(panel_h)
         K.PANEL_H = panel_h
@@ -134,7 +147,7 @@ local function create_kit(env)
     -- smaller-font state, then UTF-8 safe truncation with an ellipsis.
     function K.fit_text(u, text)
         text = tostring(text == nil and '' or text)
-        local m = meta[u]
+        local m = meta[mkey(u)]
         if not m then u:SetStateText(text); return 0 end
         local candidates = {m.base}
         local t = FONTS[m.kind]
@@ -169,7 +182,7 @@ local function create_kit(env)
     local fit_text = K.fit_text
 
     function K.refit(u, text, state)
-        local m = meta[u]
+        local m = meta[mkey(u)]
         if m then
             if state then m.base = state end
             return fit_text(u, text)
@@ -180,12 +193,12 @@ local function create_kit(env)
     end
 
     function K.text_w(u)
-        local m = meta[u]
+        local m = meta[mkey(u)]
         return (m and m.text_w or 0) / S
     end
 
     function K.shrink_to_text(u)
-        local m = meta[u]
+        local m = meta[mkey(u)]
         if not m then return 0 end
         if m.text_w and m.text_w > 0 then
             local w = math.min(m.w, math.ceil(m.text_w) + 2 * px(6))
@@ -195,7 +208,7 @@ local function create_kit(env)
     end
 
     function K.shrink_right(u)
-        local m = meta[u]
+        local m = meta[mkey(u)]
         if not m then return 0 end
         if m.text_w and m.text_w > 0 then
             local w = math.min(m.w, math.ceil(m.text_w) + 2 * px(6))
@@ -218,7 +231,7 @@ local function create_kit(env)
             pcall(function() u:ResizeCurrentStateImage(0, w, h) end)
         end
         u:MoveTo(x, y)
-        if kind then meta[u] = {kind = kind, base = state, cur = state, w = w, h = h} end
+        if kind then meta[mkey(u)] = {kind = kind, base = state, cur = state, w = w, h = h} end
         if text ~= nil then
             if kind then fit_text(u, text) else u:SetStateText(tostring(text)) end
         end

@@ -91,12 +91,13 @@ def role_flags(group, ground, shield, category='artillery', brace=False):
 
 
 def unit_profiles(game):
-    """land unit key -> [flags, value, armour, bonus v large, bonus v infantry, missile block%,
+    """land unit / main unit key -> [flags, value, armour, bonus v large, bonus v infantry, missile block%,
     attack, defence, charge, hit points per man, damage, armour piercing damage, seconds per blow,
     men hit per blow, morale]."""
     weapons = {r['key']: r for r in _rows(game, 'melee_weapons_tables')}
+    main_rows = _rows(game, 'main_units_tables')
     worth = {}
-    for row in _rows(game, 'main_units_tables'):
+    for row in main_rows:
         cost = row['multiplayer_cost'] or row['recruitment_cost'] or int((row['melee_cp'] or 0) + (row['missile_cp'] or 0))
         worth[row['land_unit']] = max(worth.get(row['land_unit'], 0), cost)
     result = {}
@@ -113,6 +114,14 @@ def unit_profiles(game):
             round(weapon.get('melee_attack_interval') or 0, 1), weapon.get('splash_attack_max_attacks') or 1,
             row['morale'],
         ]
+    # Battle unit:type() returns main_units.unit; alias the 177 records whose key differs from land_unit.
+    for row in main_rows:
+        if row['unit'] not in result and row['land_unit'] in result:
+            base = list(result[row['land_unit']])
+            cost = row['multiplayer_cost'] or row['recruitment_cost'] or int((row['melee_cp'] or 0) + (row['missile_cp'] or 0))
+            if cost:
+                base[1] = cost
+            result[row['unit']] = base
     return result
 
 
@@ -124,6 +133,12 @@ def ability_use(row, kind):
         if re.match(pattern, usage):
             return use
     return _TYPE_USES.get(kind)
+
+
+def quest_summon(row, use):
+    """Quest battle bosses summon ordinary units their quest battle sets up for them. Cast in
+    a campaign battle, Master of Souls crashed the game (2026-11-03), so none is cast."""
+    return use == 'summon' and ((row['ai_usage'] or '').startswith('qb_') or '_quest_' in row['key'])
 
 
 def blast_size(row, vortices):
@@ -138,10 +153,21 @@ def blast_size(row, vortices):
     return row['effect_range'], _BOMBARDMENT_DANGER if row['bombardment'] else _DEFAULT_DANGER
 
 
+_INVALID_FLAGS = {'grounded': 1, 'flying_currently': 2, 'engaged_in_melee': 4}
+
+
 def ability_catalog(game):
-    """ability key -> [use, target mask, range, area, mana, recharge, uses, wind up, duration, danger]."""
+    """ability key -> [use, target mask, range, area, mana, recharge, uses, wind up, duration, danger(, invalid)]."""
     kinds = {r['key']: r for r in _rows(game, 'unit_abilities_tables')}
     vortices = {r['vortex_key']: r for r in _rows(game, 'battle_vortexs_tables')}
+    invalid_by_ability = {}
+    try:
+        for row in _rows(game, 'special_ability_to_invalid_usage_flags_tables'):
+            bit = _INVALID_FLAGS.get(row['invalid_usage_flag'], 0)
+            if bit:
+                invalid_by_ability[row['special_ability']] = invalid_by_ability.get(row['special_ability'], 0) | bit
+    except Exception:
+        pass
     result = {}
     for row in _rows(game, 'unit_special_abilities_tables'):
         info = kinds.get(row['key'])
@@ -154,17 +180,21 @@ def ability_catalog(game):
         if vortex and vortex['launch_source'] == 'activator_front' and vortex['affects_allies']:
             continue
         use = ability_use(row, info['type'])
-        if not use:
+        if not use or quest_summon(row, use):
             continue
         mask = (TARGET_SELF if row['target_self'] else 0) | (TARGET_FRIEND if row['target_friends'] else 0) \
             | (TARGET_ENEMY if row['target_enemies'] else 0) \
             | (TARGET_GROUND if row['target_ground'] or row['target_ground_under_allies'] or row['target_ground_under_enemies'] else 0)
         area, danger = blast_size(row, vortices)
-        result[row['key']] = [
+        entry = [
             USES.index(use) + 1, mask, max(0, round(row['target_intercept_range'])), max(0, round(area)),
             round(row['mana_cost']), max(0, round(row['recharge_time'])), row['num_uses'],
             round(row['wind_up_time'], 1), max(0, round(row['active_time'])), round(danger),
         ]
+        inv = invalid_by_ability.get(row['key'], 0)
+        if inv:
+            entry.append(inv)
+        result[row['key']] = entry
     return result
 
 

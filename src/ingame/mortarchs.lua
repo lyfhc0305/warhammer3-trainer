@@ -61,6 +61,9 @@ local function create_mortarch_actions(env)
             assert(not f:rituals():ritual_status(key(name)):script_locked(), '收服条件解锁失败：' .. name)
         end
     end
+    function api.reset()
+        pending = false
+    end
     function api.schedule()
         if pending or (not api.enabled() and not buildings_enabled()) then return end
         pending = true
@@ -110,7 +113,16 @@ local function create_mortarch_actions(env)
     end, true)
     for _, event in ipairs({'FactionTurnStart','PanelOpenedCampaign'}) do
         core:remove_listener('wh3pt_mortarch_' .. event)
-        core:add_listener('wh3pt_mortarch_' .. event, event, true, function() env.guard(api.schedule) end, true)
+        core:add_listener('wh3pt_mortarch_' .. event, event, true, function(c)
+            if event == 'FactionTurnStart' and type(c) == 'table' and c.faction then
+                local ok_f, fn = pcall(function() return c:faction():name() end)
+                if ok_f and fn ~= nil and fn ~= owner then return end
+            elseif event == 'FactionTurnStart' and type(c) == 'userdata' and c.faction then
+                local ok_f, fn = pcall(function() return c:faction():name() end)
+                if ok_f and fn ~= nil and fn ~= owner then return end
+            end
+            env.guard(api.schedule)
+        end, true)
     end
     api.schedule()
     return api

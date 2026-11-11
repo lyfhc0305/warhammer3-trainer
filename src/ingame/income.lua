@@ -109,19 +109,21 @@ local function create_income_actions(env)
             cm:set_saved_value(key(f,'enabled'),percent~=nil)
             if percent then cm:set_saved_value(key(f,'value'),percent) end
         end)
+        local fname=f:name()
         local function failed(message)
-            cm:remove_effect_bundle('wh3pt_income',f:name())
-            cm:set_saved_value(key(f,'enabled'),false)
+            cm:remove_effect_bundle('wh3pt_income',fname)
+            cm:set_saved_value('wh3pt_'..fname..'_income_enabled',false)
             failure=tostring(message);pending=false
             log(failure)
             env.message('收入增幅已暂停：'..failure,true)
         end
         if not ok then failed(err);error(err) end
         -- One deferred bundle readback, never change values based on income predictions.
-        cm:callback(function()
-            if token~=generation or env.faction():name()~=f:name() then return end
+        local function verify_bundle()
+            local f_now=env.faction()
+            if token~=generation or f_now:name()~=fname then return end
             local valid,why=pcall(function()
-                local b=find_bundle(f)
+                local b=find_bundle(f_now)
                 if percent then
                     assert(b,'收入效果包未生效')
                     local effects=b:effects()
@@ -135,8 +137,9 @@ local function create_income_actions(env)
             end)
             if not valid then failed(why) else pending=false end
             if env.refresh_ui then env.guard(env.refresh_ui) end
-            if valid and percent then report(token,before,percent,3) end
-        end,0.5)
+            if valid and percent and not (env.paused and env.paused()) then report(token,before,percent,3) end
+        end
+        if env.paused and env.paused() then verify_bundle() else cm:callback(verify_bundle,0.5) end
     end
     function api.refresh()
         local enabled,percent=api.read()

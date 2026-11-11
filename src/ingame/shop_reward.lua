@@ -19,10 +19,12 @@ for _, god in ipairs({'dazh', 'salyak', 'tor', 'ursun'}) do
     rewards[key .. '_province'] = rewards[key]
 end
 
+if core.remove_listener then core:remove_listener('WH3PT_KislevPrayerReward') end
 core:add_listener(
     'WH3PT_KislevPrayerReward',
     'RitualStartedEvent',
     function(context)
+        if cm and cm.is_multiplayer and cm:is_multiplayer() then return false end
         local faction = context:performing_faction()
         return faction:is_human() and faction:subculture() == 'wh3_main_sc_ksl_kislev'
             and rewards[context:ritual():ritual_key()] ~= nil

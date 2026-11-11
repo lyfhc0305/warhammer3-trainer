@@ -15,7 +15,7 @@ local function list(items)
     return {num_items=function() return #items end, item_at=function(_,i) return items[i+1] end}
 end
 function skill(key,x,y,extra)
-    local s={key=key,x=x,y=y,level=0,levels=1,status='available',background=false}
+    local s={key=key,x=x,y=y,level=0,levels=1,status='active',background=false,upgrade_locked=false}
     for k,v in pairs(extra or {}) do s[k]=v end
     return s
 end
@@ -38,9 +38,13 @@ function common.get_context_value(kind,cqi,e)
     if e=='SkillPointsAvailable' then return c.points end
     if e=='HasUncommitedSkills' then return c.uncommitted end
     if e=='SkillList.Size' then return #c.skills end
-    local index,fn=e:match('^SkillList%.At%((%d+)%)%.(%a+)$')
+    local index,fn=e:match('^SkillList%.At%((%d+)%)%.([%a%.]+)$')
     assert(index,'unknown expression: '..e)
     local s=assert(c.skills[tonumber(index)+1],'skill out of range: '..e)
+    if fn=='NextLevelContext.IsLocked' then
+        if s.level>=s.levels or s.next_unread then return nil end
+        return s.upgrade_locked==true
+    end
     local values={Status=s.status,Key=s.key,Level=s.level,TotalLevels=s.levels,
         IsBackgroundSkill=s.background,Indent=s.x,Tier=s.y}
     local value=values[fn]
@@ -59,7 +63,7 @@ function cm:set_saved_value(k,v) saved[k]=v end
 function cm:is_local_players_turn(force) assert(force==true); return players_turn end
 function cm:get_character_by_cqi(cqi) local c=chars[cqi]; return c and interface(c) or nil end
 function cm:add_skill(ch,key,ignore_requirements,ignore_points)
-    assert(ignore_requirements==false and ignore_points==false,'auto allocation must pay and respect requirements')
+    assert(ignore_requirements==true and ignore_points==false,'auto allocation must pay; the tree was checked by the script')
     added[#added+1]=key
     pending[#pending+1]={cqi=ch:cqi(),key=key}
 end
@@ -85,11 +89,11 @@ function flush()
     for _,p in ipairs(due) do
         local c=chars[p.cqi]
         for _,s in ipairs(c.skills) do
-            if s.key==p.key and not refuse[p.key] and c.points>0 and s.status=='available' then
+            if s.key==p.key and not refuse[p.key] and c.points>0 and s.status=='active'
+                and s.level<s.levels and not s.upgrade_locked then
                 s.level=s.level+1; c.points=c.points-1
-                if s.level>=s.levels then s.status='complete' end
                 for _,child in ipairs(s.unlocks or {}) do
-                    for _,t in ipairs(c.skills) do if t.key==child then t.status='available' end end
+                    for _,t in ipairs(c.skills) do if t.key==child then t.status='active' end end
                 end
             end
         end
@@ -176,12 +180,28 @@ class AutoSkillTests(unittest.TestCase):
         self.assertEqual(self.added(), ['deep', 'deep', 'deep', 'next'])
 
     def test_locked_complete_and_background_skills_are_left_alone(self):
-        self.lua.execute("""hero(1,2,{skill('locked',0,0,{status='locked'}),skill('done',0,1,{status='complete'}),
-            skill('born',0,2,{background=true}),skill('full',0,3,{level=1})})""")
+        self.lua.execute("""hero(1,2,{skill('locked',0,0,{status='inactive'}),skill('rank_locked',0,1,{status='locked_due_to_rank'}),
+            skill('upgrade_locked',0,2,{level=1,levels=2,upgrade_locked=true}),
+            skill('born',0,3,{background=true}),skill('full',0,4,{level=1}),
+            skill('mount_griffon',0,5,{level=1})})""")
         self.api.toggle()
         self.settle()
         self.assertEqual(self.added(), [])
         self.assertEqual(self.messages()[-1], '自动加点已开：1 名角色只剩多选一或未解锁的技能，留给你')
+        self.assertTrue(any('0 choices left to the player; active=1 complete=2 inactive=1 locked_due_to_rank=1 locked_upgrade_rank=1' in line for line in self.g.logs.values()))
+
+    def test_a_failed_read_is_one_nil_not_no_value(self):
+        self.lua.execute("local read=common.get_context_value; common.get_context_value=function(k,c,e)"
+                         " if e:find('Indent',1,true) then error('no indent') end; return read(k,c,e) end;"
+                         "hero(1,1,{skill('a',0,0)})")
+        self.run_check()
+        self.assertEqual(self.added(), ['a'])
+
+    def test_a_next_level_that_cannot_be_read_is_not_taken_for_open(self):
+        self.lua.execute("hero(1,1,{skill('a',0,0,{next_unread=true})})")
+        self.run_check()
+        self.assertEqual(self.added(), [])
+        self.assertTrue(any('next_level_unread=1' in line for line in self.g.logs.values()))
 
     def test_a_refused_skill_is_skipped_and_reported(self):
         self.lua.execute("refuse.a=true; hero(1,1,{skill('a',0,0),skill('b',1,0)})")
@@ -275,6 +295,35 @@ class AutoSkillTests(unittest.TestCase):
         self.assertFalse(self.g.saved['wh3pt_player_auto_skills_enabled'])
         self.api.reset()
         self.assertFalse(self.api.enabled())
+
+    def test_delayed_engine_commit_and_concurrent_rank_up_are_counted_as_learned(self):
+        self.lua.execute('''
+            hero(1, 1, {skill('a', 0, 0, {levels=2}), skill('b', 1, 0)})
+            local orig_flush = flush
+            delay_ticks = 2
+            concurrent_bonus = true
+            function flush()
+                if delay_ticks > 0 and #pending > 0 then
+                    delay_ticks = delay_ticks - 1
+                    local q = queue; queue = {}
+                    for _, fn in ipairs(q) do fn() end
+                    return
+                end
+                if concurrent_bonus and #pending > 0 then
+                    concurrent_bonus = false
+                    -- Simulate simultaneous rank-up granting +1 point on the same tick add_skill commits:
+                    -- SkillPointsAvailable stays 1 (1 + 1 - 1) while skill 'a' Level increments 0 -> 1.
+                    chars[1].points = chars[1].points + 1
+                end
+                orig_flush()
+            end
+        ''')
+        self.run_check()
+        self.assertEqual(self.added(), ['a', 'a'])
+        self.assertEqual(self.g.chars[1].skills[1].level, 2)
+        self.assertEqual(self.g.chars[1].points, 0)
+        self.assertFalse(self.g.last_error)
+        self.assertEqual(self.messages(), ['自动加点：1 名角色学习了 2 个技能'])
 
 
 if __name__ == '__main__':

@@ -24,9 +24,114 @@ local function new_battle_trainer(manager)
     local free_fire = GENERAL_DATA.friendly_fire_off == true
     local controllers = {}
     local tracked, panel, launcher, status_ui, mode_ui = {}, nil, nil, nil, nil
+    local ui = {tips={}, meta={}}
     local home_x, home_y, drag_x, drag_y, watch_launcher
+    local panel_drag_x, panel_drag_y, panel_settle, panel_hover = nil, nil, 0, false
     local launcher_s, placed, hover, watching, settle, dock_left = 1, false, false, false, 0, 0
-    local last_status = '复活默认跟随战役开关；仅作用于玩家控制部队'
+    local last_status, status_kind = '复活默认跟随战役开关；仅作用于玩家控制部队', 'ok'
+    local substring = string.sub_lua or string.sub
+    local byte_fn = string.byte_lua or string.byte
+    local BYTES_OK = (function()
+        local ok, res = pcall(function()
+            local s = '\228\184\173a'
+            return #s == 4 and byte_fn(s, 1) == 228 and byte_fn(s, 2) == 184 and byte_fn(s, 4) == 97
+                and substring(s, 4, 4) == 'a' and substring(s, 1, 3) == '\228\184\173'
+        end)
+        return ok and res == true
+    end)()
+    local function utf8_chars(text)
+        local chars = {}
+        if BYTES_OK then
+            local i, n = 1, #text
+            while i <= n do
+                local c = byte_fn(text, i)
+                local len = (c < 0x80 and 1) or (c >= 0xF0 and 4) or (c >= 0xE0 and 3) or (c >= 0xC0 and 2) or 1
+                chars[#chars + 1] = substring(text, i, math.min(n, i + len - 1))
+                i = i + len
+            end
+            return chars
+        end
+        local ok = pcall(function()
+            for ch in string.gmatch(text, '[%z\1-\127\192-\253][\128-\191]*') do chars[#chars + 1] = ch end
+        end)
+        if ok and table.concat(chars) == text then return chars end
+        return nil
+    end
+    local function comp_key(u)
+        if not u then return nil end
+        local ok, id = pcall(function() return u:Id() end)
+        return (ok and type(id) == 'string' and id ~= '') and id or u
+    end
+    local function measure_text_dims(u)
+        local ok_fn, fn = pcall(function() return u.TextDimensions end)
+        if not ok_fn or not fn then return nil end
+        local ok, tw, th, lines = pcall(fn, u)
+        if not ok or type(tw) ~= 'number' or tw <= 0 then return nil end
+        return tw, (type(th) == 'number' and th or nil), (type(lines) == 'number' and lines or nil)
+    end
+    local function set_help(u, tip)
+        if not u then return end
+        ui.tips[comp_key(u)] = tip
+        pcall(function() if u.SetTooltipText then u:SetTooltipText(tip, true) end end)
+    end
+    local function fit_text(u, text, state)
+        if not u then return end
+        text = tostring(text == nil and '' or text)
+        if state then pcall(function() if u.SetState then u:SetState(state) end end) end
+        local key = comp_key(u)
+        local ok_fit = pcall(function()
+            local m = ui.meta[key]
+            if not m then
+                u:SetStateText(text)
+                if ui.tips[key] and u.SetTooltipText then u:SetTooltipText(ui.tips[key], true) end
+                return
+            end
+            local inner_w = math.max(1, m.w - 2 * math.floor((m.kind == 'button' and 4 or 1) * launcher_s))
+            local function fits(candidate)
+                u:SetStateText(candidate)
+                if candidate == '' then return true end
+                local tw, th, lines = measure_text_dims(u)
+                if tw then
+                    local one = (not lines or lines <= 1) and (not th or th < m.font * launcher_s * 2)
+                    return tw <= inner_w and one
+                end
+                local chars, units_w = utf8_chars(candidate), 0
+                if chars then
+                    for _, ch in ipairs(chars) do
+                        local n = #ch
+                        units_w = units_w + ((n >= 3 and 1.0) or (n == 2 and 0.7) or 0.62)
+                    end
+                else
+                    units_w = #candidate * 0.62
+                end
+                return units_w * m.font * launcher_s <= inner_w
+            end
+            local truncated = false
+            if not fits(text) then
+                local chars = utf8_chars(text)
+                if chars and #chars >= 2 then
+                    local lo, hi, best = 0, #chars - 1, 0
+                    while lo <= hi do
+                        local mid = math.floor((lo + hi) / 2)
+                        if fits(table.concat(chars, '', 1, mid) .. '…') then best, lo = mid, mid + 1 else hi = mid - 1 end
+                    end
+                    u:SetStateText(table.concat(chars, '', 1, best) .. '…')
+                    truncated = true
+                end
+            end
+            if u.SetTooltipText then
+                local help = ui.tips[key]
+                if truncated then
+                    u:SetTooltipText(help and (text .. '\n\n' .. help) or text, true)
+                elseif help then
+                    u:SetTooltipText(help, true)
+                elseif m.auto_tip then
+                    u:SetTooltipText(text, true)
+                end
+            end
+        end)
+        if not ok_fit then pcall(function() u:SetStateText(text) end) end
+    end
     local rate = {0.01, 0.05, 0.125, 0.25}
     -- fatigue_state() values with a stat penalty. Anything else is left alone.
     local fatigued = {threshold_active=true, threshold_winded=true, threshold_tired=true,
@@ -40,14 +145,25 @@ local function new_battle_trainer(manager)
         local logger = type(ModLog) == 'function' and ModLog or out
         logger('[WH3PT battle] ' .. text)
     end
-    local function report(text)
+    local function sync_status_ui()
+        if ui.status_dot then
+            ui.status_dot:SetState(status_kind == 'danger' and 'danger_dot'
+                or status_kind == 'busy' and 'busy_dot' or 'ok_dot')
+        end
+        if status_ui then
+            fit_text(status_ui, last_status, status_kind == 'danger' and 'danger'
+                or status_kind == 'busy' and 'accent_sm' or 'muted')
+        end
+    end
+    local function report(text, kind)
         last_status = text
-        if status_ui then status_ui:SetStateText(text); status_ui:SetTooltipText(text, true) end
+        status_kind = kind or 'ok'
+        sync_status_ui()
         log(text)
     end
     local function guard(fn)
         local ok, err = pcall(fn)
-        if not ok then report('操作失败：' .. tostring(err)) end
+        if not ok then report('操作失败：' .. tostring(err), 'danger') end
         return ok
     end
     local function units()
@@ -76,27 +192,92 @@ local function new_battle_trainer(manager)
         if ok and type(text) == 'string' and text ~= '' then return text end
         return KEY_NAMES[key] or shortcut_text(key) or key
     end
+    local function ai_active()
+        if general.mode() ~= 'off' or capturing then return true end
+        local ok, list = pcall(units)
+        if ok and list then
+            for _, u in ipairs(list) do
+                if general.managed(u:unique_ui_id()) then return true end
+            end
+        end
+        return false
+    end
+    local function sync_ai_card()
+        local lit = ai_active()
+        if ui.card_ai then ui.card_ai:SetState(lit and 'enabled' or 'active') end
+        if ui.sec_ai then ui.sec_ai:SetState(lit and 'accent_sm' or 'section') end
+    end
+    local function sync_magic_card()
+        local lit = magic_on or cooldown_on or silence_on or free_fire
+        if ui.card_magic then ui.card_magic:SetState(lit and 'enabled' or 'active') end
+        if ui.sec_magic then ui.sec_magic:SetState(lit and 'accent_sm' or 'section') end
+    end
+    local function player_supplies()
+        local total, found = 0, false
+        local ok = pcall(function()
+            local armies = manager:get_player_alliance():armies()
+            for i = 1, armies:count() do
+                local army = armies:item(i)
+                if army:is_player_controlled() and type(army.has_currency) == 'function'
+                        and army:has_currency('supplies_currency') then
+                    local amt = army:currency_amount('supplies_currency')
+                    if type(amt) == 'number' then
+                        total = total + amt
+                        found = true
+                    end
+                end
+            end
+        end)
+        return (ok and found) and total or nil
+    end
+    local function update_supply_section()
+        local lit = mode == 'on' or (mode == 'inherit' and (campaign_revive_rate or 0) > 0)
+        if mode_ui then
+            local st = mode == 'on' and 'enabled' or mode == 'inherit' and 'accent' or 'active'
+            fit_text(mode_ui, '持续复活：' .. ({inherit='跟随战役', on='开', off='关'})[mode], st)
+        end
+        if ui.card_supply then ui.card_supply:SetState(lit and 'enabled' or 'active') end
+        if ui.sec_supply then
+            local supplies = player_supplies()
+            local header = '兵力与补给'
+            if supplies ~= nil then
+                local ok_bt, bt = pcall(function() return manager:battle_type() end)
+                local non_siege = ok_bt and (bt == 'survival' or bt == 'domination')
+                header = header .. (non_siege and ' · 补给 ' or ' · 守城补给 ') .. tostring(math.floor(supplies + 0.5))
+                if not non_siege and type(GENERAL_DATA.siege_supply_rate) == 'number' then
+                    local r = GENERAL_DATA.siege_supply_rate
+                    local r_txt = (r % 1 == 0) and tostring(math.floor(r)) or tostring(r)
+                    header = header .. ' (' .. r_txt .. 'x)'
+                end
+            end
+            fit_text(ui.sec_supply, header, lit and 'accent_sm' or 'section')
+        end
+    end
     local function update_hotkey_button()
-        if not key_ui then return end
-        key_ui:SetStateText(capturing and '按下新快捷键…' or '快捷键：' .. hotkey_name(hotkey))
-        key_ui:SetState(capturing and 'enabled' or 'active')
+        if key_ui then
+            fit_text(key_ui, capturing and '按下新快捷键…' or '快捷键：' .. hotkey_name(hotkey),
+                capturing and 'enabled' or 'active')
+        end
+        sync_ai_card()
     end
     local function update_general_buttons()
         if general_ui then
-            general_ui:SetStateText('AI 将军：' .. GENERAL_MODES[general.mode()])
-            general_ui:SetState(general.mode() == 'off' and 'active' or 'enabled')
+            fit_text(general_ui, 'AI 将军：' .. GENERAL_MODES[general.mode()],
+                general.mode() == 'off' and 'active' or 'enabled')
         end
-        if doctrine_ui then doctrine_ui:SetStateText('战术：' .. GENERAL_DOCTRINES[general.doctrine()]) end
+        if doctrine_ui then fit_text(doctrine_ui, '战术：' .. GENERAL_DOCTRINES[general.doctrine()], 'active') end
         if fire_ui then
-            fire_ui:SetStateText('远程无视友军：' .. (free_fire and '开' or '关'))
-            fire_ui:SetState(free_fire and 'enabled' or 'active')
+            fit_text(fire_ui, '远程无视友军：' .. (free_fire and '开' or '关'), free_fire and 'enabled' or 'active')
         end
-        if general_line then general_line:SetStateText(general.status()) end
+        if general_line then fit_text(general_line, general.status(), 'hint') end
+        sync_magic_card()
+        sync_ai_card()
     end
     local function update_magic_buttons()
-        if magic_ui then magic_ui:SetStateText('无限魔法之风：' .. (magic_on and '开' or '关')); magic_ui:SetState(magic_on and 'enabled' or 'active') end
-        if cooldown_ui then cooldown_ui:SetStateText('技能无冷却无限次数：' .. (cooldown_on and '开' or '关')); cooldown_ui:SetState(cooldown_on and 'enabled' or 'active') end
-        if silence_ui then silence_ui:SetStateText('禁止敌方技能与召唤：' .. (silence_on and '开' or '关')); silence_ui:SetState(silence_on and 'enabled' or 'active') end
+        if magic_ui then fit_text(magic_ui, '无限魔法之风：' .. (magic_on and '开' or '关'), magic_on and 'enabled' or 'active') end
+        if cooldown_ui then fit_text(cooldown_ui, '技能无冷却无限次数：' .. (cooldown_on and '开' or '关'), cooldown_on and 'enabled' or 'active') end
+        if silence_ui then fit_text(silence_ui, '禁止敌方技能与召唤：' .. (silence_on and '开' or '关'), silence_on and 'enabled' or 'active') end
+        sync_magic_card()
     end
     local function refill_magic()
         local affected = 0
@@ -126,22 +307,36 @@ local function new_battle_trainer(manager)
         local id = army:unique_id()
         local uc = controllers[id]
         if not uc then uc = army:create_unit_controller(); controllers[id] = uc end
-        local ok, err = pcall(function()
-            uc:clear_all()
-            uc:add_units(u)
-            orders(uc)
-        end)
+        local was_planned = general and general.planned and general.planned(u)
+        uc:clear_all()
+        local added, add_err = pcall(function() uc:add_units(u) end)
+        if not added then
+            pcall(function() uc:release_control(); uc:clear_all() end)
+            if was_planned then general.unplanned(u) end
+            local msg = tostring(add_err)
+            if string.find(msg, 'another group', 1) or string.find(msg, 'locked group', 1) then
+                return false
+            end
+            error(add_err)
+        end
+        local ok, err = pcall(function() orders(uc) end)
         local released, release_err = pcall(function() uc:release_control(); uc:clear_all() end)
+        -- release_control strips a unit from ai_unit_planner too; mark it unplanned so
+        -- sync_native re-adds it on the next commander tick instead of leaving it idle.
+        if was_planned then general.unplanned(u) end
         if not released then error(release_err) end
         if not ok then error(err) end
+        return true
     end
     -- Every ability the player can trigger, spells included. The can_perform
     -- check is useless here: it stays true with no uses left (see CA's Malakai
     -- bomb reload), so availability cannot be read and everything is reset.
+    -- Units currently handed to ai_unit_planner are skipped so release_control
+    -- does not tear them out of the native planner every 0.5 s.
     local function refresh_abilities()
         local requested = 0
         for _, u in ipairs(units()) do
-            if u:is_deployed() and u:number_of_men_alive() > 0 then
+            if u:is_deployed() and u:number_of_men_alive() > 0 and not (general and general.planned(u)) then
                 local abilities = {}
                 for _, key in pairs(u:owned_non_passive_special_abilities()) do abilities[#abilities + 1] = key end
                 if #abilities > 0 then
@@ -193,8 +388,8 @@ local function new_battle_trainer(manager)
                     end
                     silence_blocked = silence_blocked + silence_unit(entry, u)
                     if entry.summon and u:number_of_men_alive() > 0 then
-                        command(u, function(uc) uc:kill() end)
-                        if not entry.removed then
+                        local killed = command(u, function(uc) uc:kill() end)
+                        if killed and not entry.removed then
                             entry.removed = true
                             silence_removed = silence_removed + 1
                         end
@@ -236,7 +431,7 @@ local function new_battle_trainer(manager)
     end
     local function show_fatigue(text)
         fatigue_text = text
-        if fatigue_ui then fatigue_ui:SetStateText(text) end
+        if fatigue_ui then fit_text(fatigue_ui, text, 'hint') end
     end
     function api.fatigue_tick()
         if not allowed() or not fatigue_on or not manager:is_conflict_phase() then return end
@@ -244,7 +439,7 @@ local function new_battle_trainer(manager)
         if not ok then
             fatigue_on = false
             show_fatigue('清除疲劳已暂停')
-            report('清除疲劳已暂停：' .. tostring(cleared))
+            report('清除疲劳已暂停：' .. tostring(cleared), 'danger')
             return
         end
         show_fatigue('疲劳已清 ' .. cleared .. '队' .. (stuck > 0 and ' · 未清 ' .. stuck .. '队' or ''))
@@ -257,7 +452,7 @@ local function new_battle_trainer(manager)
         if not ok then
             silence_on = false
             update_magic_buttons()
-            report('禁止敌方技能已暂停：' .. tostring(err))
+            report('禁止敌方技能已暂停：' .. tostring(err), 'danger')
         elseif silence_blocked + silence_removed ~= before then
             report('已禁敌方技能 ' .. silence_blocked .. ' 项 · 清除召唤 ' .. silence_removed .. ' 队')
         end
@@ -268,7 +463,7 @@ local function new_battle_trainer(manager)
         if magic_on then
             local ok, result = pcall(refill_magic)
             if ok then armies = result
-            else magic_on = false; report('无限魔法之风已暂停：' .. tostring(result)) end
+            else magic_on = false; report('无限魔法之风已暂停：' .. tostring(result), 'danger') end
         end
         if cooldown_on then
             -- Twice a second: this reaches every unit that owns an active ability.
@@ -278,7 +473,7 @@ local function new_battle_trainer(manager)
                 ability_wait = 4
                 local ok, result = pcall(refresh_abilities)
                 if ok then abilities = result
-                else cooldown_on = false; report('技能无冷却无限次数已暂停：' .. tostring(result)) end
+                else cooldown_on = false; report('技能无冷却无限次数已暂停：' .. tostring(result), 'danger') end
             end
         end
         update_magic_buttons()
@@ -354,8 +549,7 @@ local function new_battle_trainer(manager)
         local given, detail = general.toggle_selected()
         local text = given == nil and (detail or '先选中部队') or (given and 'AI 接管 ' or '已收回 ') .. detail .. ' 队'
         report(text)
-        -- The launcher only has room for a few words.
-        flash(given == nil and detail and '城墙战不托管' or text)
+        flash(text)
         update_general_buttons()
         mark_cards()
     end
@@ -368,17 +562,17 @@ local function new_battle_trainer(manager)
         capturing, capture_token = true, capture_token + 1
         local token = capture_token
         update_hotkey_button()
-        report('按下想用的快捷键；Esc 或再点一次取消')
+        report('按下想用的快捷键；Esc 或再点一次取消', 'busy')
         manager:real_callback(function()
             if capturing and token == capture_token then guard(function() stop_capture('没等到按键，快捷键未改') end) end
         end, 10000, 'wh3pt_battle_capture')
     end
     local function capture(key)
         if key == 'escape_menu' then return stop_capture('快捷键未改') end
-        if PANEL_KEYS[key] then return report('F9 用来开面板，换一个键') end
+        if PANEL_KEYS[key] then return report('F9 用来开面板，换一个键', 'busy') end
         -- Held camera keys repeat, and each repeat would hand the units back and forth.
         if string.match(key, '^step_') or string.match(key, '^rot_') or string.match(key, '^cam_') then
-            return report('这个键用来移动镜头，换一个键')
+            return report('这个键用来移动镜头，换一个键', 'busy')
         end
         hotkey = key
         pcall(function() core:svr_save_registry_string(HOTKEY_SETTING, key) end)
@@ -431,9 +625,11 @@ local function new_battle_trainer(manager)
         end
         if affected > 0 or failures > 0 then
             last_status = '复活 +' .. restored .. '人 · 缺 ' .. missing .. '人 · 异常 ' .. failures .. '队'
-            if status_ui then status_ui:SetStateText(last_status) end
+            status_kind = failures > 0 and 'danger' or 'ok'
+            sync_status_ui()
             if full then log(last_status) end
         end
+        if panel and panel:Visible(true) then update_supply_section() end
         return restored, missing, failures
     end
     function api.action(action)
@@ -485,7 +681,7 @@ local function new_battle_trainer(manager)
         end
         if action == 'mode' then
             mode = mode == 'inherit' and 'on' or mode == 'on' and 'off' or 'inherit'
-            if mode_ui then mode_ui:SetStateText('持续复活：' .. ({inherit='跟随战役', on='开', off='关'})[mode]) end
+            update_supply_section()
             report('持续复活：' .. ({inherit='跟随战役设置', on='当前玩家部队开启', off='关闭'})[mode])
             return
         end
@@ -506,7 +702,7 @@ local function new_battle_trainer(manager)
             end)
             if not ok then failures = failures + 1; log(tostring(err)) end
         end
-        report('已请求操作，正在回读实际人数/状态')
+        report('已请求操作，正在回读实际人数/状态', 'busy')
         manager:callback(function()
             if not allowed() then return end
             guard(function()
@@ -520,18 +716,27 @@ local function new_battle_trainer(manager)
                         if u:ammo_left() > snap.ammo then changed = changed + 1 end
                     elseif u:unary_hitpoints() > snap.hp or after > snap.men then changed = changed + 1 end
                 end
-                report('变化' .. changed .. '队 · 复活+' .. restored .. ' · 缺' .. missing .. ' · 异常' .. failures)
+                report('变化' .. changed .. '队 · 复活+' .. restored .. ' · 缺' .. missing .. ' · 异常' .. failures,
+                    failures > 0 and 'danger' or 'ok')
             end)
         end, 100, 'wh3pt_battle_readback')
     end
-    -- The panel hangs under the launcher, wherever the player dragged that to.
+    -- The panel hangs under the launcher unless dragged independently by the player.
     local function place_panel()
         local w, h = core:get_ui_root():Dimensions()
-        local lw, lh = launcher:Dimensions()
         local pw, ph = panel:Dimensions()
-        local below = home_y + lh + 4
-        panel:MoveTo(math.floor(math.max(0, math.min(w - pw, home_x + lw - pw))),
-            math.floor(below + ph <= h and below or math.max(0, home_y - ph - 4)))
+        local tx, ty
+        if ui.panel_placed and ui.panel_x and ui.panel_y then
+            tx = math.floor(math.max(0, math.min(w - pw, ui.panel_x)))
+            ty = math.floor(math.max(0, math.min(h - ph, ui.panel_y)))
+        else
+            local lw, lh = launcher:Dimensions()
+            local below = home_y + lh + 4
+            tx = math.floor(math.max(0, math.min(w - pw, home_x + lw - pw)))
+            ty = math.floor(below + ph <= h and below or math.max(0, home_y - ph - 4))
+        end
+        ui.panel_home_x, ui.panel_home_y = tx, ty
+        panel:MoveTo(tx, ty)
     end
     local function toggle_panel()
         if not panel then return end
@@ -588,7 +793,9 @@ local function new_battle_trainer(manager)
         drag_x, drag_y, settle = nil, nil, 5
         if math.abs(x - home_x) + math.abs(y - home_y) <= 6 then return false end
         home_x, home_y, placed = x, y, true
+        ui.panel_placed, ui.panel_x, ui.panel_y = false, nil, nil
         core:svr_save_string('wh3pt_battle_launcher', math.floor(x) .. ',' .. math.floor(y))
+        core:svr_save_string('wh3pt_battle_panel', '')
         place_panel()
         return true
     end
@@ -600,6 +807,21 @@ local function new_battle_trainer(manager)
     end
     -- The engine hands a dropped button back to where the drag began, as it does with
     -- unit cards, so follow the drag and hold the button where it was let go.
+    local function drop_panel()
+        if not panel then return end
+        local x, y = panel:Position()
+        if panel_drag_x then x, y = panel_drag_x, panel_drag_y end
+        panel_drag_x, panel_drag_y, panel_settle = nil, nil, 5
+        if ui.panel_home_x and math.abs(x - ui.panel_home_x) + math.abs(y - ui.panel_home_y) <= 6 then return end
+        local w, h = core:get_ui_root():Dimensions()
+        local pw, ph = panel:Dimensions()
+        local cx = math.floor(math.max(0, math.min(w - pw, x)))
+        local cy = math.floor(math.max(0, math.min(h - ph, y)))
+        panel:MoveTo(cx, cy)
+        ui.panel_placed, ui.panel_x, ui.panel_y = true, cx, cy
+        ui.panel_home_x, ui.panel_home_y = cx, cy
+        core:svr_save_string('wh3pt_battle_panel', cx .. ',' .. cy)
+    end
     watch_launcher = function()
         watching = false
         if stopped then return end
@@ -613,7 +835,25 @@ local function new_battle_trainer(manager)
                 if x ~= home_x or y ~= home_y then launcher:MoveTo(home_x, home_y) end
             end
         end
-        if hover or drag_x or settle > 0 then start_watching() end
+        if panel and panel:Visible(true) then
+            if panel.IsDragged and panel:IsDragged() then
+                panel_drag_x, panel_drag_y = panel:Position()
+            else
+                if panel_drag_x then drop_panel() end
+                if panel_settle > 0 and ui.panel_home_x and ui.panel_home_y then
+                    panel_settle = panel_settle - 1
+                    local px, py = panel:Position()
+                    if px ~= ui.panel_home_x or py ~= ui.panel_home_y then
+                        panel:MoveTo(ui.panel_home_x, ui.panel_home_y)
+                    end
+                end
+            end
+        else
+            panel_drag_x, panel_drag_y, panel_settle = nil, nil, 0
+        end
+        if hover or panel_hover or drag_x or panel_drag_x or settle > 0 or panel_settle > 0 then
+            start_watching()
+        end
     end
     function api.ui()
         if panel or not allowed() then return end
@@ -635,61 +875,101 @@ local function new_battle_trainer(manager)
         end)
         local s = math.max(1, math.min(2, measured and ratio or math.min(w / 1280, h / 720)))
         local ox, oy = 0, 0
-        local function make(parent, id, template, dx, dy, width, height, text, state)
-            local c = UIComponent(parent:CreateComponent('wh3pt_battle_' .. id, 'ui/wh3pt/' .. template))
+        local function make(parent, id, template, dx, dy, width, height, text, state, font_px, auto_tip)
+            local comp_id = 'wh3pt_battle_' .. id
+            local c = UIComponent(parent:CreateComponent(comp_id, 'ui/wh3pt/' .. template))
             c:SetDockingPoint(0)
             if c.SetDockOffset then c:SetDockOffset(0, 0) end
             c:SetCanResizeWidth(true); c:SetCanResizeHeight(true)
-            c:Resize(math.floor(width * s), math.floor(height * s))
+            local rw, rh = math.floor(width * s), math.floor(height * s)
+            c:Resize(rw, rh)
             c:MoveTo(math.floor(ox + dx * s), math.floor(oy + dy * s))
-            c:SetState(state or 'active')
-            if text then c:SetStateText(text) end
+            pcall(function() c:SetState(state or 'active') end)
+            if template == 'button' or template == 'label' then
+                ui.meta[comp_id] = {kind=template, w=rw, h=rh, font=font_px or 12, auto_tip=auto_tip == true}
+            end
+            if text then fit_text(c, text, state or 'active') end
             c:PropagatePriority(210)
             return c
         end
         local lw, lh = 112, 26
         local saved_x, saved_y = string.match(core:svr_load_string('wh3pt_battle_launcher') or '', '^(%d+),(%d+)$')
+        local saved_px, saved_py = string.match(core:svr_load_string('wh3pt_battle_panel') or '', '^(%d+),(%d+)$')
         launcher_s, placed = s, saved_x ~= nil
-        ox = math.max(0, math.min(w - lw * s, tonumber(saved_x) or 0))
+        ui.panel_placed = saved_px ~= nil
+        ui.panel_x, ui.panel_y = tonumber(saved_px), tonumber(saved_py)
+        local default_x = math.max(0, w - 400 * s - 8 * s - lw * s)
+        ox = math.max(0, math.min(w - lw * s, tonumber(saved_x) or default_x))
         oy = math.max(0, math.min(h - lh * s, tonumber(saved_y) or 6 * s))
-        launcher = make(root, 'open', 'button', 0, 0, lw, lh, LAUNCHER_TEXT, 'accent')
+        if not launcher then
+            launcher = make(root, 'open', 'button', 0, 0, lw, lh, LAUNCHER_TEXT, 'accent', 12)
+        end
         home_x, home_y = launcher:Position()
         if launcher.SetMoveable then pcall(function() launcher:SetMoveable(true) end) end
-        panel = make(root, 'panel', 'card', 0, 0, 336, 262, '', 'panel_bg')
+        local p = make(root, 'panel', 'card', 0, 0, 368, 372, '', 'panel_bg')
+        p:SetVisible(false)
+        if p.SetMoveable then pcall(function() p:SetMoveable(true) end) end
+        panel = p
         dock_launcher()
         place_panel()
         ox, oy = panel:Position()
-        make(panel, 'title', 'label', 12, 8, 96, 24, '战斗修改器')
-        fatigue_ui = make(panel, 'fatigue', 'label', 110, 8, 184, 24, fatigue_text, 'hint')
-        fatigue_ui:SetTooltipText('完美活力开启时生效：开战后清除部队带入战斗的疲劳。显示“未清”说明游戏拒绝了修改。', true)
-        make(panel, 'close', 'button', 298, 6, 28, 26, '×')
-        mode_ui = make(panel, 'mode', 'button', 10, 36, 155, 26, '持续复活：跟随战役', 'accent')
-        make(panel, 'revive', 'button', 171, 36, 155, 26, '立即复活并补满生命')
-        make(panel, 'heal', 'button', 10, 66, 155, 26, '治疗存活成员')
-        make(panel, 'ammo', 'button', 171, 66, 155, 26, '补满弹药')
-        magic_ui = make(panel, 'magic', 'button', 10, 96, 155, 26, '')
-        cooldown_ui = make(panel, 'cooldown', 'button', 171, 96, 155, 26, '')
-        silence_ui = make(panel, 'silence', 'button', 10, 126, 155, 26, '')
-        fire_ui = make(panel, 'general_fire', 'button', 171, 126, 155, 26, '')
-        general_ui = make(panel, 'general', 'button', 10, 156, 155, 26, '')
-        doctrine_ui = make(panel, 'doctrine', 'button', 171, 156, 155, 26, '')
-        pick_ui = make(panel, 'general_pick', 'button', 10, 186, 155, 26, '托管 / 收回选中部队')
-        key_ui = make(panel, 'general_key', 'button', 171, 186, 155, 26, '')
-        general_line = make(panel, 'general_line', 'label', 12, 214, 312, 22, '', 'hint')
+
+        -- Header rail: logo badge, title, fatigue readout, close button, hairline
+        make(panel, 'header_bg', 'card', 4, 4, 360, 34, '', 'rail_bg')
+        make(panel, 'logo', 'card', 10, 9, 24, 24, '◆', 'logo')
+        make(panel, 'title', 'label', 38, 9, 88, 24, '战斗修改器', 'title', 16)
+        fatigue_ui = make(panel, 'fatigue', 'label', 128, 9, 198, 24, fatigue_text, 'hint', 12)
+        set_help(fatigue_ui, '完美活力开启时生效：开战后清除部队带入战斗的疲劳。显示“未清”说明游戏拒绝了修改。')
+        make(panel, 'close', 'button', 330, 8, 28, 26, '×', 'active', 12)
+        make(panel, 'header_div', 'card', 4, 39, 360, 1, '', 'divider')
+
+        -- Section 1: Supply & Revival
+        ui.card_supply = make(panel, 'card_supply', 'card', 8, 45, 352, 86, '', 'active')
+        ui.sec_supply = make(panel, 'sec_supply', 'label', 14, 49, 340, 18, '兵力与补给', 'section', 12)
+        mode_ui = make(panel, 'mode', 'button', 14, 69, 166, 26, '持续复活：跟随战役', 'accent', 12)
+        make(panel, 'revive', 'button', 188, 69, 166, 26, '立即复活并补满生命', 'active', 12)
+        make(panel, 'heal', 'button', 14, 99, 166, 26, '治疗存活成员', 'active', 12)
+        make(panel, 'ammo', 'button', 188, 99, 166, 26, '补满弹药', 'active', 12)
+
+        -- Section 2: Magic & Suppression
+        ui.card_magic = make(panel, 'card_magic', 'card', 8, 136, 352, 86, '', 'active')
+        ui.sec_magic = make(panel, 'sec_magic', 'label', 14, 140, 340, 18, '法术与压制', 'section', 12)
+        magic_ui = make(panel, 'magic', 'button', 14, 160, 166, 26, '', 'active', 12)
+        cooldown_ui = make(panel, 'cooldown', 'button', 188, 160, 166, 26, '', 'active', 12)
+        silence_ui = make(panel, 'silence', 'button', 14, 190, 166, 26, '', 'active', 12)
+        fire_ui = make(panel, 'general_fire', 'button', 188, 190, 166, 26, '', 'active', 12)
+
+        -- Section 3: AI Commander
+        ui.card_ai = make(panel, 'card_ai', 'card', 8, 227, 352, 106, '', 'active')
+        ui.sec_ai = make(panel, 'sec_ai', 'label', 14, 231, 340, 18, 'AI 将军战术托管', 'section', 12)
+        general_ui = make(panel, 'general', 'button', 14, 251, 166, 26, '', 'active', 12)
+        doctrine_ui = make(panel, 'doctrine', 'button', 188, 251, 166, 26, '', 'active', 12)
+        pick_ui = make(panel, 'general_pick', 'button', 14, 281, 166, 26, '托管 / 收回选中部队', 'active', 12)
+        key_ui = make(panel, 'general_key', 'button', 188, 281, 166, 26, '', 'active', 12)
+        general_line = make(panel, 'general_line', 'label', 14, 310, 340, 19, '', 'hint', 12, true)
+
+        -- Footer rail: hairline, rail card, status dot, status label
+        make(panel, 'footer_div', 'card', 4, 338, 360, 1, '', 'divider')
+        make(panel, 'footer_bg', 'card', 4, 339, 360, 29, '', 'rail_bg')
+        ui.status_dot = make(panel, 'status_dot', 'card', 14, 349, 8, 8, '', 'ok_dot')
+        status_ui = make(panel, 'status', 'label', 28, 342, 328, 22, '', 'muted', 12, true)
+
+        set_help(mode_ui, '点击在 跟随战役 / 开 / 关 之间切换；复活以开战人数为上限，仅手动战斗。')
+        set_help(magic_ui, '继承战役设置，可在本场独立切换；每0.1秒补充玩家军队魔法池至至少30、储备至至少100。关闭后停止补充。')
+        set_help(cooldown_ui, '继承战役设置，可在本场独立切换；每0.5秒重置玩家部队全部主动技能与法术的冷却和使用次数。仍需施法动作和有效目标，法术仍消耗魔法。')
+        set_help(silence_ui, '继承战役设置，可在本场独立切换；只作用于敌方。每秒禁用敌方单位的法术、主动技能和会触发召唤的被动，召唤出的部队到场即清除。军队技能无法禁用，炮击和增益类军队技能仍可能释放。关闭后恢复敌方技能。')
+        set_help(fire_ui, 'AI 将军的射手和炮兵要不要避开友军。开：直接开火，不绕开友军，不找角度，友军身边的敌人照打。关：直射要有清晰火线，炮弹不落在友军身边。法术不受影响，设置长期保存。装了「关闭友军伤害」或「旧版全局弹道 / 爆炸覆盖」时默认开；后者只覆盖老内容，DLC23 之后的单位仍会误伤。')
+        set_help(general_ui, '点击在 关 / 全军 / 除主将外 / 仅援军 之间切换。部队仍在你手里：随时可以下令，你下的命令优先，15 秒内 AI 不再插手这支部队。')
+        set_help(doctrine_ui, '自动：按敌我强弱决定固守或推进。进攻：立刻列阵推进。固守：只打靠近的敌人。原生 AI：交给游戏自带 AI，部队卡牌变灰。城墙攻防战不论选哪种都交给游戏自带 AI，AI 将军在旁监督：30 秒没动、没杀敌、没开火，或越走离敌人越远的部队，会被临时派去打最近的敌人，接敌或 45 秒后交回。胜利后的追击仍由 AI 将军负责。')
+        set_help(pick_ui, '单独交出或收回选中的部队，不受上面的模式限制，和快捷键效果相同。卡牌右上角绿点表示 AI 指挥中，黄点表示你刚接管。')
+        set_help(key_ui, '点一下，再按下想用的快捷键。Esc 或再点一次取消。只能用游戏里绑了功能的键，它原来的功能也会触发；想用没被占用的键，先在 选项 → 控制 里把它绑给一个空闲项（如 保存视角 5）。')
+
+        update_supply_section()
         update_magic_buttons()
         update_general_buttons()
         update_hotkey_button()
-        mode_ui:SetTooltipText('点击在 跟随战役 / 开 / 关 之间切换；复活以开战人数为上限，仅手动战斗。', true)
-        magic_ui:SetTooltipText('继承战役设置，可在本场独立切换；每0.1秒补充玩家军队魔法池至至少30、储备至至少100。关闭后停止补充。', true)
-        cooldown_ui:SetTooltipText('继承战役设置，可在本场独立切换；每0.5秒重置玩家部队全部主动技能与法术的冷却和使用次数。仍需施法动作和有效目标，法术仍消耗魔法。', true)
-        silence_ui:SetTooltipText('继承战役设置，可在本场独立切换；只作用于敌方。每秒禁用敌方单位的法术、主动技能和会触发召唤的被动，召唤出的部队到场即清除。军队技能无法禁用，炮击和增益类军队技能仍可能释放。关闭后恢复敌方技能。', true)
-        fire_ui:SetTooltipText('AI 将军的射手和炮兵要不要避开友军。开：直接开火，不绕开友军，不找角度，友军身边的敌人照打。关：直射要有清晰火线，炮弹不落在友军身边。法术不受影响，设置长期保存。装了「关闭友军伤害」或「旧版全局弹道 / 爆炸覆盖」时默认开；后者只覆盖老内容，DLC23 之后的单位仍会误伤。', true)
-        general_ui:SetTooltipText('点击在 关 / 全军 / 除主将外 / 仅援军 之间切换。部队仍在你手里：随时可以下令，你下的命令优先，15 秒内 AI 不再插手这支部队。', true)
-        doctrine_ui:SetTooltipText('自动：按敌我强弱决定固守或推进。进攻：立刻列阵推进。固守：只打靠近的敌人。原生 AI：交给游戏自带 AI，部队卡牌变灰。城墙攻防战默认不托管，只有选原生 AI 才接手，有卡死风险。', true)
-        pick_ui:SetTooltipText('单独交出或收回选中的部队，不受上面的模式限制，和快捷键效果相同。卡牌右上角绿点表示 AI 指挥中，黄点表示你刚接管。', true)
-        key_ui:SetTooltipText('点一下，再按下想用的快捷键。Esc 或再点一次取消。只能用游戏里绑了功能的键，它原来的功能也会触发；想用没被占用的键，先在 选项 → 控制 里把它绑给一个空闲项（如 保存视角 5）。', true)
-        status_ui = make(panel, 'status', 'label', 12, 236, 312, 22, last_status, 'hint')
-        status_ui:SetTooltipText(last_status, true)
+        sync_status_ui()
+        panel:PropagatePriority(210)
         panel:SetVisible(false)
         keep_docking()
     end
@@ -739,15 +1019,36 @@ local function new_battle_trainer(manager)
             elseif c.string == 'wh3pt_battle_close' then toggle_panel()
             else api.action(string.gsub(c.string, '^wh3pt_battle_', '')) end
         end) end, true)
+        core:add_listener('wh3pt_battle_panel_move', 'ComponentMoved', function(c)
+            return c.string == 'wh3pt_battle_panel'
+        end, function() guard(function()
+            if not panel or not panel:Visible(true) then return end
+            if (panel.IsDragged and panel:IsDragged()) or panel_drag_x ~= nil or panel_settle > 0 then return end
+            local x, y = panel:Position()
+            if ui.panel_home_x and math.abs(x - ui.panel_home_x) + math.abs(y - ui.panel_home_y) <= 6 then return end
+            local w, h = core:get_ui_root():Dimensions()
+            local pw, ph = panel:Dimensions()
+            local cx = math.floor(math.max(0, math.min(w - pw, x)))
+            local cy = math.floor(math.max(0, math.min(h - ph, y)))
+            if cx ~= x or cy ~= y then panel:MoveTo(cx, cy) end
+            ui.panel_placed, ui.panel_x, ui.panel_y = true, cx, cy
+            ui.panel_home_x, ui.panel_home_y = cx, cy
+            core:svr_save_string('wh3pt_battle_panel', cx .. ',' .. cy)
+        end) end, true)
         core:add_listener('wh3pt_battle_hotkey', 'ShortcutTriggered', true, function(c)
             guard(function() api.shortcut(c.string) end)
         end, true)
         core:add_listener('wh3pt_battle_mouse_on', 'ComponentMouseOn', function(c)
-            return c.string == 'wh3pt_battle_open'
-        end, function() hover = true; guard(start_watching) end, true)
+            return type(c.string) == 'string' and substring(c.string, 1, 13) == 'wh3pt_battle_'
+        end, function(c)
+            if c.string == 'wh3pt_battle_open' then hover = true else panel_hover = true end
+            guard(start_watching)
+        end, true)
         core:add_listener('wh3pt_battle_mouse_off', 'ComponentMouseOff', function(c)
-            return c.string == 'wh3pt_battle_open'
-        end, function() hover = false end, true)
+            return c.string == 'wh3pt_battle_open' or c.string == 'wh3pt_battle_panel'
+        end, function(c)
+            if c.string == 'wh3pt_battle_panel' then panel_hover = false else hover = false end
+        end, true)
         core:add_listener('wh3pt_battle_dock_loaded', 'LoadingScreenDismissed', true, function() guard(keep_docking) end, true)
         manager:register_phase_change_callback('Deployed', function() guard(keep_docking) end)
         manager:real_callback(function() guard(api.ui) end, 1000, 'wh3pt_battle_ui')
@@ -775,6 +1076,9 @@ local function new_battle_trainer(manager)
             manager:remove_process('wh3pt_battle_general')
             guard(general.stop)
             magic_on, cooldown_on, fatigue_on, silence_on, controllers = false, false, false, false, {}
+            update_supply_section()
+            update_magic_buttons()
+            update_general_buttons()
             if panel then panel:SetVisible(false) end
         end)
         log('Started: revival timer 1000ms; magic timer 100ms; F9 panel registered')
@@ -786,7 +1090,10 @@ local function new_battle_trainer(manager)
     function api.silence_state() return silence_on, silence_blocked, silence_removed end
     function api.hotkey() return hotkey, capturing end
     function api.free_fire() return free_fire end
-    general = new_general(manager, {data=GENERAL_DATA, log=log, report=report,
+    general = new_general(manager, {data=GENERAL_DATA, log=log,
+        report=function(text)
+            report(text, string.find(tostring(text), '已停止', 1) and 'danger' or 'ok')
+        end,
         journal_file='wh3pt_general.log',
         free_cooldowns=function() return cooldown_on end,
         free_winds=function() return magic_on end,

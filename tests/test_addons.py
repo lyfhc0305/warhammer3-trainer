@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from lupa.lua51 import LuaRuntime
+from tests import ROOT, SRC, REFERENCE
 from build_ingame import build_ingame, rebuild_ui_only
 from database import decode, encode
 from pack_io import read_pack
@@ -12,8 +13,13 @@ from shop_addon import ITEMS, SHOP_FILENAME, SHOP_SCRIPT, TABLE_FIELDS, REMOVED_
 from trainer_core import GAME, Options, VERSION, build
 from ballistic_addon import BALLISTIC_FILENAME, PRIMARY_KEYS, NUMERIC_FIELDS, BOOLEAN_FIELDS, safe_ballistic_entries
 from friendly_fire_addon import TABLES as FRIENDLY_TABLES, friendly_fire_entries
-
-from tests import ROOT, SRC, REFERENCE
+from siege_supply_addon import (
+    BATTLE_TYPES as SIEGE_BATTLE_TYPES,
+    SOURCE_TYPES as SIEGE_SOURCE_TYPES,
+    TABLE as SIEGE_SUPPLY_TABLE,
+    siege_supply_entries,
+    validate_siege_supply_rate,
+)
 
 
 def unpack(payload):
@@ -69,7 +75,11 @@ class AddonTests(unittest.TestCase):
             self.assertFalse(any(n.startswith(('db\\ritual', 'db\\campaign_streak', 'db\\ancillary_uniqueness')) for n in files))
             self.assertEqual(files[SHOP_SCRIPT], self.safe[SHOP_SCRIPT])
             self.assertEqual(files['text\\db\\wh3pt_kislev_prayer_rewards.loc'], self.safe['text\\db\\wh3pt_kislev_prayer_rewards.loc'])
-        relevant = lambda files: {n: b for n, b in files.items() if n == SHOP_SCRIPT or n.startswith('text\\db\\wh3pt_kislev') or any(n.startswith('db\\' + t + '\\') for t in TABLE_FIELDS)}
+        relevant = lambda files: {
+            n: b for n, b in files.items()
+            if n == SHOP_SCRIPT or n.startswith('text\\db\\wh3pt_kislev')
+            or (any(n.startswith('db\\' + t + '\\') for t in TABLE_FIELDS) and not n.endswith('\\wh3pt_ancillaries'))
+        }
         self.assertEqual(relevant(static), relevant(ingame))
 
     def test_missing_reward_data_fails_instead_of_loading_legacy_overrides(self):
@@ -415,8 +425,53 @@ class PanelStringCompatibilityTests(unittest.TestCase):
                 self.assertEqual(rows(), [])
                 g.widgets['wh3pt_search'].text = '生命'
                 api.click('search_go')
-                self.assertEqual(len(rows()), 1)
+                self.assertEqual(set(rows()), {'wh3pt_row_health', 'wh3pt_row_healing', 'wh3pt_row_revive'})
                 self.assertEqual(g.native_sub_calls, 0)
+
+
+class SiegeSupplyTests(unittest.TestCase):
+    def test_scales_only_siege_and_minor_settlement_defender_trickle_rows(self):
+        native = []
+        for data in read_pack(Path(GAME) / 'data/db.pack', lambda n: n.startswith('db\\' + SIEGE_SUPPLY_TABLE + '\\')).values():
+            version, part = decode(SIEGE_SUPPLY_TABLE, data)
+            native.extend(part)
+        entries = siege_supply_entries(GAME, {}, multiplier=6.0)
+        self.assertEqual(list(entries), [f'db\\{SIEGE_SUPPLY_TABLE}\\wh3pt_siege_supply'])
+        shipped_ver, shipped_rows = decode(SIEGE_SUPPLY_TABLE, entries[f'db\\{SIEGE_SUPPLY_TABLE}\\wh3pt_siege_supply'])
+        self.assertEqual(shipped_ver, version)
+        self.assertEqual(len(shipped_rows), 7)
+        for row in shipped_rows:
+            self.assertEqual(row['currency_type'], 'supplies_currency')
+            self.assertIn(row['battle_type'], SIEGE_BATTLE_TYPES)
+            self.assertIn(row['source_type'], SIEGE_SOURCE_TYPES)
+            self.assertTrue(row['defender'])
+            self.assertFalse(row['attacker'])
+            orig = next(
+                r for r in native
+                if r['currency_type'] == row['currency_type']
+                and r['battle_type'] == row['battle_type']
+                and r['source_type'] == row['source_type']
+                and r['battle_set_pieces'] is None
+                and r['battles'] is None
+            )
+            self.assertAlmostEqual(row['source_unitary_value'], orig['source_unitary_value'] * 6.0)
+
+    def test_validates_multiplier_range_and_wires_battle_metadata(self):
+        for bad in (0, -2, 0.1, 1001, 'abc'):
+            with self.assertRaises(ValueError):
+                validate_siege_supply_rate(bad)
+        self.assertEqual(validate_siege_supply_rate('7.5'), 7.5)
+        payload, report = build_ingame(addons={'siege_supply': True, 'siege_supply_value': 10}, local_dir=REFERENCE)
+        self.assertEqual(report['addons'], ['siege_supply'])
+        self.assertEqual(report['addon_values'], {'siege_supply_value': 10.0})
+        battle_lua = unpack(payload)['script\\battle\\mod\\wh3pt_battle.lua']
+        self.assertIn(b'["siege_supply_rate"]=10.0', battle_lua)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'siege_supply.pack'
+            p.write_bytes(payload)
+            rebuilt = unpack(rebuild_ui_only(p))['script\\battle\\mod\\wh3pt_battle.lua']
+            self.assertIn(b'["siege_supply_rate"]=10.0', rebuilt)
+
 
 if __name__ == '__main__':
     unittest.main()

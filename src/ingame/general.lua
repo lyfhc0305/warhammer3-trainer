@@ -53,10 +53,14 @@ local GENERAL_TUNE = {
     silent_skip = 30000,    -- then that target is left alone this long
     hunt_reach = 100,       -- fast units ride down the routed this close
     following = 1.5,        -- m/s, a shooter moving this fast in a melee is being dragged along
+    watch_window = 30000,   -- in a siege on the planner, a unit is judged over this long
+    stall_move = 15,        -- moving less than this, with no kill and no shot, is standing about
+    stray_gain = 60,        -- getting this much further from the nearest enemy is walking away
+    stray_far = 150,        -- unless it is still closer than this
+    nudge_time = 45000,     -- how long a unit taken from the planner is kept before it goes back
 }
 -- What the ability bar of a unit can fire right now, as one comma separated string.
 local GENERAL_READY = 'BattleAbilityList.Filter(CanCurrentlyPerform).JoinString(SetupAbilityContext.RecordKey, ",")'
-local GENERAL_WALLED = '城墙攻防战不托管，要用请把战术切到原生 AI'
 local GENERAL_JOURNAL = {
     every = 5000,               -- ms between two pictures of the whole field
     limit = 20 * 1024 * 1024,   -- a file past this is started over by the next battle
@@ -105,9 +109,10 @@ end
 -- Static facts about one unit. The game's tables say what it is for and what it can do;
 -- units a mod added after the build still work, from what the engine reports about them.
 local function general_profile(u, data)
-    local row = data.units and data.units[u:type()]
+    local unit_key = u:type()
+    local row = data.units and (data.units[unit_key] or data.units[string.gsub(unit_key, '^wh3pt_ror_', '')])
     local names = data.flags or {}
-    local p = {key=u:type()}
+    local p = {key=unit_key}
     if row then
         for name, bit in pairs(names) do p[name] = general_bits(row[1], bit) end
         p.value, p.armour, p.vs_large, p.vs_inf, p.block = row[2], row[3], row[4], row[5], row[6]
@@ -327,6 +332,7 @@ local function new_general(manager, env)
     local attacker, begun, march_at, hold_gap = false, false, -60000, 9999
     local fight_since, broke_at, braced, spending, reserves = {}, {}, {}, {}, nil
     local refused, tracks, shots, ignored = {}, {}, {}, {}
+    local watched, nudged, watch_failed = {}, {}, false
     local journal = env.journal_file and new_general_journal(env.journal_file)
     local journaling, pictured_at = false, nil
     local function now() return manager:time_elapsed_ms() end
@@ -343,11 +349,13 @@ local function new_general(manager, env)
         jot('note', 'text', text)
     end
     local function alliance() return manager:get_player_alliance() end
-    -- A walled siege stays with the player unless the player picks the native AI. Scripted
-    -- orders cannot use walls or siege equipment, and CA advises against planners in sieges:
-    -- AI General 3 froze there for years with no cause found, so no army goes in unasked.
-    local function stands_aside()
-        return doctrine ~= 'native' and not pursuing and env.walled and env.walled()
+    -- Scripted orders cannot use walls or siege equipment, so a walled siege goes to the
+    -- planner whatever the doctrine. CA advises against planners in sieges; four walled
+    -- sieges on it in November 2026 ran without a freeze or a crash. They were won on the
+    -- trainer's bonuses, so they say nothing about how well the planner fights.
+    local function walled() return env.walled and env.walled() or false end
+    local function uses_planner()
+        return not pursuing and (doctrine == 'native' or walled())
     end
 
     local function wanted(rec)
@@ -549,7 +557,7 @@ local function new_general(manager, env)
         if uc then pcall(function() uc:release_control() end) end
         issuing = false
         if not ok then
-            if ability then refused[rec.id .. ability.key] = now() + T.refused_gap
+            if ability and controllers[rec.id] then refused[rec.id .. ability.key] = now() + T.refused_gap
             else locked[rec.id] = now() + 10000 end
             log('order refused for ' .. tostring(rec.s.key) .. (ability and ' on ' .. ability.key or '')
                 .. ': ' .. tostring(err))
@@ -1173,7 +1181,7 @@ local function new_general(manager, env)
             local row = data.abilities and data.abilities[key]
             if row then
                 list[#list + 1] = {key=key, use=data.uses[row[1]], mask=row[2], range=row[3], area=row[4], mana=row[5],
-                    recharge=row[6], uses=row[7], wind=row[8], time=row[9], danger=row[10],
+                    recharge=row[6], uses=row[7], wind=row[8], time=row[9], danger=row[10], invalid=row[11] or 0,
                     overcast=string.match(key, '_upgraded$') ~= nil}
             end
         end
@@ -1194,7 +1202,12 @@ local function new_general(manager, env)
     local function readable_ready(rec)
         if not (common and common.get_context_value) then return end
         local ok, text = pcall(common.get_context_value, 'CcoBattleUnit', tostring(rec.id), GENERAL_READY)
-        if not ok or type(text) ~= 'string' or text == '' then return end
+        if not ok or type(text) ~= 'string' then return end
+        if text == '' then
+            local ok_empty, empty = pcall(common.get_context_value, 'CcoBattleUnit', tostring(rec.id), 'BattleAbilityList.IsEmpty')
+            if not ok_empty or empty ~= false then return end
+            return {}
+        end
         local set = {}
         for key in string.gmatch(text, '[^,]+') do set[key] = true end
         return set
@@ -1215,6 +1228,12 @@ local function new_general(manager, env)
         local key = rec.id .. ability.key
         if (refused[key] or 0) > now() or not affordable(ability, winds) then return false end
         if ready then return ready[ability.key] == true end
+        local inv = ability.invalid or 0
+        if inv > 0 then
+            if general_bits(inv, 1) and not rec.flying then return false end
+            if general_bits(inv, 2) and rec.flying then return false end
+            if general_bits(inv, 4) and rec.fighting then return false end
+        end
         if (ready_at[key] or 0) > now() then return false end
         return ability.uses < 0 or (used[key] or 0) < ability.uses
     end
@@ -1226,6 +1245,7 @@ local function new_general(manager, env)
     end
     -- Mask 0 abilities need no target: they act around the caster.
     local function around_caster(rec, list, ability, wants)
+        if not may_mark(rec, ability.use) then return end
         local radius = math.max(25, ability.area)
         for _, other in ipairs(list) do
             if not other.routing and general_dist(rec, other) <= radius and wants(other) then return rec end
@@ -1233,7 +1253,7 @@ local function new_general(manager, env)
     end
     local function friend_target(rec, field, ability, wants)
         if ability.mask == 0 then return around_caster(rec, field.friends, ability, wants) end
-        if ability.mask % 2 == 1 and wants(rec) then return rec end
+        if ability.mask % 2 == 1 and wants(rec) and may_mark(rec, ability.use) then return rec end
         if ability.mask % 4 < 2 and ability.mask < 8 then return end
         local best, best_worth = nil, 0
         for _, friend in ipairs(field.friends) do
@@ -1276,9 +1296,13 @@ local function new_general(manager, env)
     end
     -- Abilities a unit uses for itself still have to be aimed the way the tables say.
     local function own_target(rec, ability)
-        if ability.mask == 0 or ability.mask % 2 == 1 then return rec end
+        if ability.mask == 0 or ability.mask % 2 == 1 then
+            if may_mark(rec, ability.use) then return rec end
+            return
+        end
         local e = rec.nearest
-        if (ability.mask % 8 >= 4 or ability.mask >= 8) and e and in_cast_range(rec, e, ability) then return e end
+        if (ability.mask % 8 >= 4 or ability.mask >= 8) and e and in_cast_range(rec, e, ability)
+            and may_mark(e, ability.use) then return e end
     end
     local function worth_of(e) return e.worth end
     local function fighting(rec) return rec.fighting end
@@ -1358,6 +1382,8 @@ local function new_general(manager, env)
             on_target = false
         end
         local bearing = general_bearing(target.x - rec.x, target.z - rec.z)
+        -- What the engine is actually given; the chosen target is only where to aim from.
+        local aim = on_target and 'unit' or on_ground and 'ground' or 'self'
         return command(rec, function(uc)
             if on_target then
                 uc:perform_special_ability(ability.key, target.u)
@@ -1367,7 +1393,7 @@ local function new_general(manager, env)
                 -- The docs call the target optional, the engine does not: CA passes the caster.
                 uc:perform_special_ability(ability.key, rec.u)
             end
-        end, ability)
+        end, ability), aim
     end
     local function note_cast(rec, ability, target)
         local time, key = now(), rec.id .. ability.key
@@ -1412,10 +1438,12 @@ local function new_general(manager, env)
                     end)
                     for _, ability in ipairs(candidates) do
                         local target = choose[ability.use] and choose[ability.use](rec, field, ability)
-                        if target and cast(rec, ability, target) then
+                        local ok, aim = false, nil
+                        if target then ok, aim = cast(rec, ability, target) end
+                        if ok then
                             note_cast(rec, ability, target)
                             jot('cast', 'unit', rec.id, 'key', rec.s.key, 'ability', ability.key, 'target', target.id,
-                                'winds', whole(winds), 'bar_read', ready ~= nil)
+                                'aim', aim, 'winds', whole(winds), 'bar_read', ready ~= nil)
                             casts = casts + 1
                             break
                         end
@@ -1434,7 +1462,7 @@ local function new_general(manager, env)
     end
     local function release_unit(id)
         local record = adopted[id]
-        adopted[id], plans[id], resting[id] = nil, nil, nil
+        adopted[id], plans[id], resting[id], nudged[id], watched[id] = nil, nil, nil, nil, nil
         if planned[id] then leave_planner(id) end
         if not record then return end
         pcall(function()
@@ -1448,7 +1476,7 @@ local function new_general(manager, env)
     local function sync_native(field)
         planner = planner or alliance():create_ai_unit_planner()
         for _, rec in ipairs(field.managed) do
-            if not planned[rec.id] and can_order(rec) then
+            if not planned[rec.id] and not nudged[rec.id] and can_order(rec) then
                 remember(rec)
                 -- Saved first: pcall cannot catch a crash in the engine, the journal still can.
                 jot('planner', 'unit', rec.id, 'key', rec.s.key)
@@ -1457,6 +1485,84 @@ local function new_general(manager, env)
                     planned[rec.id] = rec.u
                 else
                     locked[rec.id] = now() + 10000
+                end
+            end
+        end
+    end
+    -- In the sieges of November 2026 the planner left units standing all battle and sent
+    -- others round the walls for minutes. So in a walled siege it is watched: a unit that
+    -- in a whole window neither moved, killed nor shot, or that walked away from the
+    -- enemy, is taken out and sent at the nearest enemy. The engine finds the way in.
+    -- It goes back to the planner once it is fighting or its time is up.
+    local function nearest_enemy(rec, field)
+        local best, best_dist = nil, 9999
+        for _, e in ipairs(field.standing) do
+            local distance = general_dist(rec, e)
+            if distance < best_dist then best, best_dist = e, distance end
+        end
+        return best, best_dist
+    end
+    local function look(rec, near)
+        return {x=rec.x, z=rec.z, at=now(), near=near, kills=rec.u:number_of_enemies_killed(),
+            ammo=rec.s.has_ammo and rec.u:ammo_left() or nil}
+    end
+    local function nudge_plan(rec, e, distance)
+        if rec.s.soft then
+            -- A caster who cannot fight goes only as far as its spells reach.
+            local reach = (rec.s.reach_spell or 130) * .85
+            if distance <= reach then return end
+            local share = (distance - reach) / distance
+            return move(rec.x + (e.x - rec.x) * share, rec.z + (e.z - rec.z) * share, true)
+        end
+        if rec.s.has_ammo and (rec.s.shooter or rec.s.arty) then return attack(e, false, true) end
+        return melee_order(rec, e, true)
+    end
+    local function supervise(field)
+        field.orders, field.order_limit = 0, T.orders_per_tick
+        local time = now()
+        for _, rec in ipairs(field.managed) do
+            local e, distance = nearest_enemy(rec, field)
+            local nudge = nudged[rec.id]
+            if nudge and (rec.fighting or time >= nudge or not can_order(rec)) then
+                jot('nudge_end', 'unit', rec.id, 'key', rec.s.key, 'fighting', rec.fighting or nil,
+                    'dist', whole(distance))
+                nudged[rec.id], plans[rec.id], nudge = nil, nil, nil
+                watched[rec.id] = look(rec, distance)
+            end
+            if nudge then
+                local plan = e and nudge_plan(rec, e, distance)
+                if plan then order(rec, plan, field) end
+            elseif not planned[rec.id] or rec.fighting or rec.s.fixed or not can_order(rec) then
+                watched[rec.id] = nil
+            else
+                local seen = watched[rec.id]
+                if not seen then
+                    watched[rec.id] = look(rec, distance)
+                elseif time - seen.at >= T.watch_window then
+                    local now_seen = look(rec, distance)
+                    local s, idle_hands = rec.s, now_seen.kills == seen.kills
+                    -- Horse and monsters cannot climb walls: before anyone fights, waiting
+                    -- for a gate is no stall.
+                    local can_wait = s.large and not s.fly and field.fights == 0
+                    local why = nil
+                    if general_dist(rec, seen) < T.stall_move and idle_hands and now_seen.ammo == seen.ammo
+                        and not can_wait then
+                        why = 'stalled'
+                    -- Riders going round and shooters moving to shoot are not walking away.
+                    elseif e and idle_hands and not s.flanker and not s.fly and distance > T.stray_far
+                        and distance - seen.near > T.stray_gain then
+                        why = 'strayed'
+                    end
+                    watched[rec.id] = now_seen
+                    local plan = why and e and nudge_plan(rec, e, distance)
+                    if plan then
+                        jot('nudge', 'unit', rec.id, 'key', rec.s.key, 'why', why, 'target', e.id,
+                            'dist', whole(distance))
+                        leave_planner(rec.id)
+                        nudged[rec.id] = time + T.nudge_time
+                        plans[rec.id] = nil
+                        order(rec, plan, field)
+                    end
                 end
             end
         end
@@ -1510,14 +1616,24 @@ local function new_general(manager, env)
     end
     local PHASE_TEXT = {hold='固守', advance='推进', battle='接战', pursuit='追击'}
     local function describe(field)
-        local paused_units, time = 0, now()
+        local paused_units, grouped_units, time = 0, 0, now()
         for _, until_ms in pairs(paused) do
             if until_ms > time then paused_units = paused_units + 1 end
         end
+        for _, rec in ipairs(field.managed) do
+            if (locked[rec.id] or 0) > time and not controllers[rec.id] then grouped_units = grouped_units + 1 end
+        end
         local text = '托管 ' .. #field.managed .. ' 队'
-        if planner and next(planned) then return text .. ' · 原生 AI 指挥' end
+        local pushed = 0
+        for _ in pairs(nudged) do pushed = pushed + 1 end
+        if planner and (next(planned) or pushed > 0) then
+            text = text .. (doctrine ~= 'native' and walled() and ' · 城墙战由原生 AI 指挥' or ' · 原生 AI 指挥')
+            if pushed > 0 then text = text .. ' · 督促 ' .. pushed .. ' 队' end
+            return text
+        end
         text = text .. ' · ' .. (PHASE_TEXT[phase] or '待命')
         if paused_units > 0 then text = text .. ' · 玩家接管 ' .. paused_units .. ' 队' end
+        if grouped_units > 0 then text = text .. ' · 编组跳过 ' .. grouped_units .. ' 队' end
         return text
     end
     local function run_field(field)
@@ -1531,18 +1647,21 @@ local function new_general(manager, env)
             return
         end
         -- The planner only fights: chasing the beaten is left to the commander.
-        if doctrine == 'native' and not pursuing then
+        if uses_planner() then
+            -- The watch is extra: if it fails, the planner still fights.
+            if walled() then
+                local ok, err = pcall(supervise, field)
+                if not ok and not watch_failed then
+                    watch_failed = true
+                    log('siege watch failed: ' .. tostring(err))
+                end
+            end
             sync_native(field)
             status = describe(field)
             return
         end
         for id in pairs(planned) do leave_planner(id) end
-        if stands_aside() then
-            manual = {}
-            for id in pairs(adopted) do release_unit(id) end
-            status = GENERAL_WALLED
-            return
-        end
+        nudged, watched = {}, {}
         if not field.ax then status = describe(field); return end
         measure(field)
         pcall(note_threats, field)
@@ -1556,7 +1675,7 @@ local function new_general(manager, env)
     local function open_journal(field)
         journaling = true
         jot('battle', 'when', os.date('%Y-%m-%d %H:%M:%S'), 'version', data.version, 'type', manager:battle_type(),
-            'walled', env.walled and env.walled() or nil, 'attacker', attacker, 'mode', mode, 'doctrine', doctrine,
+            'walled', walled() or nil, 'attacker', attacker, 'mode', mode, 'doctrine', doctrine,
             'friends', #field.friends, 'enemies', #field.enemies, 'free_fire', field.free_fire or nil)
         save_journal()
     end
@@ -1694,7 +1813,6 @@ local function new_general(manager, env)
     function api.doctrine() return doctrine end
     -- Selected units go to the AI, or come back if any of them is already with it.
     function api.toggle_selected()
-        if stands_aside() then return nil, GENERAL_WALLED end
         local list = selected()
         if #list == 0 then return nil end
         local take_back = false
@@ -1714,6 +1832,14 @@ local function new_general(manager, env)
     end
     function api.paused(id) return (paused[id] or 0) > now() end
     function api.owns(u) return ours[u:unique_ui_id()] == true end
+    function api.planned(u) return planned[u:unique_ui_id()] ~= nil end
+    function api.unplanned(u)
+        local id = u:unique_ui_id()
+        if planned[id] then
+            if planner then pcall(function() planner:remove_units(planned[id]) end) end
+            planned[id], watched[id] = nil, nil
+        end
+    end
     function api.victory()
         pursuing = true
         jot('victory')

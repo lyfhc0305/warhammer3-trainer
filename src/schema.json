@@ -27,6 +27,20 @@
       }
     ]
   },
+  "ancillaries_included_agent_subtypes_tables": {
+    "0": [
+      {
+        "name": "agent_subtype",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ancillary",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
   "ancillaries_tables": {
     "18": [
       {
@@ -586,6 +600,58 @@
       }
     ]
   },
+  "ancillary_set_ancillary_junctions_tables": {
+    "0": [
+      {
+        "name": "ancillary_key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "set_key",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "ancillary_set_effect_junctions_tables": {
+    "0": [
+      {
+        "name": "effect_key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "set_key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect_scope",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "value",
+        "type": "F32",
+        "default": "0"
+      }
+    ]
+  },
+  "ancillary_sets_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "icon",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
   "ancillary_to_effects_tables": {
     "0": [
       {
@@ -688,6 +754,121 @@
         "name": "ui_state",
         "type": "StringU8",
         "default": "common"
+      }
+    ]
+  },
+  "banners_tables": {
+    "1": [
+      {
+        "name": "banner",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect_bundle",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "battle_secondary_currency_sources_links_tables": {
+    "3": [
+      {
+        "name": "currency_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "faction_group",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "source_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "battle_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "source_unitary_value",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "attacker",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "defender",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "excluded_battle_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "battle_set_pieces",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "battles",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "currency_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "faction_group",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "source_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "battle_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "source_unitary_value",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "attacker",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "defender",
+        "type": "Boolean",
+        "default": "true"
       }
     ]
   },
@@ -1935,6 +2116,20 @@
       }
     ]
   },
+  "campaign_map_attrition_unit_immunities_tables": {
+    "0": [
+      {
+        "name": "attrition",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
   "campaign_mercenary_unit_character_level_restrictions_tables": {
     "1": [
       {
@@ -2208,6 +2403,143 @@
       }
     ]
   },
+  "character_trait_levels_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "level",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "trait",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "threshold_points",
+        "type": "I32",
+        "default": null
+      }
+    ]
+  },
+  "character_traits_tables": {
+    "3": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "no_going_back_level",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "hidden",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "precedence",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "icon",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_priority",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "remove_on_skill_reset",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "no_going_back_level",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "hidden",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "precedence",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "icon",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_priority",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "no_going_back_level",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "hidden",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "precedence",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "icon",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
   "effect_bonus_value_basic_junction_tables": {
     "0": [
       {
@@ -2218,6 +2550,25 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "effect_bonus_value_missile_weapon_junctions_tables": {
+    "0": [
+      {
+        "name": "bonus_value_id",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "missile_weapon_junction",
+        "type": "I32",
         "default": null
       }
     ]
@@ -2331,6 +2682,25 @@
       },
       {
         "name": "unit_ability",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "effect_bonus_value_unit_record_junctions_tables": {
+    "0": [
+      {
+        "name": "bonus_value_id",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit_record_key",
         "type": "StringU8",
         "default": null
       }
@@ -4103,6 +4473,20 @@
         "name": "sync_locomotion",
         "type": "Boolean",
         "default": "false"
+      }
+    ]
+  },
+  "main_unit_ownership_content_pack_junctions_tables": {
+    "0": [
+      {
+        "name": "main_unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ownership_content_pack",
+        "type": "StringU8",
+        "default": null
       }
     ]
   },
@@ -10882,6 +11266,20 @@
       }
     ]
   },
+  "special_ability_to_invalid_usage_flags_tables": {
+    "0": [
+      {
+        "name": "invalid_usage_flag",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "special_ability",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
   "special_ability_to_special_ability_phase_junctions_tables": {
     "2": [
       {
@@ -10928,6 +11326,44 @@
       },
       {
         "name": "special_ability",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "trait_level_effects_tables": {
+    "0": [
+      {
+        "name": "trait_level",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect_scope",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "value",
+        "type": "F32",
+        "default": "0"
+      }
+    ]
+  },
+  "ui_unit_bullet_point_unit_overrides_tables": {
+    "0": [
+      {
+        "name": "bullet_point",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit_key",
         "type": "StringU8",
         "default": null
       }
@@ -11279,6 +11715,131 @@
         "name": "effect",
         "type": "StringU8",
         "default": null
+      }
+    ]
+  },
+  "unit_banner_unit_height_offsets_tables": {
+    "2": [
+      {
+        "name": "unit_record",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "height_offset",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "campaign_height_offset",
+        "type": "F32",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "height_offset",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "unit_record",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "campaign_height_offset",
+        "type": "I32",
+        "default": "0"
+      }
+    ],
+    "0": [
+      {
+        "name": "height_offset",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "unit_record",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_missile_weapon_junctions_tables": {
+    "1": [
+      {
+        "name": "missile_weapon",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "id",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "battle_entity_stats_override",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "0": [
+      {
+        "name": "missile_weapon",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "id",
+        "type": "I64",
+        "default": null
+      }
+    ]
+  },
+  "unit_purchasable_effect_sets_tables": {
+    "1": [
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "purchasable_effect",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "is_exclusive",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "0": [
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "purchasable_effect",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "is_exclusive",
+        "type": "Boolean",
+        "default": "false"
       }
     ]
   },
@@ -14563,6 +15124,20 @@
       {
         "name": "parent_ability",
         "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_to_unit_list_junctions_tables": {
+    "0": [
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit_list",
+        "type": "StringU8",
         "default": null
       }
     ]

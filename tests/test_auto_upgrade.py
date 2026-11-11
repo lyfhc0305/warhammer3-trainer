@@ -47,6 +47,7 @@ local function read_level(s,option,fn,path)
     local values={IsLockedByAnyTech=s.by_tech,
         ['IsActiveForBuildingBrowser'..a]=s.browser,['CanBuildInCurrentSlot'..a]=s.buildable,
         ['HasEnoughDevelopmentPoints(this)']=s.points,['CanAfford(this)']=treasury>=s.cost,
+        ['CreateCost(this)']=s.cost,
         ['CanAffordResourceCostForSlot'..a]=resources>=s.resource_cost,
         ['IsEpisodicRestricted'..a]=s.episodic,['IsLockedByLevel'..a]=s.by_level,
         ['DoesBuildingExceedCap'..a]=s.cap~=nil and caps[s.cap]==true}
@@ -78,6 +79,10 @@ function common.get_context_value(kind,cqi,e)
     if k then return read_level(s,assert(s.upgrades[tonumber(k)+1]),fn,'BuildingSlotList.At('..index..')') end
     if rest=='PossibleUpgradeList(true).FirstContext.Key' then return s.first or s.target end
     if rest=='BuildingContext.BuildingLevelRecordContext.Key' then return s.built end
+    if rest=='LifecycleStateContext == false' then
+        if s.lifecycle_compare_unreadable then return nil end
+        return not s.lifecycle
+    end
     local value=s[rest]
     assert(type(value)=='boolean','unknown slot function: '..rest)
     return value
@@ -178,10 +183,11 @@ class AutoUpgradeTests(unittest.TestCase):
         self.assertEqual(self.commands(), ['a_2', 'b_2', 'c_2'])
 
     def test_slots_that_are_not_a_finished_building_with_one_upgrade_are_left_alone(self):
-        for case in ["{CanUpgrade=false}", "{IsActive=false}", "{IsPlayerFaction=false}", "{IsRegionSlot=false}",
+        for case in ["{CanUpgrade=false}", "{IsPlayerFaction=false}",
                      "{IsEmpty=true}", "{IsBuildingNew=true}", "{IsUpgrading=true}", "{IsConverting=true}",
-                     "{IsRepairing=true}", "{IsDismantling=true}", "{CanRepair=true}", "{CanConvert=true}",
-                     "{lifecycle=true}", "{upgrades={}}", "{first='a_conversion'}",
+                     "{IsRepairing=true}", "{IsDismantling=true}", "{CanRepair=true}",
+                     "{lifecycle=true}", "{lifecycle=true,lifecycle_compare_unreadable=true}",
+                     "{upgrades={}}", "{first='a_conversion'}",
                      "{upgrades={{key='farm_2',ever=true},{key='mill_2',ever=true}}}",
                      "{upgrades={{key='farm_2',ever=false}}}",
                      "{browser=false}", "{buildable=false}", "{points=false}", "{episodic=true}",
@@ -191,6 +197,41 @@ class AutoUpgradeTests(unittest.TestCase):
                 self.run_check()
                 self.assertEqual(self.commands(), [])
                 self.assertEqual(self.g.treasury, 1000)
+
+    def test_checks_the_native_arrow_does_not_make_do_not_block(self):
+        # 2.18.0 found no slot at all in a real campaign: these are not part of the arrow.
+        self.place("place(1,{slot('farm_2',{IsActive=false,IsRegionSlot=false,CanConvert=true})})")
+        self.run_check()
+        self.assertEqual(self.commands(), ['farm_2'])
+
+    def test_either_way_of_reading_the_lifecycle_will_do(self):
+        self.place("place(1,{slot('farm_2',{lifecycle_compare_unreadable=true})})")
+        self.run_check()
+        self.assertEqual(self.commands(), ['farm_2'])
+
+    def test_slots_left_alone_are_counted_and_a_few_are_shown_in_full(self):
+        self.place("place(1,{slot('a_2',{CanUpgrade=false}),slot('b_2',{IsEmpty=true}),slot('c_2',{lifecycle=true}),"
+                   "slot('d_2',{upgrades={}}),slot('e_2',{CanUpgrade=false}),slot('f_2',{CanUpgrade=false})})")
+        self.run_check()
+        lines = list(self.g.journal.values())
+        self.assertIn('slots left alone: CanUpgrade=3 IsEmpty=1 LifecycleStateContext=1 options=1', lines)
+        shown = [line for line in lines if line.startswith('slot 1 ')]
+        self.assertEqual(len(shown), 3)
+        self.assertTrue(shown[0].startswith('slot 1 BuildingSlotList.At(0): CanUpgrade=false IsActive=true '))
+        self.assertIn('CanConvert=false', shown[0])
+        self.assertIn('BuildingContext.BuildingLevelRecordContext.Key=a_2_old', shown[0])
+        self.assertTrue(shown[1].startswith('slot 1 BuildingSlotList.At(2): '))
+        self.assertTrue(lines[-1].startswith('run: 1 of 1 settlements open, 1 slots free, 0 single upgrades;'))
+
+    def test_a_probe_path_the_game_cannot_follow_is_shown_as_nil(self):
+        # The game answers a broken path with no value at all; 2.18.1 stopped every run on it.
+        self.lua.execute("local read=common.get_context_value; common.get_context_value=function(k,c,e)"
+                         " if e:find('LevelRecordContext.Key',1,true) then return end; return read(k,c,e) end")
+        self.place("place(1,{slot('a_2',{CanUpgrade=false}),slot('b_2')})")
+        self.run_check()
+        lines = list(self.g.journal.values())
+        self.assertIn('BuildingContext.BuildingLevelRecordContext.Key=nil', [l for l in lines if l.startswith('slot 1 ')][0])
+        self.assertTrue(lines[-1].startswith('run: 1 of 1 settlements open'))
 
     def test_branch_this_settlement_can_never_build_does_not_count(self):
         self.place("place(1,{slot('farm_2',{upgrades={{key='farm_2_a',ever=false},{key='farm_2',ever=true}}})})")
@@ -386,10 +427,39 @@ class AutoUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, '建筑格子读取失败'):
             self.api.check()
 
+    def test_reserve_gold_floor_is_respected_across_sequential_upgrades_and_saved_per_player(self):
+        self.place("place(1,{slot('a_2',{cost=400}),slot('b_2',{cost=400}),slot('c_2',{cost=100}),slot('d_free',{cost=0})})")
+        for bad in (-1, 1.5, 10000001, '500'):
+            with self.assertRaises(Exception):
+                self.api.set_reserve(bad)
+        self.api.set_reserve(500)
+        self.assertEqual(self.api.reserve(), 500)
+        self.assertEqual(self.g.saved['wh3pt_player_auto_upgrade_reserve'], 500)
+        # Treasury=1000, reserve=500: a_2 (400 -> 600) fits; b_2 (400 -> 200 < 500) waits;
+        # c_2 (100 -> 500 >= 500) fits; d_free (cost=0) still runs even at the floor!
+        self.run_check()
+        self.assertEqual(self.commands(), ['a_2', 'c_2', 'd_free'])
+        self.assertEqual(self.g.treasury, 500)
+        self.assertTrue(any('ReserveGold' in line for line in self.g.journal.values()))
+
+        # Lowering the reserve while enabled immediately runs waiting upgrades on the player's turn.
+        self.api.set_reserve(100)
+        self.settle()
+        self.assertEqual(self.commands(), ['a_2', 'c_2', 'd_free', 'b_2'])
+        self.assertEqual(self.g.treasury, 100)
+
+        # Saved per player and restored on reset.
+        self.g.player = 'other'
+        self.api.reset()
+        self.assertEqual(self.api.reserve(), 0)
+        self.g.player = 'player'
+        self.api.reset()
+        self.assertEqual(self.api.reserve(), 100)
+
     def test_every_context_function_exists_in_the_installed_game(self):
         source = (SRC / 'ingame/auto_upgrade.lua').read_text(encoding='utf-8')
         code = '\n'.join(line for line in source.splitlines() if not line.strip().startswith('--'))
-        used = set(re.findall(r'\b(?:Is|Can|Has|Does|Possible|Building|UpgradeTo|Upgrades)[A-Z]\w+', code)) - {'IsContextValid'}
+        used = set(re.findall(r'\b(?:Is|Can|Has|Does|Possible|Building|UpgradeTo|Upgrades|Create)[A-Z]\w+', code)) - {'IsContextValid'}
         self.assertGreater(len(used), 20)
         metadata = read_pack(Path(GAME) / 'data/ui.pack', lambda n: n == 'ui\\metadata.json')['ui\\metadata.json']
         known = set(re.findall(r'"name"\s*:\s*"(\w+)"', metadata.decode('utf-8')))

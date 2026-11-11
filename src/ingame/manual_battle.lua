@@ -1,7 +1,7 @@
 -- Campaign attributes are preferences until the engine commits to a manual battle.
 -- BattleBeingFought.is_autoresolved is the engine decision, not a guessed UI click.
 local function create_manual_battle(env)
-    local api = {}
+    local api, dirty = {}, false
     local function log(text)
         local logger = type(ModLog) == 'function' and ModLog or out
         logger('[WH3PT manual] ' .. text)
@@ -20,7 +20,8 @@ local function create_manual_battle(env)
         if value ~= nil then cm:set_saved_value(env.setting(def.id, 'value'), value) end
         cm:set_saved_value(env.setting(def.id, 'manual_enabled'), value ~= nil)
     end
-    function api.cleanup()
+    function api.cleanup(force)
+        if not force and not dirty then return false end
         core:svr_save_bool('wh3pt_magic_pending', false)
         local name = env.faction():name()
         for _, def in ipairs(env.catalog) do
@@ -29,6 +30,8 @@ local function create_manual_battle(env)
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then assert(not env.read_model(def), '战后加成未撤除：' .. def.label) end
         end
+        dirty = false
+        return true
     end
     function api.migrate()
         for _, def in ipairs(env.catalog) do
@@ -39,7 +42,7 @@ local function create_manual_battle(env)
                 cm:set_saved_value(env.setting(def.id, 'manual_enabled'), active)
             end
         end
-        api.cleanup()
+        api.cleanup(true)
     end
     function api.begin(context)
         api.cleanup()
@@ -47,6 +50,7 @@ local function create_manual_battle(env)
         local autoresolved = context:is_autoresolved()
         assert(type(autoresolved) == 'boolean', '无法确认是否手动战斗')
         if autoresolved then log('autoresolve: no combat modifiers'); return end
+        dirty = true
         local ok, result = pcall(function()
             local f, count = env.faction(), 0
             local settings = {magic=false, cooldown=false, silence=false, general=false, revive=0, vigour=false}
@@ -76,7 +80,7 @@ local function create_manual_battle(env)
             core:svr_save_bool('wh3pt_magic_pending', true)
             return count
         end)
-        if not ok then api.cleanup(); error(result) end
+        if not ok then api.cleanup(true); error(result) end
         log('manual battle: applied ' .. result .. ' modifiers')
     end
     function api.start()
@@ -87,7 +91,7 @@ local function create_manual_battle(env)
             local key = 'wh3pt_manual_' .. event
             core:remove_listener(key)
             core:add_listener(key, event, true, function()
-                env.guard(function() api.cleanup(); log(event .. ': cleared combat modifiers') end)
+                env.guard(function() if api.cleanup() then log(event .. ': cleared combat modifiers') end end)
             end, true)
         end
     end
