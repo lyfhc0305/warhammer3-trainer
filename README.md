@@ -8,6 +8,28 @@
 
 操作步骤见 [使用说明](docs/使用说明.txt)，功能与更新记录见 [内置修改器说明](docs/内置修改器说明.txt)。
 
+## 截图
+
+总览拼图（离线按游戏内面板样式渲染）：
+
+![面板总览拼图](docs/previews/面板离线预览.png)
+
+主要页面：
+
+| 总览 | 内政与经济 |
+| --- | --- |
+| ![总览](docs/previews/总览.png) | ![内政与经济](docs/previews/内政与经济.png) |
+
+| 军队与将领 | 手动战斗 |
+| --- | --- |
+| ![军队与将领](docs/previews/军队与将领.png) | ![手动战斗](docs/previews/手动战斗.png) |
+
+| 全派系神器 | 精英招募 |
+| --- | --- |
+| ![全派系神器](docs/previews/全派系神器.png) | ![精英招募](docs/previews/精英招募.png) |
+
+截图由界面代码离线渲染，图标取自本机游戏资源；游戏内字号与坐标以实机为准。
+
 ## 功能一览
 
 | 页面 / 场景 | 内容 |
@@ -72,7 +94,7 @@ python tools/extract_schema.py --download
 | `reference/` | 构建时读取的参考包；`workshop/` 为创意工坊基础包备用副本 |
 | `tests/` | 离线测试与 Lua 接口模拟 |
 | `tools/` | 开发工具（如表结构提取） |
-| `docs/` | 随成品分发的说明 |
+| `docs/` | 随成品分发的说明；`docs/previews/` 为 README 用的离线预览图 |
 | `dist/` | 成品：安装器 EXE、参考包、说明（`Build.ps1` 生成，不进 git） |
 | `output/` | 生成的 Pack 与预览图（构建生成，不进 git） |
 
