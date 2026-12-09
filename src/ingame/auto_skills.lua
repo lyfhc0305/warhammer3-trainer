@@ -26,18 +26,76 @@ local function create_auto_skills(env)
         if ok then return value end
         return nil
     end
+    local function load_template(subtype)
+        local value = cm:get_saved_value(env.setting('skill_route', subtype))
+        if type(value) ~= 'string' then return nil end
+        local policy, keys = value:match('^(%a+)|(.+)$')
+        if policy ~= 'wait' and policy ~= 'skip' then return nil end
+        local route = {policy = policy, keys = {}}
+        for key in keys:gmatch('[^|]+') do
+            route.keys[#route.keys + 1] = key
+        end
+        return route
+    end
+    -- Snapshot the selected character's actual tree, including rank-locked nodes.
+    function api.editor(cqi)
+        local ch = cqi and cm:get_character_by_cqi(cqi)
+        if not ch or ch:is_null_interface() or ch:faction():name() ~= env.faction():name() then
+            return nil, '请先在地图上选中我方领主或英雄'
+        end
+        local subtype = ch:character_subtype_key()
+        local count = ask(cqi, 'SkillList.Size')
+        if type(count) ~= 'number' or count < 1 then return nil, '暂时读不到该角色的技能树' end
+        local route = load_template(subtype) or {policy = 'wait', keys = {}}
+        route.subtype, route.faction, route.options, route.names = subtype, env.faction():name(), {}, {}
+        local choices = exclusive[subtype] or {}
+        for i = 0, count - 1 do
+            local path = 'SkillList.At(' .. i .. ')'
+            local key = ask(cqi, path .. '.Key')
+            if type(key) == 'string' and key ~= '' and not key:match('|') and not route.names[key]
+                and not choices[key] and ask(cqi, path .. '.IsBackgroundSkill') == false then
+                local loc = 'character_skills_localised_name_' .. key
+                local name = common.get_localised_string and common.get_localised_string(loc)
+                route.names[key] = name and name ~= '' and name ~= loc and name or key
+                route.options[#route.options + 1] = key
+            end
+        end
+        return route
+    end
+    function api.save_template(cqi, draft)
+        local current, err = api.editor(cqi)
+        if not current or current.subtype ~= draft.subtype or current.faction ~= draft.faction then
+            return false, err or '角色类型已变化，请重新打开模板'
+        end
+        if #draft.keys > 3 or (draft.policy ~= 'wait' and draft.policy ~= 'skip') then
+            return false, '模板设置无效'
+        end
+        local seen = {}
+        for _, key in ipairs(draft.keys) do
+            if not current.names[key] or seen[key] then return false, '请移除重复或已不在技能树中的技能' end
+            seen[key] = true
+        end
+        local value = #draft.keys > 0 and draft.policy .. '|' .. table.concat(draft.keys, '|') or ''
+        cm:set_saved_value(env.setting('skill_route', current.subtype), value)
+        return true, #draft.keys > 0 and '已保存同类型角色的加点模板' or '已恢复默认加点顺序'
+    end
     -- Skills that can take a point now, best first: useful before useless, then left
     -- to right and top to bottom as the tree is drawn.
-    local function candidates(cqi, subtype, refused)
+    local function candidates(cqi, subtype, refused, route)
         local count = ask(cqi, 'SkillList.Size')
         if type(count) ~= 'number' then return nil end
         local found, statuses, choices, skipped = {}, {}, exclusive[subtype] or {}, 0
+        local ranks, available = {}, {}
         for i = 0, count - 1 do
             local path = 'SkillList.At(' .. i .. ')'
             local status = ask(cqi, path .. '.Status')
+            local key, level
+            if route or status == 'active' then
+                key, level = ask(cqi, path .. '.Key'), ask(cqi, path .. '.Level')
+                if route and key then ranks[key] = math.max(ranks[key] or 0, tonumber(level) or 0) end
+            end
             if status == 'active' then
-                local key = ask(cqi, path .. '.Key')
-                local level, levels = ask(cqi, path .. '.Level'), ask(cqi, path .. '.TotalLevels')
+                local levels = ask(cqi, path .. '.TotalLevels')
                 if type(level) == 'number' and type(levels) == 'number' and level >= levels then
                     status = 'complete'
                 elseif ask(cqi, path .. '.IsBackgroundSkill') == false
@@ -52,10 +110,21 @@ local function create_auto_skills(env)
                     elseif type(key) == 'string' and key ~= '' and not refused[key] then
                         found[#found + 1] = {key = key, path = path, level = level, useless = useless[key] == true,
                             x = tonumber(ask(cqi, path .. '.Indent')) or 0, y = tonumber(ask(cqi, path .. '.Tier')) or 0}
+                        available[key] = found[#found]
                     end
                 end
             end
             statuses[tostring(status)] = (statuses[tostring(status)] or 0) + 1
+        end
+        if route then
+            for _, key in ipairs(route.keys) do
+                -- Each priority buys its first rank. Other variants of the same
+                -- subtype can lack a node entirely; never reserve points for it.
+                if ranks[key] == 0 and not choices[key] then
+                    if available[key] then return {available[key]}, statuses, skipped end
+                    if route.policy == 'wait' then return {}, statuses, skipped, key end
+                end
+            end
         end
         table.sort(found, function(a, b)
             if a.useless ~= b.useless then return b.useless end
@@ -79,11 +148,14 @@ local function create_auto_skills(env)
             local parts = {'自动加点：' .. run.characters .. ' 名角色学习了 ' .. run.learned .. ' 个技能'}
             if run.left > 0 then parts[#parts + 1] = run.left .. ' 名角色的剩余点数只能用在多选一或未解锁的技能上，留给你' end
             if run.failed > 0 then parts[#parts + 1] = run.failed .. ' 次未生效，详见 wh3pt_skills.log' end
+            if run.reserved > 0 then parts[#parts + 1] = run.reserved .. ' 名角色按模板留点' end
             env.message(table.concat(parts, '；'), run.failed > 0)
             env.render()
         elseif run.announce then
             if run.unread > 0 then
                 env.message('自动加点已开，但读不到角色的技能树，详见 wh3pt_skills.log', true)
+            elseif run.reserved > 0 then
+                env.message('自动加点：' .. run.reserved .. ' 名角色按模板留点等待')
             elseif run.left > 0 then
                 env.message('自动加点已开：' .. run.left .. ' 名角色只剩多选一或未解锁的技能，留给你')
             else
@@ -134,7 +206,7 @@ local function create_auto_skills(env)
             elseif valid and points > 0 and item.failures < MAX_FAILURES
                 -- Picks the player has made but not confirmed in the skill tree win.
                 and ask(item.cqi, 'HasUncommitedSkills') == false then
-                local list, statuses, skipped = candidates(item.cqi, item.subtype, item.refused)
+                local list, statuses, skipped, reserved = candidates(item.cqi, item.subtype, item.refused, load_template(item.subtype))
                 if not list then
                     run.unread = run.unread + 1
                     log('cannot read the skill tree of character ' .. tostring(item.cqi))
@@ -146,6 +218,9 @@ local function create_auto_skills(env)
                     log((ok and 'add_skill ' or 'add_skill failed ') .. key .. ' for character ' .. tostring(item.cqi)
                         .. (ok and '' or (': ' .. tostring(err))))
                     return await(run, item, skill, points, ok and ATTEMPTS or 1)
+                elseif reserved then
+                    run.reserved = run.reserved + 1
+                    log('character ' .. item.cqi .. ' reserves points for ' .. reserved)
                 else
                     run.left = run.left + 1
                     log('character ' .. tostring(item.cqi) .. ' keeps ' .. points .. ' points; '
@@ -176,7 +251,7 @@ local function create_auto_skills(env)
         generation = generation + 1
         running = true
         local run = {token = generation, queue = queue, next = 1, faction = f:name(), steps = 0,
-            learned = 0, failed = 0, characters = 0, left = 0, unread = 0, announce = announce}
+            learned = 0, failed = 0, characters = 0, left = 0, reserved = 0, unread = 0, announce = announce}
         if not env.guard(function() step(run) end) then running = false end
     end
     -- Rank-ups arrive in bursts after a battle; one run picks them all up.

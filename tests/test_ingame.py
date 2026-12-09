@@ -1037,6 +1037,45 @@ class InGameTests(unittest.TestCase):
         self.api.click('tab_内政')
         self.assertTrue(self.g.widgets['wh3pt_toggle_order'].disabled)
 
+    def test_skill_template_editor_save_cancel_and_clear(self):
+        self.lua.execute("""
+            common = common or {}
+            common.get_localised_string = function(key) return key == 'character_skills_localised_name_route2' and '测试技能' or '' end
+            common.get_context_value = function(kind, cqi, path)
+                if kind ~= 'CcoCampaignCharacter' or cqi ~= 101 then return nil end
+                if path == 'SkillList.Size' then return 24 end
+                local index, field = path:match('^SkillList%.At%((%d+)%)%.(%a+)$')
+                if field == 'Key' then return 'route' .. index end
+                if field == 'IsBackgroundSkill' then return false end
+            end
+            core:trigger_event('CharacterSelected', {character=function() return characters[1] end})
+        """)
+        click = self.api.click
+        click('open')
+        click('tab_军队')
+        self.assertIsNotNone(self.g.widgets['wh3pt_skill_template'])
+        click('skill_template')
+        self.assertEqual(self.g.widgets['wh3pt_route_pick_3'].text, '测试技能')
+        click('route_next')
+        self.assertFalse(self.g.widgets['wh3pt_route_prev'].disabled)
+        click('route_prev')
+        click('route_pick_3')
+        click('route_pick_1')
+        click('route_remove_1')
+        click('route_pick_3')
+        click('route_policy')
+        click('route_save')
+        name = 'wh3pt_player_skill_route_wh_main_emp_lord'
+        self.assertEqual(self.g.saved[name], 'skip|route0|route2')
+        click('skill_template')
+        click('route_clear')
+        click('route_cancel')
+        self.assertEqual(self.g.saved[name], 'skip|route0|route2')
+        click('skill_template')
+        click('route_clear')
+        click('route_save')
+        self.assertEqual(self.g.saved[name], '')
+
     def test_ui_input_search_favourites_paging_states_and_cleanup(self):
         self.api.click('tab_战斗')
         self.api.click('toggle_vigour'); self.g.flush()

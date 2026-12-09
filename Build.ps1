@@ -19,7 +19,12 @@ function Package($name, $entry) {
 }
 # The desktop console ("战锤3修改器.exe") is retired; drop one left by an older build.
 if (Test-Path -LiteralPath 'dist\战锤3修改器.exe') { Remove-Item -LiteralPath 'dist\战锤3修改器.exe' -Force }
-Package '战锤3内置修改器安装器' 'ingame_installer'
+$versionJson = python -c "import json, sys; sys.path.insert(0, 'src'); from game_compat import read_manifest; from trainer_core import OUTPUT, PACK_NAME; manifest = read_manifest(OUTPUT / 'ingame' / PACK_NAME); print(json.dumps([manifest['trainer_version'], manifest['game_version']]))"
+if ($LASTEXITCODE -ne 0) { throw 'Cannot read versions from the generated Pack' }
+$trainerVersion, $gameVersion = ConvertFrom-Json -InputObject $versionJson
+if (-not $trainerVersion -or -not $gameVersion) { throw 'Pack is missing a trainer or game version' }
+$installerName = "战锤3内置修改器安装器 v$trainerVersion（游戏 $gameVersion）"
+Package $installerName 'ingame_installer'
 
 Copy-Item -LiteralPath reference -Destination dist -Recurse -Force
 Copy-Item -LiteralPath docs -Destination dist -Recurse -Force

@@ -137,6 +137,50 @@ class AutoSkillTests(unittest.TestCase):
         self.api.check()
         self.settle()
 
+    def save_route(self, keys, policy='wait', cqi=1):
+        draft = self.api.editor(cqi)
+        draft['keys'] = self.lua.table_from(keys)
+        draft.policy = policy
+        return self.api.save_template(cqi, draft)[0]
+
+    def test_saved_route_shared_by_subtype_and_only_buys_first_rank(self):
+        self.lua.execute("""for i=1,3 do hero(i,3,{skill('default',0,0),skill('fav',2,0,{levels=3}),skill('next',1,0)},
+            {subtype=i==3 and 'other' or 'lord'}) end""")
+        self.assertTrue(self.save_route(['fav','next']))
+        self.api.reset()
+        self.run_check()
+        self.assertEqual(self.added(), ['fav','next','default'] * 2 + ['default','next','fav'])
+        self.assertEqual(list(self.api.editor(2)['keys'].values()), ['fav','next'])
+
+    def test_wait_reserves_and_resumes_after_unlock(self):
+        self.lua.execute("hero(1,2,{skill('fallback',0,0),skill('planned',1,0,{status='locked'})})")
+        self.assertTrue(self.save_route(['planned']))
+        self.api.toggle()
+        self.settle()
+        self.assertEqual(self.added(), [])
+        self.assertIn('按模板留点', self.messages()[-1])
+        self.lua.execute("chars[1].skills[2].status='active'; rank_up(1)")
+        self.settle()
+        self.assertEqual(self.added(), ['planned','fallback'])
+
+    def test_skip_locked_try_later_priority_then_default(self):
+        self.lua.execute("hero(1,2,{skill('fallback',0,0),skill('locked',1,0,{status='locked'}),skill('next',2,0)})")
+        self.assertTrue(self.save_route(['locked','next'], 'skip'))
+        self.run_check()
+        self.assertEqual(self.added(), ['next','fallback'])
+
+    def test_route_validates_choices_clear_and_missing_variant(self):
+        self.lua.execute("""hero(1,0,{skill('mine',0,0),skill('bg',1,0,{background=true}),skill('mount_griffon',2,0)})
+            hero(2,1,{skill('other_tree',0,0)})""")
+        self.assertEqual(list(self.api.editor(1).options.values()), ['mine'])
+        for invalid in (['mine','mine'], ['bg'], ['mount_griffon']):
+            self.assertFalse(self.save_route(invalid))
+        self.assertTrue(self.save_route(['mine']))
+        self.run_check()
+        self.assertEqual(self.added(), ['other_tree'])
+        self.assertTrue(self.save_route([]))
+        self.assertEqual(list(self.api.editor(1)['keys'].values()), [])
+
     def test_spends_every_point_left_to_right_then_top_to_bottom(self):
         self.lua.execute("hero(1,3,{skill('b',1,0),skill('a',0,1),skill('c',0,0)})")
         self.run_check()

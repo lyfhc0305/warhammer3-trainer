@@ -25,6 +25,7 @@ local function create_views(ctx)
     local current_rows, strategic_inputs, strategic_draft = {}, {}, {}
     local gen, timer_seq = 0, 0
     local homes = {}
+    local skill_editor
 
     -- Real-time timers for countdowns: campaign time pauses in dialogs.
     local function later(ms, fn)
@@ -330,7 +331,12 @@ local function create_views(ctx)
         card(parent, 'card_cmd_' .. cmd.id, CX, ry, ROW_W, h, '', lit and 'enabled' or 'active')
         button(parent, 'cmd_' .. cmd.id, right - 56, ry + 13, 56, 26, text, state):SetDisabled(disabled)
         if cmd.toggle then
-            row_head(parent, cmd, ry, ROW_W - 36 - 72, lit, cmd.hint)
+            local width = ROW_W - 36 - 72
+            if cmd.id == 'auto_skills' then
+                button(parent, 'skill_template', right - 124, ry + 13, 64, 26, '模板', 'active'):SetDisabled(M.busy)
+                width = width - 68
+            end
+            row_head(parent, cmd, ry, width, lit, cmd.hint)
             return row
         end
         row_head(parent, cmd, ry, ROW_W - 36 - 198, lit, cmd.hint)
@@ -909,6 +915,38 @@ local function create_views(ctx)
         overlay_parent:PropagatePriority(230)
     end
 
+    local function draw_skill_editor()
+        local e, parent = skill_editor, rows_parent
+        local bottom = K.CONTENT_BOTTOM
+        label(parent, 'route_title', CX, 60, CW, 26, '加点模板 · ' .. e.character_name, 'title')
+        label(parent, 'route_hint', CX, 89, CW, 22, '同类型角色共用，依次学到 1 级。点已选项可移除。', 'hint')
+        for i = 1, 3 do
+            local key = e.keys[i]
+            button(parent, 'route_remove_' .. i, CX, 116 + (i - 1) * 30, CW, 27,
+                i .. '　' .. (key and (e.names[key] or key) or '待选择'), key and 'enabled' or 'active'):SetDisabled(not key)
+        end
+        button(parent, 'route_policy', CX, 210, CW, 28,
+            e.policy == 'wait' and '目标未解锁：留点等待 ▼' or '目标未解锁：继续下一项 ▼', 'chip')
+        local per_page = math.max(1, math.floor((bottom - 82 - 246) / 28))
+        local pages = math.max(1, math.ceil(#e.options / per_page))
+        e.page = math.max(1, math.min(e.page, pages))
+        for row = 1, per_page do
+            local index = (e.page - 1) * per_page + row
+            local key = e.options[index]
+            if not key then break end
+            local used = false
+            for _, chosen in ipairs(e.keys) do if chosen == key then used = true end end
+            button(parent, 'route_pick_' .. index, CX, 246 + (row - 1) * 28, CW, 26,
+                e.names[key], used and 'chip_on' or 'active'):SetDisabled(used or #e.keys >= 3)
+        end
+        button(parent, 'route_prev', CX, bottom - 76, 84, 28, '上一页', 'chip'):SetDisabled(e.page == 1)
+        label(parent, 'route_page', CX + 86, bottom - 76, CW - 172, 28, e.page .. ' / ' .. pages, 'quiet_center')
+        button(parent, 'route_next', CX + CW - 84, bottom - 76, 84, 28, '下一页', 'chip'):SetDisabled(e.page == pages)
+        button(parent, 'route_clear', CX, bottom - 38, 100, 32, '清空模板', 'active')
+        button(parent, 'route_cancel', CX + CW - 178, bottom - 38, 70, 32, '取消', 'active')
+        button(parent, 'route_save', CX + CW - 102, bottom - 38, 102, 32, '保存模板', 'accent')
+    end
+
     -- ------------------------------------------------------------------
     -- Render: everything inside the panel below the header, every time.
     -- ------------------------------------------------------------------
@@ -950,7 +988,10 @@ local function create_views(ctx)
         if ui.undo then
             button(rows_parent, 'undo', CX + CW - 62, K.FOOTER_Y + 9, 62, 28, '撤销', 'enabled'):SetDisabled(M.busy)
         end
-        if ui.sheet then
+        if ui.overlay == 'skill_template' and skill_editor then
+            close_list()
+            draw_skill_editor()
+        elseif ui.sheet then
             draw_active_sheet(act_list)
         elseif ui.group == '总览' then
             draw_home(act_list)
@@ -1301,6 +1342,38 @@ local function create_views(ctx)
             V.capture()
             local up = ctx.auto_upgrade()
             if up then cmd_draft.auto_upgrade = tostring(up.reserve()); V.sync_cmd_input('auto_upgrade') end
+        elseif id == 'skill_template' then
+            V.capture()
+            local e, err = ctx.auto_skills().editor(M.selected_cqi)
+            if e then
+                e.page, e.character_name, e.cqi = 1, selected_name(), M.selected_cqi
+                skill_editor, ui.overlay = e, 'skill_template'
+            else
+                ctx.message(err, true)
+            end
+        elseif substring(id, 1, 6) == 'route_' then
+            local e = skill_editor
+            if ui.overlay ~= 'skill_template' or not e then return end
+            local pick = tonumber(id:match('^route_pick_(%d+)$'))
+            local remove = tonumber(id:match('^route_remove_(%d+)$'))
+            if pick and e.options[pick] and #e.keys < 3 then
+                for _, chosen in ipairs(e.keys) do if chosen == e.options[pick] then return end end
+                e.keys[#e.keys + 1] = e.options[pick]
+            elseif remove and e.keys[remove] then table.remove(e.keys, remove)
+            elseif id == 'route_clear' then e.keys = {}
+            elseif id == 'route_policy' then e.policy = e.policy == 'wait' and 'skip' or 'wait'
+            elseif id == 'route_prev' then e.page = e.page - 1
+            elseif id == 'route_next' then e.page = e.page + 1
+            elseif id == 'route_cancel' then skill_editor, ui.overlay = nil, nil
+            elseif id == 'route_save' then
+                if e.cqi ~= M.selected_cqi then
+                    ctx.message('当前选中角色已变化，请取消并重新打开模板', true)
+                else
+                    local ok, msg = ctx.auto_skills().save_template(e.cqi, e)
+                    ctx.message(msg, not ok)
+                    if ok then skill_editor, ui.overlay = nil, nil end
+                end
+            end
         elseif id == 'income_open' then
             V.capture(); go_page('内政')
         elseif substring(id, 1, 12) == 'incomequick_' then
@@ -1402,6 +1475,7 @@ local function create_views(ctx)
 
     -- A new player faction gets a fresh UI state; saved drafts are the model's.
     function V.reset()
+        skill_editor = nil
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
         ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'legendary', 'all', 'rarity'
