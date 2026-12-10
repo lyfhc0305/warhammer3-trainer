@@ -280,6 +280,14 @@ class GameDataTests(unittest.TestCase):
         self.assertEqual(status.manifest['trainer_version'], trainer_core.VERSION)
         self.assertEqual(manifest_addons(status.manifest), {'enabled': [], 'values': {}})
         self.assertTrue((income | strategic | skills | traits) <= set(status.manifest['tables']))
+        for name in ('battle_vortexs_tables', 'special_ability_to_invalid_usage_flags_tables'):
+            with self.subTest(table=name), tempfile.TemporaryDirectory() as root:
+                self.assertIn(name, status.manifest['tables'])
+                game = FakeGame(root, {name: table(1, b'original')})
+                pack = game.pack(status.manifest['tables'])
+                game.write({name: table(1, b'patched')})
+                self.assertEqual(check(game.path, pack).state, 'stale')
+                self.assertEqual(detect_installed_mode(game.path).kind, 'stale')
         head = next(iter(script.values())).decode('utf-8').split('\n', 1)[0]
         self.assertIn('["trainer"]="' + trainer_core.VERSION + '"', head)
 

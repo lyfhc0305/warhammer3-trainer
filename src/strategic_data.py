@@ -16,7 +16,6 @@ ROR_JUNCTION_FIELDS = {
     'unit_purchasable_effect_sets_tables': 'unit',
     'unit_missile_weapon_junctions_tables': 'unit',
     'effect_bonus_value_unit_record_junctions_tables': 'unit_record_key',
-    'main_unit_ownership_content_pack_junctions_tables': 'main_unit',
     'ui_unit_bullet_point_unit_overrides_tables': 'unit_key',
     'unit_banner_unit_height_offsets_tables': 'unit_record',
 }
@@ -264,6 +263,31 @@ def native_recruitment_files(game, strategic):
         dict(key=k, unit_record=k, chance_to_replenish=0, max_count=0,
              max_replenish_per_turn=0, use_partial_replenishment=False, ui_order=i)
         for i, k in enumerate(keys.values())])
+    # The engine owns these empty groups from campaign initialisation. Lua can
+    # change their capacity and stock without replacing a live native record.
+    pool = 'wh3pt_elite_reserves'
+    pool_tables = {'faction_to_mercenary_set_junctions_tables', 'mercenary_pool_to_groups_junctions_tables'}
+    source = {table: [] for table in pool_tables}
+    for name, raw in read_pack(Path(game) / 'data/db.pack',
+                               lambda n: n.startswith('db\\') and n.split('\\')[1] in pool_tables).items():
+        table = name.split('\\')[1]
+        source[table].extend(decode(table, raw)[1])
+    factions = sorted({r['faction'] for r in source['faction_to_mercenary_set_junctions_tables']})
+    used = {r['key'] for r in source['mercenary_pool_to_groups_junctions_tables']}
+    junctions = []
+    next_id = 1911000000
+    for key in sorted(keys.values()):
+        while next_id in used:
+            next_id += 1
+        junctions.append(dict(key=next_id, pool=pool, group=key, initial_unit_count=0))
+        next_id += 1
+    for table, rows in {
+        'mercenary_pools_tables': [dict(key=pool, recruitment_source='wh3_main_regiments_of_renown_pool',
+                                        ui_recruitment_info='renown')],
+        'mercenary_pool_to_groups_junctions_tables': junctions,
+        'faction_to_mercenary_set_junctions_tables': [dict(faction=f, mercenary_set=pool) for f in factions],
+    }.items():
+        result['db\\' + table + '\\wh3pt_native_ror'] = encode(table, table_version(game, table), rows)
     # Explicit rank 0 for our entries; original rank/faction overrides stay intact.
     result['db\\campaign_mercenary_unit_character_level_restrictions_tables\\wh3pt_native_ror'] = encode(
         'campaign_mercenary_unit_character_level_restrictions_tables',
@@ -301,7 +325,6 @@ def validate_native_recruitment_files(game, files):
         'unit_purchasable_effect_sets_tables': ('unit', main),
         'unit_missile_weapon_junctions_tables': ('unit', main),
         'effect_bonus_value_unit_record_junctions_tables': ('unit_record_key', main),
-        'main_unit_ownership_content_pack_junctions_tables': ('main_unit', main),
         'ui_unit_bullet_point_unit_overrides_tables': ('unit_key', main),
         'unit_banner_unit_height_offsets_tables': ('unit_record', main),
     }

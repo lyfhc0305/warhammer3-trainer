@@ -1681,6 +1681,57 @@ class GeneralTests(unittest.TestCase):
     def cast_list(self):
         return [self.g.casts[i + 1] for i in range(len(self.g.casts))]
 
+    def test_burning_wrath_skips_shrouded_lord_and_rechecks_after_effect_expires(self):
+        from general_data import ability_catalog
+        from trainer_core import GAME
+        key = 'wh3_dlc23_spell_hashut_burning_wrath'
+        self.g.DATA.abilities[key] = self.table(ability_catalog(GAME)[key])
+        wizard = self.player('wizard', 0, 0, men=1, initial=1)
+        self.give(wizard, key)
+        lord = self.enemy('lord', 0, 70, men=1, initial=1, lord=True)
+        lord.attributes['shrouded'] = True
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.cast_list(), [])
+        other = self.enemy('giant', 0, 100, men=1, initial=1)
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.cast_list()[0].target.id, other.id)
+        lord.attributes['shrouded'] = False
+        other.attributes['shrouded'] = True
+        self.run_ticks(1, walk=False, gap=40000)
+        self.assertEqual(self.cast_list()[-1].target.id, lord.id)
+
+    def test_shrouded_target_allows_ground_cast_only_on_permitted_side(self):
+        self.g.DATA.abilities['smite'][11] = 0
+        self.g.DATA.abilities['smite'][12] = FRIEND
+        wizard = self.player('wizard', 0, 0, men=1, initial=1)
+        self.give(wizard, 'smite')
+        foe = self.enemy('swords', 0, 120)
+        foe.attributes['shrouded'] = True
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.cast_list(), [])
+        self.g.DATA.abilities['smite'][12] = ENEMY
+        self.run_ticks(1, walk=False, gap=11000)
+        cast = self.cast_list()[0]
+        self.assertIsNone(cast.target)
+        self.assertEqual(cast.ground.z, foe.z)
+
+    def test_shrouded_friend_can_still_receive_a_nonspell_ability(self):
+        wizard = self.player('wizard', 0, 0, men=1, initial=1)
+        friend = self.player('swords', 0, 40, fighting=True)
+        friend.attributes['shrouded'] = True
+        self.enemy('swords', 0, 42)
+        self.give(wizard, 'own_ward')
+        ward = self.g.DATA.abilities['own_ward']
+        ward[2], ward[11], ward[12] = FRIEND, 0, 0
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.cast_list(), [])
+        ward[12] = None
+        self.run_ticks(1, walk=False, gap=11000)
+        self.assertEqual(self.cast_list()[0].target.id, friend.id)
+
     def test_area_spell_goes_where_the_enemy_is_dense_and_ours_are_not(self):
         wizard = self.player('wizard', 0, 0, men=1, initial=1, magic=True)
         self.give(wizard, 'smite')

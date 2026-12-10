@@ -29,10 +29,16 @@ class InGameTests(unittest.TestCase):
     def setUp(self):
         self.lua=LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute((ROOT/'tests/runtime_mock.lua').read_text(encoding='utf-8'))
+        self.lua.execute("""common = {get_context_value = function(kind, key, property)
+            if kind == 'CcoMainUnitRecord' and property == 'IsOwned' then return true end
+        end}""")
         self.lua.globals().known_bundle_keys=self.lua.table_from({r['key']:True for n,d in self.files.items() if n.startswith('db\\effect_bundles_tables\\') for r in decode('effect_bundles_tables',d)[1]})
         self.lua.execute(mock_font_lua())
         self.api=self.lua.execute(self.files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8'))
         self.g=self.lua.globals()
+        groups = decode('mercenary_pool_to_groups_junctions_tables',
+                        self.files[r'db\mercenary_pool_to_groups_junctions_tables\wh3pt_native_ror'])[1]
+        self.g.regiment_group_keys = self.lua.table_from([r['group'] for r in groups])
         self.g.first_tick()
         self.assertEqual(len(self.g.logs),0)
 
@@ -123,6 +129,108 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(len(self.g.logs),0)
         self.g.multiplayer=True
         with self.assertRaises(Exception): self.api.native_toggle(True)
+
+    def test_open_window_defers_cross_faction_pool_changes_until_close(self):
+        unit_id = 'wh3_dlc24_tze_mon_mutalith_vortex_beast_ror'
+        index, unit = next((i, d) for i, d in self.api.strategic.units.items() if d.id == unit_id)
+        self.elite_window([])
+        self.lua.execute("""
+            local add = cm.add_units_to_faction_mercenary_pool
+            pool_writes = 0
+            function cm:add_units_to_faction_mercenary_pool(...)
+                assert(not elite_display:Visible(true), 'pool mutated under open cards')
+                pool_writes = pool_writes + 1
+                return add(self, ...)
+            end
+        """)
+        self.api.click('strategy_do_' + str(index))
+        self.native_flush()
+        self.assertIn('关闭', self.api.model.status)
+        self.assertEqual(self.g.pool_writes, 0)
+        self.api.click('strategy_do_' + str(index))
+        self.api.click('strategy_do_' + str(index))
+        self.lua.execute("core:trigger_event('UnitTrained', {})")
+        self.native_flush()
+        self.assertIsNone(self.g.native_pool[unit.native_key])
+        self.g.elite_display.SetVisible(self.g.elite_display, False)
+        self.native_flush(); self.native_flush()
+        self.assertEqual(self.g.pool_writes, 1)
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 20)
+        self.g.elite_display.SetVisible(self.g.elite_display, True)
+        self.api.click('strategy_do_' + str(index))
+        self.native_flush()
+        self.assertEqual(self.g.pool_writes, 1)
+        self.g.elite_display.SetVisible(self.g.elite_display, False)
+        self.native_flush(); self.native_flush()
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 0)
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_elite_reserve_database_and_legacy_missing_row(self):
+        def rows(table):
+            return decode(table, self.files['db\\' + table + '\\wh3pt_native_ror'])[1]
+
+        pool, = rows('mercenary_pools_tables')
+        self.assertEqual((pool['recruitment_source'], pool['ui_recruitment_info']),
+                         ('wh3_main_regiments_of_renown_pool', 'renown'))
+        members = rows('faction_to_mercenary_set_junctions_tables')
+        self.assertIn({'faction':'wh2_dlc16_wef_sisters_of_twilight', 'mercenary_set':pool['key']}, members)
+        groups = {r['key']: r for r in rows('mercenary_unit_groups_tables')}
+        junctions = rows('mercenary_pool_to_groups_junctions_tables')
+        self.assertEqual({r['group'] for r in junctions}, set(groups))
+        self.assertEqual(len({r['key'] for r in junctions}), len(groups))
+        self.assertTrue(all(r['pool'] == pool['key'] and r['initial_unit_count'] == 0 for r in junctions))
+        self.assertTrue(all(r['max_count'] == 0 and r['chance_to_replenish'] == 0 for r in groups.values()))
+        self.strategic_fixture()
+        index, unit = next((i, d) for i, d in self.api.strategic.units.items()
+                           if d.id == 'wh3_dlc24_tze_mon_mutalith_vortex_beast_ror')
+        second, other = next((i, d) for i, d in self.api.strategic.units.items() if '_tmb_' in d.id)
+        for key in (unit.native_key, other.native_key):
+            self.g.missing_groups[key] = True
+        self.api.click('strategy_do_' + str(index))
+        self.api.click('strategy_do_' + str(second))
+        for _ in range(20):
+            self.g.flush()
+        self.assertCountEqual(self.g.registrations.values(), [unit.native_key, other.native_key])
+        for key in (unit.native_key, other.native_key):
+            row = self.g.native_pool[key]
+            self.assertEqual((row.count, row.max), (20, 20))
+        self.assertEqual(self.g.army_count, 1)
+
+    def test_legacy_registration_rejection_stops_and_can_retry(self):
+        self.strategic_fixture()
+        index, unit = next((i,d) for i,d in self.api.strategic.units.items() if '_tmb_' in d.id)
+        self.g.missing_groups[unit.native_key] = True
+        self.g.reject_registration = True
+        self.api.native_select(index)
+        for _ in range(25):
+            self.g.flush()
+        self.assertEqual(list(self.g.registrations.values()), [unit.native_key])
+        self.assertTrue(any('游戏未登记' in line for line in self.g.logs.values()))
+        self.assertIsNone(self.g.native_pool[unit.native_key])
+        self.g.reject_registration = False
+        self.api.native_sync(True)
+        for _ in range(12):
+            self.g.flush()
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 20)
+
+    def test_owned_original_required_even_for_saved_ror_selection(self):
+        self.strategic_fixture()
+        index, unit = next((i, d) for i, d in self.api.strategic.units.items() if '_tmb_' in d.id)
+        self.api.native_select(index); self.native_flush()
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 20)
+        self.g.unavailable_original = unit.id
+        self.lua.execute("""function common.get_context_value(kind, key, property)
+            assert(kind == 'CcoMainUnitRecord' and property == 'IsOwned')
+            return key ~= unavailable_original
+        end""")
+        self.lua.execute("core:trigger_event('UnitTrained', {})")
+        self.native_flush()
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 0)
+        with self.assertRaisesRegex(Exception, '游戏未确认拥有'):
+            self.api.native_select(index)
+        self.lua.execute('common.get_context_value = nil')
+        with self.assertRaisesRegex(Exception, '游戏未确认拥有'):
+            self.api.native_select(index)
 
     def test_native_select_leaves_a_step_trail_for_engine_crashes(self):
         self.strategic_fixture()
@@ -824,23 +932,17 @@ class InGameTests(unittest.TestCase):
             for name,f in pairs(switch_factions) do
                 local owner=name
                 function f:mercenary_pool()
-                    local entries={}
-                    for key,p in pairs(switch_pools[owner]) do
-                        local k,v=key,p
-                        entries[#entries+1]={unit_record=function() return {key=function() return k end} end,
-                            unit_count=function() return v.count end,current_max_units=function() return v.max end}
-                    end
-                    return {is_null_interface=function() return false end,mercenary_pool_units=function()
-                        return {num_items=function() return #entries end,item_at=function(_,i) return entries[i+1] end} end}
+                    return mock_pool_units(switch_pools[owner])
                 end
+                function f:command_queue_index() return owner == 'player' and 17 or 18 end
                 function f:effect_bundles()
                     local entries={};for _,b in pairs(switch_bundles[owner]) do entries[#entries+1]=b end
                     return {num_items=function() return #entries end,item_at=function(_,i) return entries[i+1] end}
                 end
             end
-            function cm:add_unit_to_faction_mercenary_pool(f,key,source,count,chance,max,per_turn,restriction)
-                assert(f==switch_factions[active_name] and restriction==active_name)
-                switch_pools[active_name][key]={count=count,max=max}
+            function cm:add_units_to_faction_mercenary_pool(cqi,key,n)
+                assert(cqi==switch_factions[active_name]:command_queue_index())
+                mock_add_stock(switch_pools[active_name],key,n)
             end
             function cm:apply_custom_effect_bundle_to_faction(b,f)
                 assert(f==switch_factions[active_name]);switch_bundles[active_name][b:key()]=b
@@ -2393,13 +2495,14 @@ class InGameTests(unittest.TestCase):
         )
 
     def test_cloned_ror_junction_tables_preserve_perks_and_strip_unit_caps(self):
+        self.assertFalse(any(n.startswith('db\\main_unit_ownership_content_pack_junctions_tables\\')
+                             for n in self.files))
         for table_name in (
             'campaign_map_attrition_unit_immunities_tables',
             'unit_purchasable_effect_sets_tables',
             'unit_missile_weapon_junctions_tables',
             'effect_bonus_value_missile_weapon_junctions_tables',
             'effect_bonus_value_unit_record_junctions_tables',
-            'main_unit_ownership_content_pack_junctions_tables',
             'ui_unit_bullet_point_unit_overrides_tables',
             'unit_banner_unit_height_offsets_tables',
         ):

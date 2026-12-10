@@ -15,7 +15,7 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.22.0'
+VERSION = '2.22.6'
 GAME = r'D:\Program Files (x86)\Steam\steamapps\common\Total War WARHAMMER III'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
@@ -23,7 +23,8 @@ ROOT = Path(__file__).parent
 FROZEN = getattr(sys, 'frozen', False)
 # Frozen: beside the exe, with bundled data unpacked to ROOT. From source: the repository.
 HOME = Path(sys.executable).parent if FROZEN else ROOT.parent
-REFERENCE = HOME / 'reference'
+RESOURCE_DIR = ROOT if FROZEN else HOME
+REFERENCE = RESOURCE_DIR / 'reference'
 OUTPUT = HOME / 'output'
 BUNDLE = (ROOT if FROZEN else HOME) / 'output/ingame' / PACK_NAME
 MODS = {
@@ -269,7 +270,7 @@ def _registry_candidates():
     return direct, steam_roots
 
 
-def discover_game(default=GAME, roots=None):
+def discover_game(default='', roots=None):
     """Locate Total War: WARHAMMER III across Registry, Steam libraries, and drives."""
     seen_libs = set()
     lib_queue = []

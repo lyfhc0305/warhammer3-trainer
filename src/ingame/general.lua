@@ -1182,7 +1182,7 @@ local function new_general(manager, env)
             if row then
                 list[#list + 1] = {key=key, use=data.uses[row[1]], mask=row[2], range=row[3], area=row[4], mana=row[5],
                     recharge=row[6], uses=row[7], wind=row[8], time=row[9], danger=row[10], invalid=row[11] or 0,
-                    overcast=string.match(key, '_upgraded$') ~= nil}
+                    spell_ground=row[12], overcast=string.match(key, '_upgraded$') ~= nil}
             end
         end
         rec.s.abilities, rec.s.abilities_at = list, now() + 10000
@@ -1237,15 +1237,29 @@ local function new_general(manager, env)
         if (ready_at[key] or 0) > now() then return false end
         return ability.uses < 0 or (used[key] or 0) < ability.uses
     end
-    local function may_mark(target, use)
-        return (marked[target.id .. use] or 0) <= now()
+    local function cast_aim(rec, ability, target)
+        local mask = ability.mask
+        if mask == 0 then return 'self' end
+        local friendly = target == rec or target.friend
+        local bit = target == rec and 1 or friendly and 2 or 4
+        local on_ground = mask >= 8
+        if ability.spell_ground ~= nil then
+            on_ground = general_bits(ability.spell_ground, friendly and 2 or 4)
+        end
+        if general_bits(mask, bit) and not (ability.use == 'summon' and on_ground) then
+            if ability.spell_ground == nil or not target.u:has_attribute('shrouded') then return 'unit' end
+        end
+        if on_ground then return 'ground' end
+    end
+    local function available_target(rec, ability, target)
+        return (marked[target.id .. ability.use] or 0) <= now() and cast_aim(rec, ability, target)
     end
     local function in_cast_range(rec, target, ability)
         return ability.range <= 0 or general_dist(rec, target) <= ability.range * .95
     end
     -- Mask 0 abilities need no target: they act around the caster.
     local function around_caster(rec, list, ability, wants)
-        if not may_mark(rec, ability.use) then return end
+        if not available_target(rec, ability, rec) then return end
         local radius = math.max(25, ability.area)
         for _, other in ipairs(list) do
             if not other.routing and general_dist(rec, other) <= radius and wants(other) then return rec end
@@ -1253,12 +1267,12 @@ local function new_general(manager, env)
     end
     local function friend_target(rec, field, ability, wants)
         if ability.mask == 0 then return around_caster(rec, field.friends, ability, wants) end
-        if ability.mask % 2 == 1 and wants(rec) and may_mark(rec, ability.use) then return rec end
+        if ability.mask % 2 == 1 and wants(rec) and available_target(rec, ability, rec) then return rec end
         if ability.mask % 4 < 2 and ability.mask < 8 then return end
         local best, best_worth = nil, 0
         for _, friend in ipairs(field.friends) do
             if friend ~= rec and not friend.routing and friend.worth > best_worth and in_cast_range(rec, friend, ability)
-                and wants(friend) and may_mark(friend, ability.use) then
+                and wants(friend) and available_target(rec, ability, friend) then
                 best, best_worth = friend, friend.worth
             end
         end
@@ -1269,7 +1283,7 @@ local function new_general(manager, env)
         if ability.mask % 8 < 4 and ability.mask < 8 then return end
         local best, best_score = nil, 0
         for _, e in ipairs(field.standing) do
-            if in_cast_range(rec, e, ability) and wants(e) and may_mark(e, ability.use) then
+            if in_cast_range(rec, e, ability) and wants(e) and available_target(rec, ability, e) then
                 local score = score_of(e)
                 if score > best_score then best, best_score = e, score end
             end
@@ -1284,7 +1298,7 @@ local function new_general(manager, env)
         local wanted = #field.standing >= 4 and 2 or 1
         local best, best_score = nil, 0
         for _, e in ipairs(field.standing) do
-            if e.near > ability.danger and in_cast_range(rec, e, ability) and may_mark(e, ability.use) then
+            if e.near > ability.danger and in_cast_range(rec, e, ability) and available_target(rec, ability, e) then
                 local score, caught = 0, 0
                 for _, other in ipairs(field.standing) do
                     if general_dist(e, other) <= radius + 12 then score, caught = score + other.worth, caught + 1 end
@@ -1295,14 +1309,25 @@ local function new_general(manager, env)
         return best
     end
     -- Abilities a unit uses for itself still have to be aimed the way the tables say.
-    local function own_target(rec, ability)
+    local function nearest_target(rec, field, ability, check_mark)
+        local function allowed(e)
+            return e and in_cast_range(rec, e, ability) and cast_aim(rec, ability, e)
+                and (not check_mark or (marked[e.id .. ability.use] or 0) <= now())
+        end
+        if allowed(rec.nearest) then return rec.nearest end
+        local best, distance = nil, math.huge
+        for _, e in ipairs(field.standing) do
+            local d = general_dist(rec, e)
+            if d < distance and allowed(e) then best, distance = e, d end
+        end
+        return best
+    end
+    local function own_target(rec, field, ability)
         if ability.mask == 0 or ability.mask % 2 == 1 then
-            if may_mark(rec, ability.use) then return rec end
+            if available_target(rec, ability, rec) then return rec end
             return
         end
-        local e = rec.nearest
-        if (ability.mask % 8 >= 4 or ability.mask >= 8) and e and in_cast_range(rec, e, ability)
-            and may_mark(e, ability.use) then return e end
+        if ability.mask % 8 >= 4 or ability.mask >= 8 then return nearest_target(rec, field, ability, true) end
     end
     local function worth_of(e) return e.worth end
     local function fighting(rec) return rec.fighting end
@@ -1327,13 +1352,13 @@ local function new_general(manager, env)
         return friend_target(rec, field, ability, function(f) return f.shot_at end)
     end
     function choose.self(rec, field, ability)
-        if rec.fighting or (rec.nearest_dist or 9999) < 30 then return own_target(rec, ability) end
+        if rec.fighting or (rec.nearest_dist or 9999) < 30 then return own_target(rec, field, ability) end
     end
     function choose.bless(rec, field, ability)
         return friend_target(rec, field, ability, fighting)
     end
     function choose.panic(rec, field, ability)
-        if rec.fighting and rec.strength < .5 then return own_target(rec, ability) end
+        if rec.fighting and rec.strength < .5 then return own_target(rec, field, ability) end
     end
     function choose.hex_shooters(rec, field, ability)
         return enemy_target(rec, field, ability, function(e) return e.s.shooter end, worth_of)
@@ -1348,7 +1373,7 @@ local function new_general(manager, env)
         for _, e in ipairs(field.standing) do
             if general_dist(rec, e) <= radius then count = count + 1 end
         end
-        if count >= 2 or (count == 1 and rec.fighting) then return own_target(rec, ability) end
+        if count >= 2 or (count == 1 and rec.fighting) then return own_target(rec, field, ability) end
     end
     function choose.snipe(rec, field, ability)
         -- Heroes and monsters first; anything else only when the winds can bear it.
@@ -1360,34 +1385,28 @@ local function new_general(manager, env)
         return cluster_target(rec, field, ability)
     end
     function choose.always(rec, field, ability)
-        if (rec.nearest_dist or 9999) < 200 then return own_target(rec, ability) end
+        if (rec.nearest_dist or 9999) < 200 then return own_target(rec, field, ability) end
     end
     function choose.summon(rec, field, ability)
-        local e = rec.nearest
-        if e and (ability.range <= 0 or rec.nearest_dist <= ability.range * .95) then return e end
+        return nearest_target(rec, field, ability, false)
     end
     local CAST_ORDER = {heal=1, panic=2, rally=3, burst=4, hex=5, bless=6, nuke=7, snipe=8, summon=9,
         hex_shooters=10, shooters=11, cover=12, self=13, ammo=14, always=15}
     local function cast(rec, ability, target)
-        local mask = ability.mask
-        local on_ground = mask >= 8
-        local on_target = mask % 8 >= 4
-        if target == rec then on_target = mask % 2 == 1
-        elseif target.friend then on_target = mask % 4 >= 2 end
+        local aim = cast_aim(rec, ability, target)
+        if not aim then return false end
         local x, z = target.x, target.z
-        if ability.use == 'summon' and on_ground then
+        if ability.use == 'summon' and aim == 'ground' then
             -- Summons need room, and the enemy's feet have none.
             local spread = math.max(1, general_dist(rec, target))
             x, z = x + (rec.x - x) / spread * 25, z + (rec.z - z) / spread * 25
-            on_target = false
         end
         local bearing = general_bearing(target.x - rec.x, target.z - rec.z)
         -- What the engine is actually given; the chosen target is only where to aim from.
-        local aim = on_target and 'unit' or on_ground and 'ground' or 'self'
         return command(rec, function(uc)
-            if on_target then
+            if aim == 'unit' then
                 uc:perform_special_ability(ability.key, target.u)
-            elseif on_ground then
+            elseif aim == 'ground' then
                 uc:perform_special_ability_ground(ability.key, ground(x, z), bearing, 0)
             else
                 -- The docs call the target optional, the engine does not: CA passes the caster.

@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from attributes import ATTRIBUTES
 from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, SIEGE_SUPPLY_RATE_RANGE
-from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, VERSION, Options,
+from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION, Options,
                           atomic_write, discover_game, install, uninstall, game_path, owned)
 from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, manifest_addons
 from pack_io import read_pack, db_header
@@ -79,6 +79,8 @@ def verify_game(game, package=BUNDLE):
     if files.get('wh3pt_mode.txt') != b'ingame-v2':
         raise ValueError('缺少游戏内面板安装包，请重新构建')
     versions = {n.split('\\')[1]: db_header(b)[0] for n, b in files.items() if n.startswith('db\\')}
+    if 'main_unit_ownership_content_pack_junctions_tables' in versions:
+        raise ValueError('此包包含会导致游戏启动退出的兵种归属表，请完整重建修改器包')
     base = read_pack(game / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in versions)
     found = set()
     for name, data in base.items():
@@ -105,15 +107,18 @@ def prepare_payload(game, addons=None, package=BUNDLE):
     return verify_game(game, build_ingame(game, addons=addons or None, local_dir=REFERENCE)[0])
 
 
-def smoke_test(path):
+def smoke_test(path, game_dir=None):
     """Build-time check of a frozen exe: bundled data and a full rebuild, nothing is installed."""
     try:
         from build_ingame import build_ingame
-        game = game_path(GAME)
-        payload, report = build_ingame(game, local_dir=REFERENCE)
+        game = game_path(game_dir or discover_game())
+        with tempfile.TemporaryDirectory() as empty_workshop:
+            payload, report = build_ingame(game, local_dir=REFERENCE, workshop=empty_workshop,
+                                          addons=dict.fromkeys(ADDON_KEYS, True))
         result = dict(version=VERSION, bundle=check_compatibility(game, BUNDLE).state,
                       bundle_bytes=len(verify_game(game, BUNDLE)), rebuilt_bytes=len(verify_game(game, payload)),
-                      features=len(report['features']), warnings=report['warnings'])
+                      features=len(report['features']), warnings=report['warnings'],
+                      addons=ADDON_KEYS)
     except Exception as exc:
         result = dict(error=f'{type(exc).__name__}: {exc}')
     Path(path).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
@@ -223,7 +228,11 @@ class Installer(tk.Tk):
         self._synced_path = None
         self._busy = False
         settings = load_settings()
-        self.path = tk.StringVar(value=settings['game'] or discover_game())
+        try:
+            initial_game = str(game_path(settings['game'] or ''))
+        except (OSError, ValueError):
+            initial_game = discover_game()
+        self.path = tk.StringVar(value=initial_game)
         self.addons = {k: tk.BooleanVar(value=settings['addons'][k]) for k, _, _ in ADDON_SPECS}
         self.values = {k: tk.StringVar(value=settings['addon_values'].get(spec.key, ui.fmt_number(spec.default)))
                        for k, spec in ADDON_VALUE_SPECS.items()}
@@ -448,7 +457,7 @@ class Installer(tk.Tk):
 
     def close(self):
         if self._busy:
-            messagebox.showinfo('正在安装', '正在后台编译并写入修改器包，请等待完成后再关闭窗口。')
+            messagebox.showinfo('正在处理', '请等待当前操作完成后再关闭窗口。')
             return
         try:
             self.save()
@@ -572,7 +581,7 @@ class Installer(tk.Tk):
             os.startfile(p)
 
     def show_guide(self):
-        guide = HOME / 'docs/内置修改器说明.txt'
+        guide = RESOURCE_DIR / 'docs/内置修改器说明.txt'
         if guide.is_file():
             os.startfile(guide)
         else:
@@ -584,7 +593,7 @@ class Installer(tk.Tk):
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--smoke']:
-        smoke_test(sys.argv[2])
+        smoke_test(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         ui.enable_dpi_awareness()
         Installer().mainloop()

@@ -9,6 +9,11 @@ import re
 from database import decode
 from pack_io import read_pack
 
+SOURCE_TABLES = frozenset({
+    'main_units_tables', 'land_units_tables', 'melee_weapons_tables', 'unit_abilities_tables',
+    'unit_special_abilities_tables', 'battle_vortexs_tables', 'special_ability_to_invalid_usage_flags_tables',
+})
+
 # Role flags, one bit each; battle's general.lua spells out the same names.
 FLAGS = {'ranged': 1, 'hybrid': 2, 'mage': 4, 'flanker': 8, 'shock': 16, 'anti_large': 32,
          'high': 64, 'arty': 128, 'large': 256, 'shield': 512, 'harasser': 1024, 'stalker': 2048,
@@ -157,7 +162,7 @@ _INVALID_FLAGS = {'grounded': 1, 'flying_currently': 2, 'engaged_in_melee': 4}
 
 
 def ability_catalog(game):
-    """ability key -> [use, target mask, range, area, mana, recharge, uses, wind up, duration, danger(, invalid)]."""
+    """Ability profiles. Slot 12, when present, gives a spell's allowed ground targets by allegiance."""
     kinds = {r['key']: r for r in _rows(game, 'unit_abilities_tables')}
     vortices = {r['vortex_key']: r for r in _rows(game, 'battle_vortexs_tables')}
     invalid_by_ability = {}
@@ -192,8 +197,16 @@ def ability_catalog(game):
             round(row['wind_up_time'], 1), max(0, round(row['active_time'])), round(danger),
         ]
         inv = invalid_by_ability.get(row['key'], 0)
-        if inv:
+        spell = info['source_type'] in ('spell', 'bound')
+        if inv or spell:
             entry.append(inv)
+        if spell:
+            ground_mask = 0
+            if row['target_ground'] or row['target_ground_under_allies']:
+                ground_mask |= TARGET_FRIEND
+            if row['target_ground'] or row['target_ground_under_enemies']:
+                ground_mask |= TARGET_ENEMY
+            entry.append(ground_mask)
         result[row['key']] = entry
     return result
 

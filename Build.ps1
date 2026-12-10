@@ -11,6 +11,8 @@ function Package($name, $entry) {
         --workpath "build\$entry" --specpath build `
         --exclude-module PIL --exclude-module numpy --exclude-module lupa `
         --add-data "$PSScriptRoot\src\schema.json;." `
+        --add-data "$PSScriptRoot\reference;reference" `
+        --add-data "$PSScriptRoot\docs\内置修改器说明.txt;docs" `
         --add-data "$PSScriptRoot\src\ingame\*.lua;ingame" `
         --add-data "$PSScriptRoot\src\ingame\list.twui.xml;ingame" `
         --add-data "$PSScriptRoot\output\ingame\zz_wh3_personal_trainer.pack;output/ingame" `
@@ -30,7 +32,7 @@ Copy-Item -LiteralPath reference -Destination dist -Recurse -Force
 Copy-Item -LiteralPath docs -Destination dist -Recurse -Force
 
 # A frozen exe can fail where the source runs: the exe rebuilds the Pack by itself.
-foreach ($exe in Get-ChildItem -LiteralPath dist -Filter *.exe) {
+foreach ($exe in Get-Item -LiteralPath (Join-Path dist "$installerName.exe")) {
     $report = Join-Path $PSScriptRoot "build\smoke-$($exe.BaseName).json"
     if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
     $process = Start-Process -FilePath $exe.FullName -ArgumentList '--smoke', "`"$report`"" -PassThru

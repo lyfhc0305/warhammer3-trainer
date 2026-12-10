@@ -12,8 +12,8 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, build, sha, atomic_write, PACK_NAME
 from database import encode, decode, table_version
 from friendly_fire_addon import friendly_fire_entries
-from game_compat import MANIFEST, addon_record, game_version, make_manifest, manifest_addons
-from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, general_data
+from game_compat import MANIFEST, addon_record, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints
+from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, SOURCE_TABLES as GENERAL_TABLES, general_data
 from pack_io import read_pack, write_pack
 from shop_addon import SHOP_FILENAME
 from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, siege_supply_entries
@@ -746,7 +746,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     files['wh3pt_mode.txt'] = b'ingame-v2'
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     files[MANIFEST] = make_manifest(
-        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES,
+        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES,
         VERSION, addon_record(enabled_addons, addon_values),
     )
     payload = write_pack(files)
@@ -761,6 +761,8 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
 def rebuild_ui_only(pack_path):
     """Swap the UI into an existing pack; keeps its catalog and tables."""
     files = read_pack(pack_path)
+    if any(n.startswith('db\\main_unit_ownership_content_pack_junctions_tables\\') for n in files):
+        raise ValueError('旧包包含会导致启动退出的兵种归属表，请完整重建 Pack')
     current = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
     head = 'local CATALOG = '
     if not current.startswith(head):
@@ -780,6 +782,10 @@ def rebuild_ui_only(pack_path):
     files['script\\campaign\\mod\\wh3pt_panel.lua'] = (catalog_line + fresh[fresh.index('\n'):]).encode('utf-8')
     if MANIFEST in files:
         manifest = json.loads(files[MANIFEST])
+        if not GENERAL_TABLES.issubset(manifest['tables']):
+            if manifest.get('database_sha256') != database_digest(GAME):
+                raise ValueError('游戏数据已更新，请完整重建 Pack 以更新 AI 将军的依赖记录')
+            manifest['tables'].update(table_fingerprints(GAME, GENERAL_TABLES))
         manifest['trainer_version'] = VERSION
         files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
     return write_pack(files)

@@ -636,21 +636,44 @@ end
 -- Native recruitment owns army creation, payment, cards and detailed tooltips.
 -- Only our isolated main-unit records are modified; vanilla pools remain intact.
 local native_pending, native_revision = false, 0
-local POOL_STOCK, POOL_SOURCE = 20, 'wh3_main_regiments_of_renown_pool'
-local function pool_entries()
+local native_waiting, native_announce = false, false
+local registering, register_checks = nil, 0
+local POOL_STOCK, CAP_SOURCE = 20, 'wh3pt_elite_stock'
+local function pool_units()
     local pool = faction():mercenary_pool()
     assert(pool and not pool:is_null_interface(), '当前势力没有可用的原生招募池')
-    local list, result = pool:mercenary_pool_units(), {}
+    return pool:mercenary_pool_units()
+end
+local function pool_entries()
+    local list, result = pool_units(), {}
     for i = 0, list:num_items() - 1 do
         local entry = list:item_at(i)
-        -- Adding a new group may invalidate every native pool entry interface.
-        -- Finish all reads before any mutation; keep only immutable Lua values.
-        result[entry:unit_record():key()] = {count=entry:unit_count(), max=entry:current_max_units()}
+        result[entry:unit_record():key()] = {count=entry:unit_count(), max=entry:current_max_units(), index=i}
     end
     return result
 end
+local function set_pool_capacity(key, entry, target)
+    if entry.max ~= target then
+        local unit = pool_units():item_at(entry.index)
+        assert(unit and unit:unit_record():key() == key, '精英库存顺序已变化，请重试')
+        local previous = unit:scripted_capacity_bonus_for_source(CAP_SOURCE)
+        cm:set_mercenary_pool_unit_scripted_capacity_bonus(unit, previous + target - entry.max, CAP_SOURCE)
+    end
+end
+local function set_pool_stock(f, key, entry, target)
+    set_pool_capacity(key, entry, target)
+    if target > entry.count then
+        cm:add_units_to_faction_mercenary_pool(f:command_queue_index(), key, target - entry.count)
+    end
+end
+local function regiment_owned(def)
+    -- Check the original record. WH3 rejects a Movie pack that writes the ownership junction.
+    if not common or not common.get_context_value then return false end
+    local ok, owned = pcall(common.get_context_value, 'CcoMainUnitRecord', def.id, 'IsOwned')
+    return ok and owned == true
+end
 local function native_wanted(def)
-    if not M.native_enabled then return false end
+    if not M.native_enabled or not regiment_owned(def) then return false end
     if regiment_belongs_to_faction(def, faction()) then
         return not (M.native_excluded and M.native_excluded[def.id])
     end
@@ -659,18 +682,46 @@ end
 local function sync_native_pool()
     elite_trace('sync: read pool', faction_name)
     local f, entries, expected = faction(), pool_entries(), {}
+    if registering then
+        local def, entry = registering, entries[registering.native_key]
+        if native_wanted(def) then
+            if not entry then
+                register_checks = register_checks + 1
+                if register_checks < 5 then return nil end
+                registering = nil
+                error('游戏未登记' .. strategic_name(def) .. '，请再点一次开启精英招募')
+            end
+            -- The native registration, capacity update and first stock change
+            -- must be consumed on different campaign updates. Keep only the key
+            -- between callbacks and re-enumerate the live pool each time.
+            set_pool_capacity(def.native_key, entry, POOL_STOCK)
+            registering = nil
+            return nil
+        end
+        registering = nil
+    end
     for _, def in ipairs(STRATEGIC.units) do
-        local key, wanted = def.native_key, native_wanted(def)
+        local wanted = native_wanted(def)
+        if wanted and not entries[def.native_key] then
+            local key = def.native_key
+            elite_trace('register empty', key)
+            cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
+                0, 0, 0, 0, '', '', '', false, key)
+            registering, register_checks = def, 0
+            return nil
+        end
+        if entries[def.native_key] then expected[def.native_key] = wanted and POOL_STOCK or 0 end
+    end
+    for _, def in ipairs(STRATEGIC.units) do
+        local key = def.native_key
         local entry = entries[key]
-        if wanted or entry then
-            local count = wanted and POOL_STOCK or 0
-            if not entry or entry.count ~= count or entry.max ~= count then
-                elite_trace('sync: pool add', key, count, entry and entry.count or 'new')
-                cm:add_unit_to_faction_mercenary_pool(f, key, POOL_SOURCE, count,
-                    0, count, 0, faction_name, '', '', false, key)
+        if entry then
+            local count = expected[key]
+            if entry.count ~= count or entry.max ~= count then
+                elite_trace('sync: pool add', key, count, entry.count)
+                set_pool_stock(f, key, entry, count)
                 elite_trace('sync: pool add done', key)
             end
-            expected[key] = count
         end
     end
     -- Native per-army RoR limit (including Nagash's 2-slot limit).
@@ -808,12 +859,48 @@ local function arrange_native_cards()
 end
 local function schedule_native_sync(announce, reason)
     elite_trace('schedule', reason or (announce and 'panel' or 'quiet'), native_pending and 'already pending' or '')
+    native_announce = native_announce or announce == true
     if native_pending then return end
     native_pending = true
     player_callback(function()
         native_pending = false
         guarded(function()
+            local display = native_recruitment_display()
+            if display and display:Visible(true) then
+                -- The open native window retains pointers into the mercenary pool.
+                -- Even a successful insertion can crash the next native UI frame.
+                arrange_native_cards()
+                if native_announce then
+                    if render then render() end
+                    message('已记录选择。请关闭游戏的精英招募窗口，关闭后自动更新招募池')
+                end
+                if not native_waiting then
+                    native_waiting = true
+                    elite_trace('sync: waiting for recruitment window to close')
+                    local function wait_for_close()
+                        local current = native_recruitment_display()
+                        if current and current:Visible(true) then
+                            player_callback(wait_for_close, 0.3)
+                        else
+                            native_waiting = false
+                            schedule_native_sync(false, 'recruitment window closed')
+                        end
+                    end
+                    player_callback(wait_for_close, 0.3)
+                end
+                return
+            end
             local expected = sync_native_pool()
+            if not expected then
+                native_pending = true
+                player_callback(function()
+                    native_pending = false
+                    schedule_native_sync(false, 'resume registration')
+                end, 0.35)
+                return
+            end
+            local report = native_announce
+            native_announce = false
             local revision = native_revision
             player_callback(function()
                 if revision ~= native_revision then
@@ -823,7 +910,7 @@ local function schedule_native_sync(announce, reason)
                 guarded(function()
                     verify_native_pool(expected)
                     arrange_native_cards()
-                    if announce then message(M.native_enabled and '已解锁精英，重复兵牌合并显示；请重开精英招募框' or '精英解锁已关闭；已招募部队保留') end
+                    if report then message(M.native_enabled and '精英招募池已更新，可打开游戏的精英招募窗口' or '精英解锁已关闭；已招募部队保留') end
                 end)
                 elite_trace('render')
                 if render then guarded(render) end
@@ -849,8 +936,9 @@ set_native_recruitment = function(enabled, quiet)
 end
 local function select_native_regiment(index)
     local f = faction()
-    native_revision = native_revision + 1
     local def = assert(STRATEGIC.units[index], '未知精英兵种')
+    assert(regiment_owned(def), '游戏未确认拥有此精英兵种')
+    native_revision = native_revision + 1
     if regiment_belongs_to_faction(def, f) then
         if not M.native_enabled then
             for _, u in ipairs(STRATEGIC.units) do
@@ -1136,7 +1224,7 @@ views = create_views({
     auto_skills = function() return auto_skills end, teleport = function() return extra.teleport end,
     ancillaries = function() return extra.ancillaries end, ops = function() return extra.ops end, income = income_actions,
     resource_interface = function(def) return resource_interface(def) end,
-    regiment_belongs = regiment_belongs_to_faction, strategic_name = strategic_name,
+    regiment_belongs = regiment_belongs_to_faction, regiment_owned = regiment_owned, strategic_name = strategic_name,
     collect_characters = collect_characters, setting = setting, validate = validate,
     message = message, guarded = guarded, snapshot = snapshot, restore = restore,
 })
@@ -1161,6 +1249,8 @@ reset_player_context = function()
     if extra.ancillaries then extra.ancillaries.reset() end
     if extra.ops then extra.ops.reset() end
     M.selected_cqi, M.busy, native_pending = nil, false, false
+    native_waiting, native_announce = false, false
+    registering, register_checks = nil, 0
     native_revision = native_revision + 1
     for _, def in ipairs(CATALOG) do
         definitions[def.id] = def

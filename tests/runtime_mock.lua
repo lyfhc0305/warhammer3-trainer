@@ -287,24 +287,55 @@ function core:trigger_event(event,ctx)
 end
 
 -- Engine-facing faction pool fixture: mutations never touch military forces.
-native_pool, native_calls, reject_pool, pool_generation = {}, {}, false, 0
-function f:mercenary_pool()
+native_pool, reject_pool = {}, false
+missing_groups, registrations = {}, {}
+function mock_pool_units(stock)
     local entries = {}
-    for key, values in pairs(native_pool) do
-        local entry_key, entry_values, generation = key, values, pool_generation
-        local function valid() assert(generation==pool_generation, "stale native pool interface after mutation") end
-        entries[#entries+1] = {
-            unit_record=function() valid(); return {key=function() valid(); return entry_key end} end,
-            unit_count=function() valid(); return entry_values.count end,
-            current_max_units=function() valid(); return entry_values.max end
-        }
+    for _, key in ipairs(regiment_group_keys or {}) do
+        if not missing_groups[key] then
+            local record = stock[key] or {count=0, max=0, bonus=0}
+            entries[#entries+1] = {
+                unit_record=function() return {key=function() return key end} end,
+                unit_count=function() return record.count end,
+                current_max_units=function() return record.max end,
+                scripted_capacity_bonus_for_source=function(_, source)
+                    assert(source=='wh3pt_elite_stock')
+                    return record.bonus or 0
+                end,
+                set_bonus=function(value)
+                    if reject_pool then return end
+                    record.max = record.max + value - (record.bonus or 0)
+                    record.bonus = value
+                    record.count = math.min(record.count, record.max)
+                    stock[key] = record
+                end
+            }
+        end
     end
     return {is_null_interface=function() return false end, mercenary_pool_units=function() return list(entries) end}
 end
-function cm:add_unit_to_faction_mercenary_pool(target,key,source,count,chance,max_units,per_turn,restriction,subculture,tech,partial,group)
-    assert(target==f and source=='wh3_main_regiments_of_renown_pool')
-    assert(restriction=='player' and subculture=='' and tech=='' and group==key)
-    assert(chance==0 and per_turn==0 and partial==false)
-    native_calls[#native_calls+1] = key
-    if not reject_pool then pool_generation=pool_generation+1; native_pool[key] = {count=count,max=max_units} end
+function f:mercenary_pool() return mock_pool_units(native_pool) end
+function cm:add_unit_to_faction_mercenary_pool(owner,key,source,count,chance,max,per_turn,faction,subculture,tech,partial,group)
+    assert(owner==f and group==key and source=='wh3_main_regiments_of_renown_pool')
+    assert(count==0 and chance==0 and max==0 and per_turn==0 and not partial)
+    assert(faction=='' and subculture=='' and tech=='' and missing_groups[key])
+    registrations[#registrations+1]=key
+    if not reject_registration then
+        queue[#queue+1]=function() missing_groups[key]=nil end
+    end
+end
+function f:command_queue_index() return 17 end
+function cm:set_mercenary_pool_unit_scripted_capacity_bonus(unit, amount, source)
+    assert(source=='wh3pt_elite_stock')
+    unit.set_bonus(amount)
+end
+function mock_add_stock(stock, key, n)
+    if reject_pool then return end
+    local entry=assert(stock[key])
+    assert(n>0)
+    entry.count=math.min(entry.max, entry.count+n)
+end
+function cm:add_units_to_faction_mercenary_pool(cqi,key,n)
+    assert(cqi==17)
+    mock_add_stock(native_pool,key,n)
 end

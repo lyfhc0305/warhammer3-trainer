@@ -784,7 +784,7 @@ def launch_game_or_dir(game_dir):
     p = Path(game_dir)
     exe = p / 'Warhammer3.exe'
     if exe.is_file() and os.name == 'nt':
-        os.startfile(exe)
+        os.startfile(exe.resolve(), cwd=str(p.resolve()))
         return True
     if p.is_dir() and os.name == 'nt':
         os.startfile(p)

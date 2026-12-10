@@ -643,7 +643,7 @@ local function create_views(ctx)
         end
         for index, def in ipairs(STRATEGIC.units) do
             local name, own = ctx.strategic_name(def), ctx.regiment_belongs(def, f)
-            if not ui.own_regiments or own then
+            if (not ui.own_regiments or own) and ctx.regiment_owned(def) then
                 local category = def.category or 'other'
                 categories[category] = {id = category, label = def.category_label or '其他', order = def.category_order or 999}
                 if ui.query == '' or literal_find(name, ui.query, 1, true) or literal_find(def.id, ui.query, 1, true) then
