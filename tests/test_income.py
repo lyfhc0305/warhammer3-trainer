@@ -2,10 +2,13 @@ from pathlib import Path
 import unittest
 from lupa.lua51 import LuaRuntime
 
-from tests import ROOT, SRC, REFERENCE
+from tests import requires_game, ROOT, SRC, REFERENCE
 
 
 class SpecialIncomeTests(unittest.TestCase):
+    def tearDown(self):
+        self.assertEqual(list(self.lua.globals().stale_ui_calls.values()), [])
+
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute((ROOT / 'tests/runtime_mock.lua').read_text(encoding='utf-8'))
@@ -253,6 +256,7 @@ class SpecialIncomeTests(unittest.TestCase):
 
 
 class NativeIncomeDataTests(unittest.TestCase):
+    @requires_game
     def test_income_links_only_positive_recurring_factors_and_preserve_vanilla_rows(self):
         from trainer_core import GAME
         from strategic_data import strategic_catalog

@@ -32,17 +32,21 @@ local function create_kit(env)
     local S, TS, ox, oy = 1, 1, 0, 0
     K.pref, K.info = 0, {}
     local meta = setmetatable({}, {__mode = 'k'})
+    local by_address = setmetatable({}, {__mode = 'v'})
     local function mkey(u)
         if type(u) == 'userdata' and u.Address then
             local ok, addr = pcall(u.Address, u)
             if ok and addr ~= nil then return tostring(addr) end
         end
-        return u
+        return nil
     end
-    function K.clear_meta() meta = setmetatable({}, {__mode = 'k'}) end
+    local function metadata(u) return meta[u] or by_address[mkey(u)] end
+    function K.clear_meta()
+        meta, by_address = setmetatable({}, {__mode = 'k'}), setmetatable({}, {__mode = 'v'})
+    end
     function K.set_size(u, w, h)
         u:Resize(w, h)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         if m then m.w, m.h = w, h end
     end
 
@@ -147,34 +151,48 @@ local function create_kit(env)
     -- smaller-font state, then UTF-8 safe truncation with an ellipsis.
     function K.fit_text(u, text)
         text = tostring(text == nil and '' or text)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         if not m then u:SetStateText(text); return 0 end
         local candidates = {m.base}
         local t = FONTS[m.kind]
         if m.base and t and t[m.base .. '_sm'] then candidates[2] = m.base .. '_sm' end
         local inner_w = math.max(1, m.w - 2 * px(m.kind == 'button' and 4 or 1))
         local state, width = m.base, 0
-        for i, st in ipairs(candidates) do
+        for _, st in ipairs(candidates) do
             set_state(u, st); m.cur = st
             u:SetStateText(text)
             if text == '' then m.text_w = 0; return 0 end
             local w_ok, h_ok, w = check(u, m, st, text, inner_w)
             state, width = st, w
-            if w_ok and (h_ok or i == #candidates) then m.text_w = w; return w end
+            if w_ok and h_ok then m.text_w = w; return w end
+        end
+        -- At high native UI scale a single glyph can be taller than the design
+        -- box. Keep buttons and labels readable even at the smallest verified font.
+        u:SetStateText('…')
+        local _, line_h = measure(u)
+        if line_h and line_h > m.h + 1 then
+            local x, y = u:Position()
+            local h = math.ceil(line_h)
+            u:Resize(m.w, h)
+            u:MoveTo(x, y - math.floor((h - m.h) / 2))
+            m.h = h
+            u:SetStateText(text)
+            local w_ok, h_ok, w = check(u, m, state, text, inner_w)
+            if w_ok and h_ok then m.text_w = w; return w end
         end
         local chars = utf8_chars(text)
-        if not chars or #chars < 2 then m.text_w = width; return width end
-        local lo, hi, best = 0, #chars - 1, 0
+        if not chars then m.text_w = width; return width end
+        local lo, hi, best = 0, #chars - 1, -1
         while lo <= hi do
             local mid = math.floor((lo + hi) / 2)
             local candidate = table.concat(chars, '', 1, mid) .. '…'
             u:SetStateText(candidate)
-            local w_ok, _, w = check(u, m, state, candidate, inner_w)
-            if w_ok then best, width, lo = mid, w, mid + 1 else hi = mid - 1 end
+            local w_ok, h_ok, w = check(u, m, state, candidate, inner_w)
+            if w_ok and h_ok then best, width, lo = mid, w, mid + 1 else hi = mid - 1 end
         end
-        local shown = table.concat(chars, '', 1, best) .. '…'
+        local shown = best >= 0 and (table.concat(chars, '', 1, best) .. '…') or ''
         u:SetStateText(shown)
-        if best == 0 then local _, _, w = check(u, m, state, shown, inner_w); width = w end
+        if best < 0 then width = 0 end
         K.tooltip(u, text)
         m.text_w = width
         return width
@@ -182,7 +200,7 @@ local function create_kit(env)
     local fit_text = K.fit_text
 
     function K.refit(u, text, state)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         if m then
             if state then m.base = state end
             return fit_text(u, text)
@@ -193,12 +211,12 @@ local function create_kit(env)
     end
 
     function K.text_w(u)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         return (m and m.text_w or 0) / S
     end
 
     function K.shrink_to_text(u)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         if not m then return 0 end
         if m.text_w and m.text_w > 0 then
             local w = math.min(m.w, math.ceil(m.text_w) + 2 * px(6))
@@ -208,7 +226,7 @@ local function create_kit(env)
     end
 
     function K.shrink_right(u)
-        local m = meta[mkey(u)]
+        local m = metadata(u)
         if not m then return 0 end
         if m.text_w and m.text_w > 0 then
             local w = math.min(m.w, math.ceil(m.text_w) + 2 * px(6))
@@ -231,7 +249,12 @@ local function create_kit(env)
             pcall(function() u:ResizeCurrentStateImage(0, w, h) end)
         end
         u:MoveTo(x, y)
-        if kind then meta[mkey(u)] = {kind = kind, base = state, cur = state, w = w, h = h} end
+        if kind then
+            local record = {kind = kind, base = state, cur = state, w = w, h = h}
+            meta[u] = record
+            local address = mkey(u)
+            if address then by_address[address] = record end
+        end
         if text ~= nil then
             if kind then fit_text(u, text) else u:SetStateText(tostring(text)) end
         end

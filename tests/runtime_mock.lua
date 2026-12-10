@@ -152,6 +152,12 @@ local function widget(id,parent,template)
     return w
 end
 root=widget('root')
+function recreate_ui_root()
+    core.listeners.wh3pt_ui_destroyed.fn()
+    root:Destroy()
+    root=widget('root')
+    core.listeners.wh3pt_ui_created.fn()
+end
 function UIComponent(w) return w end
 function out(s) logs[#logs+1]=s end
 function ModLog(s) logs[#logs+1]=s end

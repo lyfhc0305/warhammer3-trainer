@@ -4,7 +4,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "value",
@@ -18,7 +19,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "value",
@@ -32,12 +34,14 @@
       {
         "name": "agent_subtype",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ancillary",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -46,7 +50,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "type",
@@ -188,7 +193,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "type",
@@ -320,7 +326,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "type",
@@ -447,7 +454,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "type",
@@ -596,7 +604,8 @@
       {
         "name": "ancillary",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -605,7 +614,8 @@
       {
         "name": "ancillary_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "set_key",
@@ -619,12 +629,14 @@
       {
         "name": "effect_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "set_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -643,7 +655,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "icon",
@@ -657,12 +670,14 @@
       {
         "name": "ancillary",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -696,7 +711,8 @@
       {
         "name": "group_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "uniqueness_max",
@@ -738,7 +754,8 @@
       {
         "name": "group_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "uniqueness_max",
@@ -762,7 +779,8 @@
       {
         "name": "banner",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_bundle",
@@ -776,27 +794,32 @@
       {
         "name": "currency_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "faction",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "faction_group",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "source_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "battle_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "source_unitary_value",
@@ -816,44 +839,52 @@
       {
         "name": "excluded_battle_type",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "battle_set_pieces",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "battles",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ],
     "1": [
       {
         "name": "currency_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "faction",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "faction_group",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "source_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "battle_type",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "source_unitary_value",
@@ -932,7 +963,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1109,7 +1141,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1276,7 +1309,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1438,7 +1472,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1595,7 +1630,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1732,7 +1768,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1864,7 +1901,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -1991,7 +2029,8 @@
       {
         "name": "vortex_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ignition_amount",
@@ -2055,17 +2094,20 @@
       {
         "name": "campaign_difficulty_handicap",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "human",
         "type": "Boolean",
-        "default": "false"
+        "default": "false",
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -2087,17 +2129,20 @@
       {
         "name": "campaign_difficulty_handicap",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "human",
         "type": "Boolean",
-        "default": "false"
+        "default": "false",
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -2112,7 +2157,8 @@
       {
         "name": "optional_campaign_key",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2121,12 +2167,14 @@
       {
         "name": "attrition",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2140,12 +2188,14 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "faction_override",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ],
     "0": [
@@ -2157,7 +2207,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2166,7 +2217,8 @@
       {
         "name": "key",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_list",
@@ -2195,7 +2247,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "type",
@@ -2229,12 +2282,14 @@
       {
         "name": "character_skill_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -2244,7 +2299,8 @@
       {
         "name": "level",
         "type": "I32",
-        "default": "0"
+        "default": "0",
+        "is_key": true
       },
       {
         "name": "value",
@@ -2258,12 +2314,14 @@
       {
         "name": "set",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "item",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "mod_disabled",
@@ -2292,7 +2350,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "subculture",
@@ -2321,17 +2380,20 @@
       {
         "name": "character_skill",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "character_skill_node",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "level",
         "type": "I32",
-        "default": "1"
+        "default": "1",
+        "is_key": true
       }
     ]
   },
@@ -2360,7 +2422,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "indent",
@@ -2394,12 +2457,14 @@
       {
         "name": "hint",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "character_skill",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2408,7 +2473,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "level",
@@ -2432,7 +2498,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "no_going_back_level",
@@ -2474,7 +2541,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "no_going_back_level",
@@ -2511,7 +2579,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "no_going_back_level",
@@ -2545,12 +2614,14 @@
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2559,17 +2630,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "missile_weapon_junction",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2578,17 +2652,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "resource_factor",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2597,17 +2674,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "pooled_resource",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2616,17 +2696,20 @@
       {
         "name": "recruitment_source",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "bonus_value",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2635,17 +2718,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ritual_category",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2654,17 +2740,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ritual",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2673,17 +2762,20 @@
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_ability",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2692,17 +2784,20 @@
       {
         "name": "bonus_value_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_record_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -2711,7 +2806,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "localised_description",
@@ -2758,7 +2854,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "localised_description",
@@ -2795,7 +2892,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "localised_description",
@@ -2827,7 +2925,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "localised_description",
@@ -2856,12 +2955,14 @@
       {
         "name": "effect_bundle_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -2883,12 +2984,14 @@
       {
         "name": "effect_bundle_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -2912,7 +3015,8 @@
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "icon",
@@ -2944,7 +3048,8 @@
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "icon",
@@ -2978,24 +3083,28 @@
       {
         "name": "faction",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "mercenary_set",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ],
     "0": [
       {
         "name": "faction",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "mercenary_set",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -3039,7 +3148,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "man_animation",
@@ -3341,7 +3451,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "man_animation",
@@ -3638,7 +3749,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "man_animation",
@@ -3925,7 +4037,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "man_animation",
@@ -4227,7 +4340,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "man_animation",
@@ -4481,12 +4595,14 @@
       {
         "name": "main_unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "ownership_content_pack",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -4580,7 +4696,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -4832,7 +4949,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -5079,7 +5197,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -5296,7 +5415,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -5523,7 +5643,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -5755,7 +5876,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "upkeep_cost",
@@ -5919,7 +6041,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "damage",
@@ -6026,7 +6149,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "damage",
@@ -6133,7 +6257,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "damage",
@@ -6235,7 +6360,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "damage",
@@ -6334,7 +6460,8 @@
       {
         "name": "key",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "pool",
@@ -6371,7 +6498,8 @@
       {
         "name": "key",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "pool",
@@ -6400,7 +6528,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "recruitment_source",
@@ -6412,7 +6541,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "recruitment_source",
@@ -6429,7 +6559,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "recruitment_source",
@@ -6448,7 +6579,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_count",
@@ -6485,7 +6617,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_count",
@@ -6517,7 +6650,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_count",
@@ -6527,7 +6661,8 @@
       {
         "name": "unit_record",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "use_partial_replenishment",
@@ -6549,7 +6684,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_count",
@@ -6573,7 +6709,8 @@
       {
         "name": "unique_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "factor",
@@ -6610,7 +6747,8 @@
       {
         "name": "unique_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "factor",
@@ -6642,7 +6780,8 @@
       {
         "name": "unique_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "factor",
@@ -6669,7 +6808,8 @@
       {
         "name": "unique_id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "factor",
@@ -6688,7 +6828,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -6725,7 +6866,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -6762,7 +6904,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -6789,7 +6932,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -6866,7 +7010,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -6938,7 +7083,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "maximum",
@@ -7007,7 +7153,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "detonator_type",
@@ -7114,7 +7261,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "detonator_type",
@@ -7216,7 +7364,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "detonator_type",
@@ -7315,7 +7464,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -7607,7 +7757,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -7889,7 +8040,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -8161,7 +8313,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -8428,7 +8581,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -8690,7 +8844,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "category",
@@ -8934,7 +9089,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_per_army",
@@ -8951,7 +9107,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "max_per_army",
@@ -8965,7 +9122,8 @@
       {
         "name": "id",
         "type": "I64",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "payload",
@@ -8984,7 +9142,8 @@
       {
         "name": "payload",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "capacity",
@@ -8994,7 +9153,8 @@
       {
         "name": "unit_list",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -9008,12 +9168,14 @@
       {
         "name": "payload",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_record",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -9022,12 +9184,14 @@
       {
         "name": "effect_bundle",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "payload",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "duration",
@@ -9044,12 +9208,14 @@
       {
         "name": "effect_bundle",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "payload",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "duration",
@@ -9063,7 +9229,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "human_only",
@@ -9075,7 +9242,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "human_only",
@@ -9099,7 +9267,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9186,7 +9355,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9268,7 +9438,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9345,7 +9516,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "secondary_cost",
@@ -9407,7 +9579,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9539,7 +9712,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9666,7 +9840,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9788,7 +9963,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "cast_time",
@@ -9902,7 +10078,8 @@
       {
         "name": "phase",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "value",
@@ -9912,7 +10089,8 @@
       {
         "name": "stat",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "how",
@@ -9936,7 +10114,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10093,7 +10272,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10255,7 +10435,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10412,7 +10593,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10564,7 +10746,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10711,7 +10894,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -10863,7 +11047,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -11015,7 +11200,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -11157,7 +11343,8 @@
       {
         "name": "id",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requested_stance",
@@ -11271,12 +11458,14 @@
       {
         "name": "invalid_usage_flag",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "special_ability",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11285,7 +11474,8 @@
       {
         "name": "order",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "phase",
@@ -11295,29 +11485,34 @@
       {
         "name": "special_ability",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "target_self",
         "type": "Boolean",
-        "default": "false"
+        "default": "false",
+        "is_key": true
       },
       {
         "name": "target_friends",
         "type": "Boolean",
-        "default": "false"
+        "default": "false",
+        "is_key": true
       },
       {
         "name": "target_enemies",
         "type": "Boolean",
-        "default": "false"
+        "default": "false",
+        "is_key": true
       }
     ],
     "1": [
       {
         "name": "order",
         "type": "I32",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "phase",
@@ -11327,7 +11522,8 @@
       {
         "name": "special_ability",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11336,12 +11532,14 @@
       {
         "name": "trait_level",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect_scope",
@@ -11360,12 +11558,14 @@
       {
         "name": "bullet_point",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11379,7 +11579,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "order",
@@ -11403,7 +11604,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "parent_group",
@@ -11417,7 +11619,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requires_effect_enabling",
@@ -11479,7 +11682,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requires_effect_enabling",
@@ -11541,7 +11745,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "requires_effect_enabling",
@@ -11598,7 +11803,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "supersedes_ability",
@@ -11655,7 +11861,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "supersedes_ability",
@@ -11709,12 +11916,14 @@
       {
         "name": "ability",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11723,7 +11932,8 @@
       {
         "name": "unit_record",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "height_offset",
@@ -11745,7 +11955,8 @@
       {
         "name": "unit_record",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "campaign_height_offset",
@@ -11762,7 +11973,8 @@
       {
         "name": "unit_record",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11781,7 +11993,8 @@
       {
         "name": "id",
         "type": "I64",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "battle_entity_stats_override",
@@ -11803,7 +12016,8 @@
       {
         "name": "id",
         "type": "I64",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11812,12 +12026,14 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "purchasable_effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "is_exclusive",
@@ -11829,12 +12045,14 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "purchasable_effect",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "is_exclusive",
@@ -11853,27 +12071,32 @@
       {
         "name": "unit_caste",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_category",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_class",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_record",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_set",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ],
     "0": [
@@ -11885,27 +12108,32 @@
       {
         "name": "unit_caste",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_category",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_class",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_record",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_set",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -11914,7 +12142,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -12271,7 +12500,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -12633,7 +12863,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -12990,7 +13221,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -13337,7 +13569,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -13674,7 +13907,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -13946,7 +14180,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -14213,7 +14448,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -14470,7 +14706,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -14707,7 +14944,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -14934,7 +15172,8 @@
       {
         "name": "key",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "active_time",
@@ -15133,12 +15372,14 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "unit_list",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -15147,7 +15388,8 @@
       {
         "name": "faction",
         "type": "OptionalStringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "name",
@@ -15157,7 +15399,8 @@
       {
         "name": "unit",
         "type": "StringU8",
-        "default": null
+        "default": null,
+        "is_key": true
       },
       {
         "name": "variant",

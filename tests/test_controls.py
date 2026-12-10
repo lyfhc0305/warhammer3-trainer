@@ -182,6 +182,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(win.path.get(), found)
 
             with patch.object(inst_mod, 'prepare_payload', side_effect=lambda *_: (time.sleep(0.08), b'payload')[1]), \
+                    patch.object(inst_mod, 'detect_installed_mode', return_value=inst_mod.InstallStatus('ok', '已安装', '')), \
                     patch.object(inst_mod, 'install', return_value=game_dir / 'data/zz_wh3_personal_trainer.pack'):
                 win.deploy(async_mode=True)
                 self.assertTrue(win._busy)

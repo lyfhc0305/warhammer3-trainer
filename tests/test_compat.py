@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests import REFERENCE, SRC
+from tests import requires_game, REFERENCE, SRC
 import database
 from database import decode, table_version
 from game_compat import MANIFEST, addon_record, check, game_version, make_manifest, manifest_addons, read_manifest, steam_build
@@ -166,6 +166,7 @@ class CompatibilityTests(unittest.TestCase):
         (self.game.root / 'steamapps/appmanifest_1142710.acf').unlink()
         self.assertIsNone(steam_build(self.game.path))
 
+    @requires_game
     def test_game_version_is_optional(self):
         self.assertIsNone(game_version(self.game.path))
         self.assertRegex(game_version(GAME), r'^\d+\.\d+\.\d+$')
@@ -256,15 +257,29 @@ class TableMigrationTests(unittest.TestCase):
 
 
 class GameDataTests(unittest.TestCase):
+    @requires_game
+    def test_native_table_row_bytes_survive_reencoding(self):
+        from pack_io import db_header
+        fragments = read_pack(Path(GAME) / 'data/db.pack', lambda n: n.startswith('db\\')
+                              and n.endswith('\\data__') and n.split('\\')[1] in database.SCHEMA)
+        self.assertEqual({n.split('\\')[1] for n in fragments}, set(database.SCHEMA))
+        for name, source in fragments.items():
+            tab = name.split('\\')[1]
+            with self.subTest(table=tab):
+                version, rows = decode(tab, source)
+                rebuilt = database.encode(tab, version, rows)
+                self.assertEqual(source[db_header(source)[2]:], rebuilt[db_header(rebuilt)[2]:])
     def test_unknown_table_version_says_what_to_do(self):
         with self.assertRaisesRegex(ValueError, 'extract_schema'):
             decode('effects_tables', table(9999))
 
+    @requires_game
     def test_generated_tables_follow_the_installed_game(self):
         self.assertIsInstance(table_version(GAME, 'effect_bundles_tables'), int)
         with self.assertRaisesRegex(ValueError, '无法确定'):
             table_version(GAME, 'no_such_tables')
 
+    @requires_game
     def test_real_build_records_what_it_depends_on(self):
         from build_ingame import build_ingame
         from income_data import SOURCE_TABLES as income
@@ -291,6 +306,7 @@ class GameDataTests(unittest.TestCase):
         head = next(iter(script.values())).decode('utf-8').split('\n', 1)[0]
         self.assertIn('["trainer"]="' + trainer_core.VERSION + '"', head)
 
+    @requires_game
     def test_every_effect_named_in_lua_exists_in_the_game(self):
         source = ''.join(path.read_text(encoding='utf-8') for path in (SRC / 'ingame').glob('*.lua'))
         names = set(re.findall(r"'(wh[0-9a-z_]*_effect[a-z0-9_]*)'", source))

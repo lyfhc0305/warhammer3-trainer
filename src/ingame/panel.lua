@@ -35,7 +35,7 @@ local COMMANDS = {
     {id='mortarchs', label='死亡统帅无条件收服', short='死亡统帅无条件收服', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='免前置和费用，原生页面收服'},
     {id='mortarch_buildings', label='收服关联建筑解锁', short='收服关联建筑解锁', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='解锁', hint='莱弥亚/血骑士，仍需正常建造'},
     {id='auto_upgrade', label='建筑自动升级', short='建筑自动升级', unit='金', min=0, default=0, step=1000, max=10000000, integer=true, switch_input=true, btn='开关', hint='留存底线，单线建筑自动升级'},
-    {id='settlement_level', label='城镇主城秒升', short='城镇主城秒升', unit='级', min=1, default=5, step=1, max=5, integer=true, btn='秒升', hint='设选中我方城镇主槽等级'},
+    {id='settlement_level', label='城镇主城等级', short='城镇主城等级', unit='级', min=1, default=5, step=1, max=5, integer=true, btn='设置', hint='设置选中我方城镇的主槽等级，低于当前等级时会降级'},
     {id='province_growth_add', label='行省发展点数注入', short='行省发展点', unit='点', min=1, default=5, step=1, max=50, integer=true, btn='注入', hint='为选中城镇行省加人口点'},
     {id='province_purify', label='行省腐蚀清零', short='行省腐蚀清零', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='净化', hint='清除选中我方城镇所在行省全部腐蚀'},
     {id='region_transfer', label='无损接管城镇或废墟', short='接管城镇/废墟', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='接管', hint='将选中的他国城镇或废墟归入我方'},
@@ -180,12 +180,13 @@ local function read(def)
     return read_model(def)
 end
 
-local function active_items()
+local function active_items(states)
     local items = {}
     local ok_f = pcall(faction)
     if not ok_f then return items end
     for _, def in ipairs(CATALOG) do
         local ok, active, actual = pcall(read, def)
+        if states then states[def.id] = {ok, active, actual} end
         if ok and active then
             local val_str = def.toggle and '保持生效'
                 or (tostring(def.choices and def.choices[actual] or actual) .. def.unit)
@@ -1536,6 +1537,12 @@ local function start()
     end, true)
 
     core:remove_listener('wh3pt_moved')
+    core:remove_listener('wh3pt_ui_destroyed')
+    core:add_listener('wh3pt_ui_destroyed', 'UIDestroyed', true, function() views.detach() end, true)
+    core:remove_listener('wh3pt_ui_created')
+    core:add_listener('wh3pt_ui_created', 'UICreated', true, function()
+        guarded(function() if not views.panel() then create_ui() else render() end end)
+    end, true)
     core:add_listener('wh3pt_moved', 'ComponentMoved', function(c)
         return c.string == PREFIX .. 'panel' or c.string == PREFIX .. 'open'
     end, function(c)

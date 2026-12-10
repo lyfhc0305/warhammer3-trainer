@@ -5,7 +5,7 @@ from unittest.mock import patch
 from lupa.lua51 import LuaRuntime
 
 from general_data import FLAGS, USES, ability_use, role_flags, unit_profiles
-from tests import ROOT, SRC
+from tests import requires_game, ROOT, SRC
 
 
 def flags(*names):
@@ -221,6 +221,24 @@ class GeneralTests(unittest.TestCase):
 
     def test_a_locked_group_is_left_alone_and_the_rest_carry_on(self):
         stuck = self.player('swords', 0, 0, locked=True)
+        self.g.locked_test_unit = stuck
+        self.lua.execute("""
+            local army=locked_test_unit:army()
+            local create=army.create_unit_controller
+            partial_releases,partial_clears=0,0
+            function army:create_unit_controller()
+                local uc=create(self)
+                local add=uc.add_units
+                function uc:add_units(u)
+                    if u==locked_test_unit then
+                        self.release_control=function() partial_releases=partial_releases+1 end
+                        self.clear_all=function() partial_clears=partial_clears+1 end
+                    end
+                    return add(self,u)
+                end
+                return uc
+            end
+        """)
         self.give(stuck, 'rage')
         free = self.player('swords', 30, 0)
         self.enemy('swords', 0, 20)
@@ -229,6 +247,7 @@ class GeneralTests(unittest.TestCase):
         self.assertIsNone(self.order(stuck))
         self.assertIsNotNone(self.order(free))
         self.assertIn('编组跳过 1 队', self.general.status())
+        self.assertEqual((self.g.partial_releases, self.g.partial_clears), (1, 1))
         calls = len(self.g.order_log)
         refusals = len(self.g.env_logs)
         self.run_ticks(1, walk=False)
@@ -1681,6 +1700,7 @@ class GeneralTests(unittest.TestCase):
     def cast_list(self):
         return [self.g.casts[i + 1] for i in range(len(self.g.casts))]
 
+    @requires_game
     def test_burning_wrath_skips_shrouded_lord_and_rechecks_after_effect_expires(self):
         from general_data import ability_catalog
         from trainer_core import GAME
@@ -1964,6 +1984,7 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(self.cast_list()[0].target.id, foe.id)
 
     def test_an_enemy_only_self_buff_needs_an_enemy_in_range(self):
+        self.lua.execute('math.huge=nil')
         lord = self.player('lord', 0, 0, lord=True, men=1, initial=1, fighting=True)
         self.give(lord, 'lash')
         foe = self.enemy('swords', 0, 300)
@@ -1973,6 +1994,7 @@ class GeneralTests(unittest.TestCase):
         foe.z = 60
         self.run_ticks(1, walk=False)
         self.assertEqual(self.cast_list()[0].target.id, foe.id)
+        self.assertFalse(any('tick failed' in line for line in self.g.env_logs.values()))
 
     def test_a_ground_only_ability_goes_to_the_ground(self):
         lord = self.player('lord', 0, 0, lord=True, men=1, initial=1, fighting=True)
@@ -3043,6 +3065,7 @@ class GeneralDataTests(unittest.TestCase):
             self.assertEqual(build_ingame.general_tables('anything')['abilities'], {})
 
 
+@requires_game
 class LiveTableTests(unittest.TestCase):
     """Against the installed game: the numbers the commander lives on."""
 

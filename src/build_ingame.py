@@ -10,9 +10,10 @@ import xml.etree.ElementTree as ET
 import zlib
 from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, validate_value
 from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, build, sha, atomic_write, PACK_NAME
+from trainer_core import MARKER, MARKER_FILE, allocate_ability_id, native_ability_ids
 from database import encode, decode, table_version
 from friendly_fire_addon import friendly_fire_entries
-from game_compat import MANIFEST, addon_record, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints
+from game_compat import MANIFEST, addon_record, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest
 from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, SOURCE_TABLES as GENERAL_TABLES, general_data
 from pack_io import read_pack, write_pack
 from shop_addon import SHOP_FILENAME
@@ -392,7 +393,8 @@ def lua(value):
     if value is None:
         return 'nil'
     if isinstance(value, dict):
-        return '{' + ','.join('[' + lua(k) + ']=' + lua(v) for k, v in value.items() if v is not None) + '}'
+        keys = sorted(value, key=lambda k: (isinstance(k, str), k))
+        return '{' + ','.join('[' + lua(k) + ']=' + lua(value[k]) for k in keys if value[k] is not None) + '}'
     if isinstance(value, list):
         return '{' + ','.join(map(lua, value)) + '}'
     if isinstance(value, bool):
@@ -440,11 +442,13 @@ def general_tables(game):
         return {'flags': GENERAL_FLAGS, 'uses': list(GENERAL_USES), 'units': {}, 'abilities': {}}
 
 
-def skill_tables(game):
-    """Unreadable skill trees cost auto-allocation its sense of choices, never the Pack."""
+def skill_tables(game, warnings=None):
+    """An unreadable tree disables automatic skill allocation in the generated panel."""
     try:
         return skill_data(game)
-    except Exception:
+    except Exception as exc:
+        if warnings is not None:
+            warnings.append(f'技能互斥表读取失败，自动加点已暂停：{exc}')
         return {'complete': False, 'exclusive': {}, 'useless': {}}
 
 
@@ -460,13 +464,13 @@ def trait_tables(game):
 FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
 
-def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None):
+def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None):
     """Everything in the pack that defines the look of the panel."""
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
         'local CATALOG = ' + lua(catalog) + '; local STRATEGIC = '
         + lua(dict(strategic or {'resources': [], 'units': [], 'ancillaries': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
         + 'local UI_FONTS = ' + lua(ui_font_table()) + '\n'
-        + 'local SKILL_DATA = ' + lua(skill_tables(game)) + '\n'
+        + 'local SKILL_DATA = ' + lua(skill_tables(game, warnings)) + '\n'
         + 'local TRAIT_DATA = ' + lua(trait_tables(game)) + '\n'
         + (ROOT / 'ingame/manual_battle.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\n'
@@ -600,6 +604,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     ))
     # Independent ability variants: enabling ammo must not implicitly heal or resurrect.
     ability_tables = {}
+    occupied_ids = native_ability_ids(game)
     variants = [('healing', [1, 5, 12.5, 25]), ('revive', [1, 5, 12.5, 25]), ('ammo', [5, 20, 50, 100])]
     for feature, rates in variants:
         effects = []
@@ -623,7 +628,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
                             row[field] = ident + '_effect'
                     if table == 'unit_special_abilities_tables':
                         offset = 0 if feature == 'healing' else 100 if feature == 'revive' else 200
-                        row['unique_id'] = 1910000 + len(effects) + offset
+                        row['unique_id'] = allocate_ability_id(occupied_ids, 1910000 + len(effects) + offset)
                     if table == 'unit_abilities_tables':
                         row['requires_effect_enabling'] = True
                     if table == 'unit_abilities_to_additional_ui_effects_juncs_tables' and feature == 'ammo':
@@ -741,14 +746,16 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         catalog, strategic, game,
         friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & set(enabled_addons)),
         siege_supply_rate=addon_values.get('siege_supply_value'),
+        warnings=warnings,
     ))
-    files['wh3_personal_trainer_marker.txt'] = b'WH3-PERSONAL-TRAINER-v1'
+    files[MARKER_FILE] = MARKER
     files['wh3pt_mode.txt'] = b'ingame-v2'
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     files[MANIFEST] = make_manifest(
         game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES,
         VERSION, addon_record(enabled_addons, addon_values),
     )
+    seal_manifest(files)
     payload = write_pack(files)
     report = dict(
         mode='ingame-v2', features=catalog, addons=enabled_addons, addon_values=addon_values, sha256=sha(payload),
@@ -782,12 +789,14 @@ def rebuild_ui_only(pack_path):
     files['script\\campaign\\mod\\wh3pt_panel.lua'] = (catalog_line + fresh[fresh.index('\n'):]).encode('utf-8')
     if MANIFEST in files:
         manifest = json.loads(files[MANIFEST])
+        files[MARKER_FILE] = MARKER
         if not GENERAL_TABLES.issubset(manifest['tables']):
             if manifest.get('database_sha256') != database_digest(GAME):
                 raise ValueError('游戏数据已更新，请完整重建 Pack 以更新 AI 将军的依赖记录')
             manifest['tables'].update(table_fingerprints(GAME, GENERAL_TABLES))
         manifest['trainer_version'] = VERSION
         files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
+        seal_manifest(files)
     return write_pack(files)
 
 
@@ -797,8 +806,8 @@ def write_previews(payload):
         from ingame_preview import SCREEN_1440, SCREEN_4K, render_sheet
         render_sheet(payload, OUTPUT / 'ingame/面板离线预览.png', SCREEN_4K)
         render_sheet(payload, OUTPUT / 'ingame/面板离线预览-150.png', SCREEN_1440, shrink=0.75)
-    except ImportError:
-        pass
+    except Exception as exc:
+        print(f'面板预览未生成：{type(exc).__name__}: {exc}', file=sys.stderr)
 
 
 if __name__ == '__main__':

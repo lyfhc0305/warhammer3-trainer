@@ -82,7 +82,7 @@ env={faction=function() return f end,
     guard=function(fn) local ok,err=pcall(fn); if not ok then notices[#notices+1]=tostring(err) end; return ok end,
     render=function() renders=renders+1 end,
     journal=function(name,limit) journal_name=name; return function(text) journal[#journal+1]=text end end,
-    data={exclusive={wh_main_emp_lord={mount_griffon=true}}, useless={hinder=true}}}
+    data={complete=true, exclusive={wh_main_emp_lord={mount_griffon=true}}, useless={hinder=true}}}
 -- The game applies add_skill between ticks, and only what the skill tree would allow.
 function flush()
     local due=pending; pending={}
@@ -151,6 +151,18 @@ class AutoSkillTests(unittest.TestCase):
         self.run_check()
         self.assertEqual(self.added(), ['fav','next','default'] * 2 + ['default','next','fav'])
         self.assertEqual(list(self.api.editor(2)['keys'].values()), ['fav','next'])
+
+    def test_incomplete_tree_never_spends_points_or_reenables_saved_switch(self):
+        self.api.toggle(True)
+        self.lua.execute("env.data={complete=false,exclusive={},useless={}}; hero(1,2,{skill('mount_griffon',0,0)})")
+        self.api = self.lua.execute((SRC / 'ingame/auto_skills.lua').read_text(encoding='utf-8')
+                                    + '\nreturn create_auto_skills')(self.g.env)
+        self.assertFalse(self.api.enabled())
+        self.api.toggle(True)
+        self.api.check()
+        self.settle()
+        self.assertEqual(self.added(), [])
+        self.assertIn('技能互斥表', self.api.editor(1)[1])
 
     def test_wait_reserves_and_resumes_after_unlock(self):
         self.lua.execute("hero(1,2,{skill('fallback',0,0),skill('planned',1,0,{status='locked'})})")

@@ -542,7 +542,12 @@ local function new_general(manager, env)
         local uc = controllers[id]
         if not uc then
             uc = u:army():create_unit_controller()
-            uc:add_units(u)
+            local ok, err = pcall(function() uc:add_units(u) end)
+            if not ok then
+                pcall(function() uc:release_control() end)
+                pcall(function() uc:clear_all() end)
+                error(err)
+            end
             controllers[id] = uc
         end
         return uc
@@ -1315,10 +1320,10 @@ local function new_general(manager, env)
                 and (not check_mark or (marked[e.id .. ability.use] or 0) <= now())
         end
         if allowed(rec.nearest) then return rec.nearest end
-        local best, distance = nil, math.huge
+        local best, distance
         for _, e in ipairs(field.standing) do
             local d = general_dist(rec, e)
-            if d < distance and allowed(e) then best, distance = e, d end
+            if (not distance or d < distance) and allowed(e) then best, distance = e, d end
         end
         return best
     end

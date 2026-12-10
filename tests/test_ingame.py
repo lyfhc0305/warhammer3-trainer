@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from lupa.lua51 import LuaRuntime
-from tests import ROOT, SRC, REFERENCE
+from tests import requires_game, ROOT, SRC, REFERENCE
 from build_ingame import BUTTON_STATES, DESIGN, LABEL_STATES, PALETTE, build_ingame, mock_font_lua
 from trainer_core import GAME
 from game_compat import game_version, manifest_addons, read_manifest
@@ -17,6 +17,7 @@ TEXT_SCALES = [1.0, 1.5, 2.0]
 VIEWS = ['总览', '内政', '军队', '战斗', '精英', '神器', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
 
 
+@requires_game
 class InGameTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -24,7 +25,8 @@ class InGameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'test.pack'; p.write_bytes(cls.payload)
             cls.files=read_pack(p)
-            assert verify_game(GAME,p)==cls.payload
+            if verify_game(GAME, p) != cls.payload:
+                raise AssertionError('生成的面板包回读不一致')
 
     def setUp(self):
         self.lua=LuaRuntime(unpack_returned_tuples=True)
@@ -47,6 +49,15 @@ class InGameTests(unittest.TestCase):
 
     def feature(self,key):
         return next(v for v in self.api.catalog.values() if v.id==key)
+
+    def test_campaign_ui_root_can_be_destroyed_and_recreated_while_open(self):
+        self.api.click('open')
+        prior = self.g.widgets['wh3pt_panel']
+        self.g.recreate_ui_root()
+        self.assertTrue(prior.dead)
+        self.assertFalse(self.g.widgets['wh3pt_panel'].dead)
+        self.api.click('tab_内政')
+        self.assertFalse(self.g.widgets['wh3pt_toggle_order'].disabled)
 
     def strategic_fixture(self):
         self.lua.execute("""
@@ -1917,6 +1928,9 @@ class InGameTests(unittest.TestCase):
             self.assertIsInstance(w.text,str)
             self.assertNotIn('\ufffd',w.text)
         self.assertEqual(self.g.widgets['wh3pt_tab_内政'].state.replace('_sm',''),'selected')
+        action = self.g.widgets['wh3pt_cmd_settlement_level']
+        self.assertTrue(action.text)
+        self.assertGreaterEqual(action.h + 1, 12 * 1.25 * self.g.text_scale)
 
     def test_missing_text_dimensions_and_resolution_apis_fall_back(self):
         self.lua.execute('text_dimensions_enabled=false; core.get_screen_resolution=nil')

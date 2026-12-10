@@ -6,6 +6,21 @@ from tests import ROOT, SRC, REFERENCE
 
 
 class MortarchTests(unittest.TestCase):
+    def test_repeat_sync_reuses_bundle_but_reapplies_removed_bundle(self):
+        self.lua.execute("""
+            applications=0
+            function f:has_effect_bundle(k) return effects and next(effects) ~= nil end
+            local apply=cm.apply_custom_effect_bundle_to_faction
+            function cm:apply_custom_effect_bundle_to_faction(b,f)
+                applications=applications+1; apply(self,b,f)
+            end
+        """)
+        self.api.toggle(True)
+        self.api.schedule(); self.g.flush()
+        self.assertEqual(self.g.applications, 1)
+        self.g.effects = self.lua.table()
+        self.api.schedule(); self.g.flush()
+        self.assertEqual(self.g.applications, 2)
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute('''

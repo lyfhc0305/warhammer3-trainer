@@ -4,10 +4,13 @@ from lupa.lua51 import LuaRuntime
 from pack_io import read_pack
 from trainer_core import GAME
 
-from tests import ROOT, SRC, REFERENCE
+from tests import requires_game, ROOT, SRC, REFERENCE
 
 
 class BattleCase(unittest.TestCase):
+    def tearDown(self):
+        self.assertEqual(list(self.lua.globals().stale_ui_calls.values()), [])
+
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute((ROOT / 'tests/runtime_mock.lua').read_text(encoding='utf-8'))
@@ -169,6 +172,44 @@ class BattleCase(unittest.TestCase):
 
 
 class BattleTests(BattleCase):
+    def test_release_uses_live_roster_and_retries_transient_failure(self):
+        self.lua.execute("enemy.spells={'fireball'}")
+        survivor = self.enemy_with("u.spells={'hex'}")
+        self.publish_silence()
+        self.api.start()
+        self.tick()
+        self.g.survivor = survivor
+        self.lua.execute("""
+            for i,u in ipairs(enemy_army.items) do
+                if u==enemy then table.remove(enemy_army.items,i); break end
+            end
+            touched_departed=false
+            function enemy:disable_special_ability() touched_departed=true; error('departed') end
+            local disable=survivor.disable_special_ability
+            local first=true
+            function survivor:disable_special_ability(key, on)
+                if first and not on then first=false; error('temporarily busy') end
+                return disable(self,key,on)
+            end
+        """)
+        self.api.action('silence')
+        self.assertTrue(survivor.disabled.hex)
+        self.tick()
+        self.assertFalse(survivor.disabled.hex)
+        self.assertFalse(self.g.touched_departed)
+
+    def test_one_invalid_handle_does_not_block_other_silence_releases(self):
+        self.lua.execute("enemy.spells={'fireball'}")
+        other = self.enemy_with("u.spells={'hex'}")
+        self.publish_silence()
+        self.api.start()
+        self.tick()
+        self.lua.execute("function enemy:disable_special_ability(key, on) if not on then error('stale handle') end end")
+        self.api.action('silence')
+        self.assertFalse(other.disabled.hex)
+        self.assertEqual(self.api.silence_state(), (False, 0, 0))
+        self.assertIn('1 项未能恢复', self.api.status()[0])
+
     def test_silence_comes_from_the_campaign_and_only_for_the_owner(self):
         self.publish_silence()
         self.api.start()
@@ -315,6 +356,7 @@ class BattleTests(BattleCase):
             self.assertEqual(other.magic_state(), (False, False))
             self.g[field] = False
 
+    @requires_game
     def test_native_battle_loader_starts_runtime_without_execute_mods(self):
         # Execute the actual local native loader branch: it only loads chunks and
         # emits ScriptEventAllModsLoaded; it does not call the mod's named function.

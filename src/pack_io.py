@@ -1,7 +1,6 @@
 """Strict PFH5 reader/writer. No third-party game assets are bundled."""
 from pathlib import Path
 import struct
-import time
 
 
 def read_pack(path, select=lambda name: True):
@@ -22,7 +21,7 @@ def read_pack(path, select=lambda name: True):
         total = Path(path).stat().st_size
         seen = set()
         for _ in range(count):
-            if pos + 5 > len(index):
+            if pos + (9 if flags & 64 else 5) > len(index):
                 raise ValueError('Pack 条目被截断')
             size = struct.unpack_from('<I', index, pos)[0]
             pos += 4
@@ -30,7 +29,9 @@ def read_pack(path, select=lambda name: True):
                 pos += 4
             compressed = index[pos]
             pos += 1
-            end = index.index(0, pos)
+            end = index.find(b'\0', pos)
+            if end < 0:
+                raise ValueError('Pack 条目名称被截断')
             name = index[pos:end].decode('utf-8').replace('/', '\\')
             pos = end + 1
             parts = name.split('\\')
@@ -44,11 +45,17 @@ def read_pack(path, select=lambda name: True):
                 data = f.read(size)
                 if compressed:
                     from compression import zstd
+                    if len(data) < 4:
+                        raise ValueError('Pack 压缩条目长度被截断')
                     expected = struct.unpack_from('<I', data)[0]
                     if expected > 128000000:
                         raise ValueError('解压大小超出限制')
-                    data = zstd.decompress(data[4:])
-                    if len(data) != expected:
+                    decoder = zstd.ZstdDecompressor()
+                    try:
+                        data = decoder.decompress(data[4:], max_length=expected + 1)
+                    except zstd.ZstdError as exc:
+                        raise ValueError('Pack 压缩条目损坏') from exc
+                    if len(data) != expected or not decoder.eof or decoder.unused_data:
                         raise ValueError('解压长度不匹配')
                 result[name] = data
             offset += size
@@ -62,7 +69,7 @@ def write_pack(files, pack_type=4):
     for name, data in sorted(files.items(), key=lambda kv: kv[0].lower()):
         index += struct.pack('<IB', len(data), 0) + name.encode('utf-8') + b'\0'
         payload += data
-    return b'PFH5' + struct.pack('<6I', pack_type, 0, 0, len(files), len(index), int(time.time())) + index + payload
+    return b'PFH5' + struct.pack('<6I', pack_type, 0, 0, len(files), len(index), 0) + index + payload
 
 
 def db_header(data):

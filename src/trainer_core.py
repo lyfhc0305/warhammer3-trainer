@@ -1,4 +1,5 @@
 from pathlib import Path
+from functools import wraps
 import hashlib
 import json
 import math
@@ -7,16 +8,16 @@ import re
 import subprocess
 import sys
 import tempfile
+import uuid
 from dataclasses import dataclass, asdict, field
 from pack_io import read_pack, write_pack, db_header
 from database import decode, encode, SCHEMA
-from game_compat import MANIFEST, make_manifest
+from game_compat import MANIFEST, MARKER, MARKER_FILE, make_manifest, read_manifest, seal_manifest, verify_contents
 from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, validate_value
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.22.7'
-GAME = r'D:\Program Files (x86)\Steam\steamapps\common\Total War WARHAMMER III'
+VERSION = '2.22.8'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
 ROOT = Path(__file__).parent
@@ -55,6 +56,39 @@ def additive_change(table, old, new):
     """Only new columns: every old column survives with its type, so rows carry over."""
     current = {f['name']: f['type'] for f in SCHEMA[table][str(new)]}
     return all(current.get(f['name']) == f['type'] for f in SCHEMA[table][str(old)])
+
+
+def migrate_fields(table, old, current, rows, base_rows):
+    previous = {f['name'] for f in SCHEMA[table][str(old)]}
+    fields = SCHEMA[table][str(current)]
+    added = [f['name'] for f in fields if f['name'] not in previous]
+    if not added:
+        return
+    keys = [f['name'] for f in fields if f.get('is_key')]
+    if not keys or not set(keys).issubset(previous):
+        raise ValueError(f'需要人工迁移：{table} v{old} → v{current} 缺少可匹配的完整主键')
+    originals = {}
+    for record in base_rows:
+        key = tuple(record[k] for k in keys)
+        values = {k: record[k] for k in added}
+        if key in originals and originals[key] != values:
+            raise ValueError(f'原版表的主键对应多组新增值：{table} {key}')
+        originals[key] = values
+    for row in rows:
+        row.update(originals.get(tuple(row[k] for k in keys), {}))
+
+
+def native_ability_ids(game):
+    table = 'unit_special_abilities_tables'
+    parts = read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\' + table + '\\'))
+    return {row['unique_id'] for data in parts.values() for row in decode(table, data)[1]}
+
+
+def allocate_ability_id(occupied, preferred):
+    while preferred in occupied:
+        preferred += 1
+    occupied.add(preferred)
+    return preferred
 
 
 def self_restoration_rows(table, rows, ability_key):
@@ -185,12 +219,12 @@ def sha(data):
 
 
 def game_path(path):
-    path = Path(path).resolve()
+    path = Path(path).absolute()
     if path.name.lower() == 'data' and (path.parent / 'Warhammer3.exe').is_file():
         path = path.parent
     if not (path / 'Warhammer3.exe').is_file() or not (path / 'data/db.pack').is_file():
         raise ValueError('请选择包含 Warhammer3.exe 和 data/db.pack 的游戏目录')
-    return path
+    return path.resolve()
 
 
 _VDF_KV_PATTERN = re.compile(r'"([^"]+)"\s+"([^"]+)"')
@@ -334,13 +368,18 @@ def discover_game(default='', roots=None):
     return default
 
 
+GAME = os.environ.get('WH3_GAME_DIR') or discover_game()
+
+
 def discover(game, workshop=None, local_dir=None):
     game = game_path(game)
     root = Path(workshop) if workshop else game.parent.parent / 'workshop/content/1142710'
     local = Path(local_dir) if local_dir else REFERENCE
     found = {}
     for key, (ident, name) in MODS.items():
-        candidates = [root / ident / name, game / 'data' / name, local / 'workshop' / name]
+        bundled, workshop_file = local / 'workshop' / name, root / ident / name
+        candidates = [workshop_file, bundled] if workshop else [bundled, workshop_file]
+        candidates.append(game / 'data' / name)
         found[key] = next((p for p in candidates if p.is_file()), None)
     return found
 
@@ -397,7 +436,8 @@ def build(game, options, workshop=None, local_dir=None):
                 files['db\\' + table + '\\zz_wh3_personal_trainer'] = encode(table, version, rows)
         if options.ammunition:
             if options.regeneration or options.reload:
-                separate_repeating_ammo(files, 'blood', 'wh3pt_static_ammo', 1, 1910401)
+                separate_repeating_ammo(files, 'blood', 'wh3pt_static_ammo', 1,
+                                        allocate_ability_id(native_ability_ids(game), 1910401))
             else:
                 for name, data in list(files.items()):
                     if name.startswith('db\\'):
@@ -497,14 +537,10 @@ def build(game, options, workshop=None, local_dir=None):
             for base_name, base_data in base.items():
                 if base_name.startswith('db\\' + table + '\\'):
                     base_rows.extend(decode(table, base_data)[1])
-            key_name = 'key' if rows and 'key' in rows[0] else 'id'
-            by_key = {r.get(key_name): r for r in base_rows if key_name in r}
-            old_fields = {f['name'] for f in SCHEMA[table][str(old)]}
-            for row in rows:
-                vanilla = by_key.get(row.get(key_name), {})
-                for f in SCHEMA[table][str(current)]:
-                    if f['name'] not in old_fields and f['name'] in vanilla:
-                        row[f['name']] = vanilla[f['name']]
+            migrate_fields(table, old, current, rows, base_rows)
+            removed = {f['name'] for f in SCHEMA[table][str(old)]} - {f['name'] for f in SCHEMA[table][str(current)]}
+            if removed:
+                warnings.append(f'{table} v{current} 已移除旧字段：' + '、'.join(sorted(removed)))
         files[name] = encode(table, current, rows)
         decode(table, files[name])
     # Detect cross-pack DB key collisions, including differently named preset files.
@@ -524,8 +560,9 @@ def build(game, options, workshop=None, local_dir=None):
                     raise ValueError('重复的预设数据，请只选择一种：' + table + '/' + str(identity))
                 table_keys[key] = name
     # Marker belongs only to this application and is checked before replacing/removing a pack.
-    files['wh3_personal_trainer_marker.txt'] = b'WH3-PERSONAL-TRAINER-v1'
+    files[MARKER_FILE] = MARKER
     files[MANIFEST] = make_manifest(game, tables, VERSION)
+    seal_manifest(files)
     payload = write_pack(files)
     return payload, {'options': asdict(options), 'sources': sources, 'migrations': migrations,
                      'files': sorted(files), 'sha256': sha(payload), 'warnings': warnings,
@@ -555,42 +592,125 @@ def running():
 
 
 def owned(path):
-    entries = read_pack(path, lambda n: n == 'wh3_personal_trainer_marker.txt')
-    if entries.get('wh3_personal_trainer_marker.txt') != b'WH3-PERSONAL-TRAINER-v1':
+    entries = read_pack(path, lambda n: n == MARKER_FILE)
+    if entries.get(MARKER_FILE) not in (MARKER, b'WH3-PERSONAL-TRAINER-v1'):
         raise ValueError('目标同名文件不属于本修改器，已拒绝覆盖或删除')
 
 
+def user_data_dir():
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'WH3PersonalTrainer'
+
+
+def pack_target(game):
+    data = game_path(game) / 'data'
+    target = data / PACK_NAME
+    if any(p.is_symlink() or p.is_junction() for p in (data, target)):
+        raise ValueError('修改器包和 data 目录不能是链接或目录联接点')
+    if target.exists() and not target.is_file():
+        raise ValueError('修改器包路径已被目录占用')
+    return target
+
+
+def backup_pack(target, history):
+    old = target.read_bytes()
+    name = sha(old) + '.pack'
+    try:
+        atomic_write(Path(history) / name, old)
+    except OSError:
+        fallback = user_data_dir() / 'history' / name
+        try:
+            atomic_write(fallback, old)
+        except OSError as exc:
+            raise OSError(f'备份写入失败，原包已保留。备用位置：{fallback}') from exc
+
+
+def newer_version(installed, candidate):
+    def parts(value):
+        if isinstance(value, str) and re.fullmatch(r'\d+(?:\.\d+)*', value):
+            numbers = [int(n) for n in value.split('.')]
+            while numbers and numbers[-1] == 0:
+                numbers.pop()
+            return tuple(numbers)
+        return None
+    old, new = parts(installed), parts(candidate)
+    return old is not None and new is not None and old > new
+
+
+def exclusive_pack_operation(operation):
+    """Serialize installers working on the same game, including separate EXE processes."""
+    @wraps(operation)
+    def run(game, *args, **kwargs):
+        target = pack_target(game)
+        key = sha(os.path.normcase(str(target)).encode('utf-8'))
+        lock = Path(tempfile.gettempdir()) / ('wh3pt-' + key + '.lock')
+        with lock.open('a+b') as stream:
+            stream.seek(0)
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise ValueError('该游戏目录正在被另一项安装操作使用，请稍后重试') from exc
+            return operation(game, *args, **kwargs)
+    return run
+
+
+@exclusive_pack_operation
+def quarantine_conflict(game):
+    """Preserve the conflicting file on the same volume, outside the game's *.pack list."""
+    target = pack_target(game)
+    if running():
+        raise ValueError('请先退出游戏，再隔离冲突包')
+    try:
+        owned(target)
+    except ValueError:
+        pass
+    else:
+        raise ValueError('这是可识别的修改器包，请使用卸载或重新安装')
+    destination = target.with_name(target.name + '.' + uuid.uuid4().hex[:12] + '.disabled')
+    target.rename(destination)
+    return destination
+
+
+@exclusive_pack_operation
 def install(game, payload, history):
-    game = game_path(game)
+    target = pack_target(game)
     if running():
         raise ValueError('请先退出游戏，再安装或更新功能')
-    target = game / 'data' / PACK_NAME
-    if target.is_symlink() or (game / 'data').is_symlink():
-        raise ValueError('安装目标不能是目录链接')
-    if target.exists():
-        owned(target)
-        old = target.read_bytes()
-        atomic_write(Path(history) / (sha(old) + '.pack'), old)
     # Validate payload and ownership using an isolated local file before touching game data.
     with tempfile.TemporaryDirectory() as tmp:
-        check = Path(tmp) / PACK_NAME; check.write_bytes(payload); owned(check)
+        check = Path(tmp) / PACK_NAME
+        check.write_bytes(payload)
+        owned(check)
+        manifest = read_manifest(check)
+        verify_contents(check, manifest)
+        incoming = (manifest or {}).get('trainer_version', VERSION)
+    if target.exists():
+        owned(target)
+        try:
+            installed = (read_manifest(target) or {}).get('trainer_version')
+        except ValueError:
+            installed = None  # An intact ownership marker still permits a backed-up repair.
+        if newer_version(installed, incoming):
+            raise ValueError(f'已安装较新版本 {installed}，请使用对应版本或更新的安装器')
+        backup_pack(target, history)
     atomic_write(target, payload)
     if sha(target.read_bytes()) != sha(payload):
         raise IOError('安装回读不一致')
     return target
 
 
+@exclusive_pack_operation
 def uninstall(game, history):
-    game = game_path(game)
+    target = pack_target(game)
     if running():
         raise ValueError('请先退出游戏')
-    target = game / 'data' / PACK_NAME
     if not target.exists():
         return False
-    if target.is_symlink() or (game / 'data').is_symlink():
-        raise ValueError('卸载目标不能是目录链接')
     owned(target)
-    old = target.read_bytes()
-    atomic_write(Path(history) / (sha(old) + '.pack'), old)
+    backup_pack(target, history)
     target.unlink()
     return True

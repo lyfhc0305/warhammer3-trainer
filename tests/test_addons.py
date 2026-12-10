@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from lupa.lua51 import LuaRuntime
-from tests import ROOT, SRC, REFERENCE
+from tests import requires_game, ROOT, SRC, REFERENCE
 from build_ingame import build_ingame, rebuild_ui_only
 from database import decode, encode
 from pack_io import read_pack
@@ -47,6 +47,7 @@ class AddonTests(unittest.TestCase):
                 self.assertEqual({r[TABLE_FIELDS[table]] for r in rows}, set(ITEMS))
                 self.assertEqual(len(rows), 19 if table == 'ancillary_to_effects_tables' else 4)
 
+    @requires_game
     def test_removed_magic_effect_is_dropped_without_a_different_flat_bonus(self):
         table = 'ancillary_to_effects_tables'
         rows_for = lambda files: [r for n, b in files.items() if n.startswith('db\\' + table + '\\') for r in decode(table, b)[1]]
@@ -68,6 +69,7 @@ class AddonTests(unittest.TestCase):
         self.assertTrue(all(r[1] for r in rows))
         self.assertFalse(any(n.startswith('ui\\') for n in self.safe))
 
+    @requires_game
     def test_static_and_ingame_build_share_the_same_safe_conversion(self):
         static = unpack(build(GAME, Options(local_mods=[SHOP_FILENAME]), local_dir=REFERENCE)[0])
         ingame = unpack(build_ingame(addons={'shop': True}, local_dir=REFERENCE)[0])
@@ -141,6 +143,7 @@ class AddonTests(unittest.TestCase):
             g.trigger('RitualStartedEvent', key, human, culture)
         self.assertEqual(len(g.grants), 16)
 
+    @requires_game
     def test_event_and_grant_api_match_current_native_scripts(self):
         scripts = read_pack(Path(GAME) / 'data/data_script.pack', lambda n: n.endswith(('wh3_narrative_khorne.lua', 'wh2_dlc12_tehenhauin.lua')))
         khorne = next(b.decode('utf-8') for n, b in scripts.items() if n.endswith('wh3_narrative_khorne.lua'))
@@ -150,6 +153,7 @@ class AddonTests(unittest.TestCase):
         self.assertIn('context:ritual():ritual_key()', khorne)
         self.assertIn('cm:add_ancillary_to_faction(context:performing_faction(), rand_anc, false)', sotek)
 
+    @requires_game
     def test_current_kislev_force_and_province_ritual_keys_exist(self):
         native = read_pack(Path(GAME) / 'data/db.pack',
                            lambda n: n.startswith('db\\rituals_tables\\'))
@@ -177,6 +181,7 @@ class StaticRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '复活需要同时开启.*持续回血'):
             build(GAME, options, local_dir=REFERENCE)
 
+    @requires_game
     def test_resurrection_with_configured_healing_keeps_ammo_disabled(self):
         files = unpack(build(GAME, Options(regeneration=True, resurrection=True, heal_percent=2.5), local_dir=REFERENCE)[0])
         phases = [r for n, b in files.items() if n.startswith('db\\special_ability_phases_tables\\')
@@ -186,6 +191,7 @@ class StaticRecoveryTests(unittest.TestCase):
         self.assertTrue(phases[0]['resurrect'])
         self.assertEqual(phases[0]['replenish_ammo'], 0)
 
+    @requires_game
     def test_static_ammo_cycles_without_healing_and_mixed_mode_keeps_original_phase(self):
         rows_for=lambda files,table:[r for n,b in files.items() if n.startswith('db\\'+table+'\\') for r in decode(table,b)[1]]
         for options in [Options(ammunition=True,ammo_percent=20),
@@ -216,6 +222,7 @@ class StaticRecoveryTests(unittest.TestCase):
                     self.assertTrue(all(r['phase']=='blood' for r in stats))
 
 
+@requires_game
 class BallisticMigrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -306,6 +313,7 @@ class BallisticMigrationTests(unittest.TestCase):
             safe_ballistic_entries(GAME, bad)
 
 
+@requires_game
 class FriendlyFireTests(unittest.TestCase):
     """Against the installed game: what the module changes and what it leaves alone."""
     # What is left reaching allies: heals, a buff, and the shells that carry them.
@@ -398,6 +406,7 @@ class FriendlyFireTests(unittest.TestCase):
 
 
 class PanelStringCompatibilityTests(unittest.TestCase):
+    @requires_game
     def test_ascii_dispatch_and_literal_search_with_standard_or_native_replacements(self):
         files = unpack(build_ingame()[0])
         panel = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
@@ -426,10 +435,12 @@ class PanelStringCompatibilityTests(unittest.TestCase):
                 g.widgets['wh3pt_search'].text = '生命'
                 api.click('search_go')
                 self.assertEqual(set(rows()), {'wh3pt_row_health', 'wh3pt_row_healing', 'wh3pt_row_revive'})
+                self.assertEqual(list(g.stale_ui_calls.values()), [])
                 self.assertEqual(g.native_sub_calls, 0)
 
 
 class SiegeSupplyTests(unittest.TestCase):
+    @requires_game
     def test_scales_only_siege_and_minor_settlement_defender_trickle_rows(self):
         native = []
         for data in read_pack(Path(GAME) / 'data/db.pack', lambda n: n.startswith('db\\' + SIEGE_SUPPLY_TABLE + '\\')).values():
@@ -456,6 +467,7 @@ class SiegeSupplyTests(unittest.TestCase):
             )
             self.assertAlmostEqual(row['source_unitary_value'], orig['source_unitary_value'] * 6.0)
 
+    @requires_game
     def test_validates_multiplier_range_and_wires_battle_metadata(self):
         for bad in (0, -2, 0.1, 1001, 'abc'):
             with self.assertRaises(ValueError):

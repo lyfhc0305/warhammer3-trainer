@@ -9,6 +9,9 @@ local function create_auto_skills(env)
     local api, enabled, running, waiting, again, generation = {}, false, false, false, false, 0
     local data = env.data or {}
     local exclusive, useless = data.exclusive or {}, data.useless or {}
+    local available = data.complete == true
+    local unavailable = '技能互斥表读取不完整，自动加点已暂停。请重新适配并安装。'
+    function api.available() return available end
     -- A character whose picks keep failing is skipped; a run never loops forever.
     local MAX_FAILURES, MAX_STEPS, ATTEMPTS = 3, 400, 5
     -- Runs happen at turn start and after battles, when lua_mod_log.txt is about to be
@@ -39,6 +42,7 @@ local function create_auto_skills(env)
     end
     -- Snapshot the selected character's actual tree, including rank-locked nodes.
     function api.editor(cqi)
+        if not available then return nil, unavailable end
         local ch = cqi and cm:get_character_by_cqi(cqi)
         if not ch or ch:is_null_interface() or ch:faction():name() ~= env.faction():name() then
             return nil, '请先在地图上选中我方领主或英雄'
@@ -265,6 +269,7 @@ local function create_auto_skills(env)
     end
     function api.toggle(value)
         env.faction()
+        if not available and value ~= false then env.message(unavailable); return end
         enabled = value == nil and not enabled or value == true
         cm:set_saved_value(env.setting('auto_skills', 'enabled'), enabled)
         generation, running, waiting, again = generation + 1, false, false, false
@@ -274,7 +279,7 @@ local function create_auto_skills(env)
     end
     function api.reset()
         generation, running, waiting, again = generation + 1, false, false, false
-        enabled = cm:get_saved_value(env.setting('auto_skills', 'enabled')) == true
+        enabled = available and cm:get_saved_value(env.setting('auto_skills', 'enabled')) == true
     end
     core:remove_listener('wh3pt_auto_skills_turn')
     core:add_listener('wh3pt_auto_skills_turn', 'FactionTurnStart', true, function(c)

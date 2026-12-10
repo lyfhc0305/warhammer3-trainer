@@ -12,6 +12,8 @@ import re
 from pack_io import db_header, read_pack
 
 MANIFEST = 'wh3pt_build.json'
+MARKER_FILE = 'wh3_personal_trainer_marker.txt'
+MARKER = b'WH3-PERSONAL-TRAINER-v2'
 # Optional modules an in-game pack can carry, and the parameter each one takes.
 ADDON_KEYS = ('building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply')
 ADDON_VALUES = {'cap': 'cap_value', 'agent_ai': 'agent_ai_value', 'siege_supply': 'siege_supply_value'}
@@ -112,6 +114,30 @@ def read_manifest(pack):
     return manifest if isinstance(manifest, dict) and 'tables' in manifest else None
 
 
+def content_digest(files):
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        if name != MANIFEST:
+            digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(files[name]).digest())
+    return digest.hexdigest()
+
+
+def seal_manifest(files):
+    manifest = json.loads(files[MANIFEST])
+    manifest['content_sha256'] = content_digest(files)
+    files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
+
+
+def verify_contents(pack, manifest, files=None):
+    expected = (manifest or {}).get('content_sha256')
+    if expected is None:
+        marker = files if files is not None else read_pack(pack, lambda n: n == MARKER_FILE)
+        if marker.get(MARKER_FILE) == MARKER:
+            raise ValueError('修改器包缺少内容校验记录，请重新安装')
+    elif expected != content_digest(files if files is not None else read_pack(pack)):
+        raise ValueError('修改器包内容校验失败，请重新安装或卸载')
+
+
 @dataclass
 class Compatibility:
     state: str  # current, compatible (game patched, our tables intact), stale or unknown
@@ -139,6 +165,7 @@ class Compatibility:
 def check(game, pack):
     """Compare a Pack's manifest with the game as it is installed right now."""
     manifest = read_manifest(pack)
+    verify_contents(pack, manifest)
     if manifest is None:
         return Compatibility('unknown')
     if manifest.get('database_sha256') == database_digest(game):

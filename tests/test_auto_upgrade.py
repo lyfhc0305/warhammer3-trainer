@@ -5,7 +5,7 @@ from lupa.lua51 import LuaRuntime
 
 from pack_io import read_pack
 from trainer_core import GAME
-from tests import SRC
+from tests import requires_game, SRC
 
 # The context system is modelled expression by expression: anything the script asks
 # that this table does not know is an error, so a misspelt path cannot pass as "false".
@@ -456,6 +456,7 @@ class AutoUpgradeTests(unittest.TestCase):
         self.api.reset()
         self.assertEqual(self.api.reserve(), 100)
 
+    @requires_game
     def test_every_context_function_exists_in_the_installed_game(self):
         source = (SRC / 'ingame/auto_upgrade.lua').read_text(encoding='utf-8')
         code = '\n'.join(line for line in source.splitlines() if not line.strip().startswith('--'))

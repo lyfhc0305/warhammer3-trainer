@@ -145,7 +145,7 @@ local function create_target_actions(env)
                 end
             end
         end
-        assert(target <= spendable, spendable > 0
+        assert(target <= before or target <= spendable, spendable > 0
             and ('目标点数超出当前可分配技能上限（最多 ' .. tostring(spendable) .. ' 点）')
             or '当前角色没有可分配的未满级技能')
         local carrier

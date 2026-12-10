@@ -243,6 +243,7 @@ local function create_campaign_ops(env)
             return
         end
         note('province_purify ' .. prov_name .. ' (before=' .. tostring(before) .. ')')
+        -- CA treats nil as uncorrupted: positive values reduce the other corruption types.
         cm:change_corruption_in_province_by(prov_name, nil, 100, 'post_battle_corruption_swing')
         defer_readback(function()
             local reg_now = cm:get_region(rkey)
@@ -538,15 +539,25 @@ local function create_campaign_ops(env)
         end)
     end
 
+    local function master_of(f)
+        if f.is_vassal and f:is_vassal() and f.master then
+            local master = f:master()
+            if master and not master:is_null_interface() then return master:name() end
+        end
+    end
+
     function api.diplo_vassal()
-        local _, fname = require_turn()
+        local f, fname = require_turn()
         local tf, tkey = require_foreign_faction(fname)
         assert(cm.force_make_vassal, '当前战役环境不支持强制附庸接口')
         local tname = faction_label(tkey)
-        if tf.is_vassal and tf:is_vassal() and tf.master and not tf:master():is_null_interface() and tf:master():name() == fname then
+        local master = master_of(tf)
+        if master == fname then
             env.message(tname .. ' 已经是我方的附庸势力')
             return
         end
+        assert(master_of(f) ~= tkey, '请先解除我方与目标宗主的附庸关系')
+        assert(not master, '请先解除目标与其现有宗主的附庸关系')
         note('diplo_vassal master=' .. fname .. ' vassal=' .. tkey)
         cm:force_make_vassal(fname, tkey)
         defer_readback(function()
@@ -565,6 +576,9 @@ local function create_campaign_ops(env)
         local tf, tkey = require_foreign_faction(fname)
         assert(cm.force_confederation, '当前战役环境不支持强制合邦接口')
         local tname = faction_label(tkey)
+        local master = master_of(tf)
+        assert(master_of(f) ~= tkey, '请先解除我方与目标宗主的附庸关系')
+        assert(not master or master == fname, '请先解除目标与其现有宗主的附庸关系')
         if f.subculture and tf.subculture then
             local sc_a, sc_b = f:subculture(), tf:subculture()
             local grn = {wh_main_sc_grn_greenskins = true, wh_main_sc_grn_savage_orcs = true}

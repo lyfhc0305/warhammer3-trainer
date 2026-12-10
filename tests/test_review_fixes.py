@@ -6,10 +6,11 @@ import unittest
 from trainer_core import build, GAME, Options
 from pack_io import read_pack, write_pack
 from database import decode
-from tests import REFERENCE
+from tests import requires_game, REFERENCE
 
 
 class ReviewFixTests(unittest.TestCase):
+    @requires_game
     def test_unselected_corrupt_pack_isolated_but_selected_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -19,6 +20,7 @@ class ReviewFixTests(unittest.TestCase):
             self.assertTrue(any('bad.pack' in w for w in report['warnings']))
             with self.assertRaises(Exception): build(GAME,Options(local_mods=['bad.pack']),local_dir=root)
 
+    @requires_game
     def test_restoration_build_drops_reference_cooldown_and_combat_potential(self):
         cases=[
             ('healing',Options(regeneration=True),.125,0,False),

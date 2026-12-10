@@ -3,6 +3,7 @@ local function new_battle_trainer(manager)
     local stopped, started, mode, final_phase = false, false, 'inherit', false
     local magic_on, cooldown_on, ability_wait = false, false, 0
     local silence_on, silenced, silence_ready, silence_blocked, silence_removed = false, {}, false, 0, 0
+    local restore_pending, restore_tries
     local fatigue_on, fatigue_text, fatigue_tries, fatigue_cleared = false, '', {}, {}
     local campaign_revive_rate
     local magic_ui, cooldown_ui, fatigue_ui, silence_ui
@@ -371,39 +372,63 @@ local function new_battle_trainer(manager)
     -- Army abilities belong to no unit and nothing disables them, so what they summon
     -- is removed on arrival. Many summons are ordinary unit types: only a unit that
     -- joins after the first pass counts, and a reinforcement army is a real arrival.
-    local function silence_enemy()
+    local function visit_enemy_units(visit)
         local armies = manager:get_non_player_alliance():armies()
         for a = 1, armies:count() do
             local army = armies:item(a)
             local list = army:units()
-            for i = 1, list:count() do
-                local u = list:item(i)
-                if not u:is_player_controlled() then
-                    local id = u:unique_ui_id()
-                    local entry = silenced[id]
-                    if not entry then
-                        entry = {unit=u, keys={}, summon=silence_ready and not army:is_reinforcement_army()
-                            and ENEMY_SUMMONS.units[u:type()] == true}
-                        silenced[id] = entry
-                    end
-                    silence_blocked = silence_blocked + silence_unit(entry, u)
-                    if entry.summon and u:number_of_men_alive() > 0 then
-                        local killed = command(u, function(uc) uc:kill() end)
-                        if killed and not entry.removed then
-                            entry.removed = true
-                            silence_removed = silence_removed + 1
-                        end
-                    end
+            for i = 1, list:count() do visit(list:item(i), army) end
+        end
+    end
+    local function silence_enemy()
+        visit_enemy_units(function(u, army)
+            if u:is_player_controlled() then return end
+            local id = u:unique_ui_id()
+            local entry = silenced[id]
+            if not entry then
+                entry = {keys={}, summon=silence_ready and not army:is_reinforcement_army()
+                    and ENEMY_SUMMONS.units[u:type()] == true}
+                silenced[id] = entry
+            end
+            silence_blocked = silence_blocked + silence_unit(entry, u)
+            if entry.summon and u:number_of_men_alive() > 0 then
+                local killed = command(u, function(uc) uc:kill() end)
+                if killed and not entry.removed then
+                    entry.removed = true
+                    silence_removed = silence_removed + 1
+                end
+            end
+        end)
+        silence_ready = true
+    end
+    local function restore_abilities(pending, tries)
+        local remaining, failed = {}, 0
+        -- Reacquire live units from the alliance. Never dereference an old
+        -- handle after its army has left the battlefield.
+        local function restore_unit(u)
+            local id = u:unique_ui_id()
+            local entry = pending[id]
+            if not entry or u:is_player_controlled() or u:number_of_men_alive() == 0 then return end
+            for key in pairs(entry.keys) do
+                if not pcall(function() u:disable_special_ability(key, false) end) then
+                    remaining[id] = remaining[id] or {keys={}}
+                    remaining[id].keys[key] = true
+                    failed = failed + 1
                 end
             end
         end
-        silence_ready = true
+        local scanned = pcall(visit_enemy_units, function(u)
+            if not pcall(restore_unit, u) then failed = failed + 1 end
+        end)
+        if not scanned then remaining, failed = pending, math.max(1, failed) end
+        restore_pending = tries > 1 and next(remaining) and remaining or nil
+        restore_tries = tries - 1
+        return failed
     end
     local function release_enemy()
-        for _, entry in pairs(silenced) do
-            for key in pairs(entry.keys) do entry.unit:disable_special_ability(key, false) end
-        end
+        local pending = silenced
         silenced, silence_ready, silence_blocked, silence_removed = {}, false, 0, 0
+        return restore_abilities(pending, 3)
     end
     -- Perfect vigour freezes fatigue at whatever a stance or ritual started the
     -- battle with, so bring that down once. If the freeze also blocks this call,
@@ -446,11 +471,18 @@ local function new_battle_trainer(manager)
         return cleared, stuck
     end
     function api.silence_tick()
-        if not allowed() or not silence_on then return end
+        if not allowed() then return end
+        if not silence_on then
+            if restore_pending and restore_abilities(restore_pending, restore_tries) == 0 then
+                report('禁止敌方技能：已关闭')
+            end
+            return
+        end
         local before = silence_blocked + silence_removed
         local ok, err = pcall(silence_enemy)
         if not ok then
             silence_on = false
+            release_enemy()
             update_magic_buttons()
             report('禁止敌方技能已暂停：' .. tostring(err), 'danger')
         elseif silence_blocked + silence_removed ~= before then
@@ -651,11 +683,13 @@ local function new_battle_trainer(manager)
         if action == 'silence' then
             silence_on = not silence_on
             if silence_on then
+                restore_pending = nil
                 report('禁止敌方技能：已开启，只作用于敌方')
                 api.silence_tick()
             else
-                release_enemy()
-                report('禁止敌方技能：已关闭')
+                local failed = release_enemy()
+                if failed > 0 then report('禁止敌方技能已关闭；' .. tostring(failed) .. ' 项未能恢复', 'danger')
+                else report('禁止敌方技能：已关闭') end
             end
             update_magic_buttons()
             return

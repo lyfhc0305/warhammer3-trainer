@@ -25,6 +25,10 @@ local function create_views(ctx)
     local current_rows, strategic_inputs, strategic_draft = {}, {}, {}
     local gen, timer_seq = 0, 0
     local homes = {}
+    local ui_root, create_ui, cached_items, row_states
+    local function root_key(root)
+        return root.Address and tostring(root:Address()) or root
+    end
     local skill_editor
 
     -- Real-time timers for countdowns: campaign time pauses in dialogs.
@@ -233,7 +237,13 @@ local function create_views(ctx)
     -- on a live row grows the row by a line with its own 应用 / 还原 chips.
     -- ------------------------------------------------------------------
     local function row_state(def)
-        local ok, active, actual = pcall(ctx.read, def)
+        local state = row_states and row_states[def.id]
+        local ok, active, actual
+        if state then ok, active, actual = state[1], state[2], state[3]
+        else
+            ok, active, actual = pcall(ctx.read, def)
+            if row_states then row_states[def.id] = {ok, active, actual} end
+        end
         local lit = ok and active
         local changed = lit and not def.toggle and tonumber(draft[def.id]) ~= actual
         return ok, lit, actual, changed
@@ -321,6 +331,7 @@ local function create_views(ctx)
             local on = skills and skills.enabled() == true
             lit = on
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
+            if skills and not skills.available() then text, disabled = '缺技能表', true end
         elseif cmd.id == 'teleport' then
             local tp = ctx.teleport and ctx.teleport()
             local on = tp and tp.enabled() == true
@@ -333,7 +344,7 @@ local function create_views(ctx)
         if cmd.toggle then
             local width = ROW_W - 36 - 72
             if cmd.id == 'auto_skills' then
-                button(parent, 'skill_template', right - 124, ry + 13, 64, 26, '模板', 'active'):SetDisabled(M.busy)
+                button(parent, 'skill_template', right - 124, ry + 13, 64, 26, '模板', 'active'):SetDisabled(disabled)
                 width = width - 68
             end
             row_head(parent, cmd, ry, width, lit, cmd.hint)
@@ -860,7 +871,7 @@ local function create_views(ctx)
         for _, pair in ipairs(ctx.presets[kind]) do
             local def = definitions[pair[1]]
             if def then
-                local ok, active, actual = pcall(ctx.read, def)
+                local ok, active, actual = row_state(def)
                 items[#items + 1] = {def = def, value = pair[2], active = ok and active, actual = actual}
             end
         end
@@ -951,8 +962,9 @@ local function create_views(ctx)
     -- ------------------------------------------------------------------
     -- Render: everything inside the panel below the header, every time.
     -- ------------------------------------------------------------------
-    local function render()
+    local function render(navigation)
         if not panel then return end
+        if root_key(core:get_ui_root()) ~= ui_root then create_ui(); return end
         ctx.faction()
         V.capture()
         K.set_origin(panel:Position())   -- the player may have dragged the panel
@@ -961,7 +973,16 @@ local function create_views(ctx)
         prune_controls()
         current_rows, search = {}, nil
         strategic_inputs = {}
-        local act_list = ctx.active_items()
+        if not navigation or not cached_items then
+            row_states = {}
+            cached_items = ctx.active_items(row_states)
+            local snapshot = cached_items
+            later(200, function() if cached_items == snapshot then cached_items = nil end end)
+        else
+            -- Recheck the visible controls; a native effect may have changed between clicks.
+            row_states = {}
+        end
+        local act_list = cached_items
         local total = #act_list
 
         if rail_count_ui then refit(rail_count_ui, tostring(total) .. ' 项', total > 0 and 'enabled' or 'active') end
@@ -1031,6 +1052,7 @@ local function create_views(ctx)
     end
 
     function V.show_status()
+        if panel and root_key(core:get_ui_root()) ~= ui_root then create_ui(); return end
         if status_ui then
             local w = ui.undo and (CW - 16 - 70) or (CW - 16)
             K.set_size(status_ui, px(w), px(30))
@@ -1077,8 +1099,10 @@ local function create_views(ctx)
 
     local function store_point(u, name)
         local x, y = u:Position()
-        cm:set_saved_value(PREFIX .. name .. '_x', x)
-        cm:set_saved_value(PREFIX .. name .. '_y', y)
+        for axis, value in pairs({x=x, y=y}) do
+            local key = PREFIX .. name .. '_' .. axis
+            if cm:get_saved_value(key) ~= value then cm:set_saved_value(key, value) end
+        end
     end
 
     local function left_home(u, name)
@@ -1100,10 +1124,8 @@ local function create_views(ctx)
         return x, y
     end
 
-    local function create_ui()
-        local root = core:get_ui_root()
-        if panel then left_home(panel, 'panel'); V.capture(); panel:Destroy() end
-        if launcher then left_home(launcher, 'launcher'); launcher:Destroy() end
+    function V.detach()
+        ui_root, cached_items, row_states = nil, nil, nil
         gen = gen + 1
         panel, launcher, rows_parent, overlay_parent, title_ui, rail_count_ui = nil, nil, nil, nil, nil, nil
         search, status_ui, status_dot_ui, list_ui = nil, nil, nil, nil
@@ -1111,6 +1133,17 @@ local function create_views(ctx)
         ui.panel_controls = nil
         for k in pairs(ctx.controls) do ctx.controls[k] = nil end
         if K.clear_meta then K.clear_meta() end
+    end
+
+    create_ui = function()
+        local root = core:get_ui_root()
+        local current = root_key(root)
+        if ui_root == current then
+            if panel then left_home(panel, 'panel'); V.capture(); panel:Destroy() end
+            if launcher then left_home(launcher, 'launcher'); launcher:Destroy() end
+        end
+        V.detach()
+        ui_root = current
         local rw, rh = K.compute_scale(root)
         local panel_h = ui.collapsed and K.RAIL_H or K.PANEL_H
         local pw, ph = px(ui.collapsed and RAIL_W or DESIGN_W), px(panel_h)
@@ -1203,6 +1236,7 @@ local function create_views(ctx)
     -- never sliced by the native UTF-8 string functions.
     -- ------------------------------------------------------------------
     function V.click(id)
+        if panel and root_key(core:get_ui_root()) ~= ui_root then create_ui() end
         local previous = ctx.faction_name()
         ctx.faction()
         if previous ~= ctx.faction_name() then
@@ -1470,11 +1504,12 @@ local function create_views(ctx)
                 if on then draft[key] = tostring(actual); V.sync_input(key) end
             end
         end
-        render()
+        render(substring(id, 1, 4) == 'tab_' or id == 'favourites_only' or id == 'sheet_close')
     end
 
     -- A new player faction gets a fresh UI state; saved drafts are the model's.
     function V.reset()
+        cached_items, row_states = nil, nil
         skill_editor = nil
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
@@ -1484,7 +1519,7 @@ local function create_views(ctx)
         for index, def in ipairs(STRATEGIC.resources) do
             strategic_draft['resource_' .. index] = cm:get_saved_value(ctx.setting('resource_' .. def.id, 'target'))
         end
-        close_list()
+        if panel and root_key(core:get_ui_root()) ~= ui_root then create_ui() else close_list() end
     end
 
     function V.layout_info()
@@ -1496,6 +1531,8 @@ local function create_views(ctx)
     function V.launcher() return launcher end
     function V.panel() return panel end
     function V.left_home(u, name) return left_home(u, name) end
-    function V.store_point(u, name) return store_point(u, name) end
+    function V.store_point(u, name)
+        if u and root_key(core:get_ui_root()) == ui_root then store_point(u, name) end
+    end
     return V
 end

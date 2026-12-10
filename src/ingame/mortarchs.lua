@@ -41,8 +41,11 @@ local function create_mortarch_actions(env)
         if not api.supported() then return end
         local f = env.faction()
         if not api.enabled() then return end
-        local bundle = cm:create_new_custom_effect_bundle(bundle_key)
-        assert(bundle and not bundle:is_null_interface(), '缺少死亡统帅修改数据')
+        local bundle
+        if not (f.has_effect_bundle and f:has_effect_bundle(bundle_key)) then
+            bundle = cm:create_new_custom_effect_bundle(bundle_key)
+            assert(bundle and not bundle:is_null_interface(), '缺少死亡统帅修改数据')
+        end
         for _, name in ipairs(names) do
             local ritual = key(name)
             local status = f:rituals():ritual_status(ritual)
@@ -50,13 +53,17 @@ local function create_mortarch_actions(env)
             if cm:get_saved_value(setting('restore_' .. name)) == nil then
                 cm:set_saved_value(setting('restore_' .. name), status:script_locked())
             end
-            assert(bundle:add_effect('wh3_dlc29_nag_mortarch_ritual_unlock_' .. name, 'faction_to_faction_own', 1), '无法添加收服解锁效果')
-            cm:unlock_ritual(f, ritual, 0)
+            if bundle then
+                assert(bundle:add_effect('wh3_dlc29_nag_mortarch_ritual_unlock_' .. name, 'faction_to_faction_own', 1), '无法添加收服解锁效果')
+            end
+            if status:script_locked() then cm:unlock_ritual(f, ritual, 0) end
         end
         -- Native costs accumulate +35% per subjugation; offset all nine uses.
-        assert(bundle:add_effect('wh3_dlc29_effect_cost_mortarchs_subjugation', 'faction_to_faction_own', -1000), '无法添加收服费用效果')
-        bundle:set_duration(0)
-        cm:apply_custom_effect_bundle_to_faction(bundle, f)
+        if bundle then
+            assert(bundle:add_effect('wh3_dlc29_effect_cost_mortarchs_subjugation', 'faction_to_faction_own', -1000), '无法添加收服费用效果')
+            bundle:set_duration(0)
+            cm:apply_custom_effect_bundle_to_faction(bundle, f)
+        end
         for _, name in ipairs(names) do
             assert(not f:rituals():ritual_status(key(name)):script_locked(), '收服条件解锁失败：' .. name)
         end

@@ -1,4 +1,5 @@
-import json
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 import shutil
 import struct
@@ -7,12 +8,14 @@ import unittest
 from unittest.mock import patch
 from dataclasses import asdict
 from trainer_core import *
-from database import decode
+from database import decode, table_version
+from tools.release_info import release_references
 
-from tests import ROOT, SRC, REFERENCE
+from tests import requires_game, ROOT, SRC, REFERENCE
 
 
 class TrainerTests(unittest.TestCase):
+    @requires_game
     def test_custom_attributes_roundtrip(self):
         from attributes import ATTRIBUTES, NEGATIVE
         values = {key: 47.5 for key in ATTRIBUTES}
@@ -34,11 +37,13 @@ class TrainerTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 build(GAME, Options(attributes=values), local_dir=REFERENCE)
 
+    @requires_game
     def test_attribute_and_one_turn_combination(self):
         files = self.unpack(build(GAME, Options(attributes={'ward': 48}, local_mods=['@玩家战役1回合建筑.pack']), local_dir=REFERENCE)[0])
         _, rows = decode('campaign_difficulty_handicap_effects_tables', next(b for n, b in files.items() if 'campaign_difficulty_handicap' in n))
         self.assertEqual(sorted({r['effect_value'] for r in rows}), [-500, 48])
 
+    @requires_game
     def test_custom_basic_values(self):
         files = self.unpack(build(GAME, Options(ammunition=True, ammo_percent=23, reload=True, reload_value=37, foreign_replenishment=True, foreign_value=82))[0])
         for n, b in files.items():
@@ -54,23 +59,43 @@ class TrainerTests(unittest.TestCase):
             path = Path(temp) / 'test.pack'; path.write_bytes(payload)
             return read_pack(path)
 
+    @requires_game
     def test_all_local_mods_migrate_and_roundtrip(self):
-        report = []
-        for path in REFERENCE.glob('*.pack'):
-            if path.name == PACK_NAME: continue
+        native_version = lru_cache(maxsize=None)(lambda table: table_version(GAME, table))
+        for path in release_references():
+            if path.parent != REFERENCE:
+                continue  # Workshop packs have separate build paths and integration tests.
             with self.subTest(mod=path.name):
-                payload, result = build(GAME, Options(local_mods=[path.name]), local_dir=REFERENCE)
+                payload, _ = build(GAME, Options(local_mods=[path.name]), local_dir=REFERENCE)
                 files = self.unpack(payload)
+                output_rows = {}
                 for name, data in files.items():
                     if name.startswith('db\\'):
                         table = name.split('\\')[1]
                         version, rows = decode(table, data)
-                        self.assertEqual(decode(table, encode(table, version, rows)), (version, rows))
-                report.append({'mod': path.name, 'status': 'offline-pass', 'migrations': result['migrations']})
-        self.assertGreaterEqual(len(report), 25)
-        (ROOT / 'output').mkdir(exist_ok=True)
-        (ROOT / 'output/local-validation.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+                        self.assertEqual(version, native_version(table), table)
+                        self.assertEqual(encode(table, version, rows), data, table)
+                        output_rows.setdefault(table, []).extend(rows)
+                self.assertTrue(output_rows)
+                if path.name in (SHOP_FILENAME, BALLISTIC_FILENAME):
+                    continue  # These modules deliberately filter and replace source records.
+                source_rows = {}
+                for name, data in read_pack(path).items():
+                    if name.startswith('db\\'):
+                        table = name.split('\\')[1]
+                        _, rows = decode(table, data)
+                        source_rows.setdefault(table, []).extend(rows)
+                self.assertEqual(output_rows.keys(), source_rows.keys())
+                for table, original in source_rows.items():
+                    migrated = output_rows[table]
+                    self.assertEqual(len(original), len(migrated), table)
+                    if original:
+                        fields = sorted(original[0].keys() & migrated[0].keys())
+                        expected = Counter(tuple(row[k] for k in fields) for row in original)
+                        actual = Counter(tuple(row[k] for k in fields) for row in migrated)
+                        self.assertEqual(actual, expected, table)
 
+    @requires_game
     def test_all_basic(self):
         options = Options(**{k: True for k, v in asdict(Options()).items() if type(v) is bool})
         files = self.unpack(build(GAME, options)[0])
@@ -82,6 +107,7 @@ class TrainerTests(unittest.TestCase):
         self.assertAlmostEqual(rows[0]['heal_amount'], .125)
         self.assertFalse(rows[0]['freeze_fatigue'])
 
+    @requires_game
     def test_vigour_has_no_hidden_battle_effects(self):
         files = self.unpack(build(GAME, Options(vigour=True))[0])
         dbs = [n for n in files if n.startswith('db\\')]
@@ -90,6 +116,7 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual(len(rows), 5)
         self.assertTrue(all(r['human'] and r['effect'] == EFFECTS['vigour'] for r in rows))
 
+    @requires_game
     def test_conflicting_strengths_rejected(self):
         # Two packs that set the same effect to different values cannot be merged.
         weaker, stronger = '@玩家部队33特保.pack', '@玩家部队99特保.pack'
@@ -108,6 +135,7 @@ class TrainerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '冲突'):
                 build(GAME, Options(local_mods=[weaker, stronger]), local_dir=temp)
 
+    @requires_game
     def test_campaign_combination_preserves_ai_nerf(self):
         names = [p.name for p in REFERENCE.glob('@玩家战役*.pack')]
         files = self.unpack(build(GAME, Options(local_mods=names), local_dir=REFERENCE)[0])
@@ -150,6 +178,7 @@ class TrainerTests(unittest.TestCase):
             with self.assertRaises(ValueError): uninstall(game, history)
             self.assertEqual(target.read_bytes(), before)
 
+    @requires_game
     @patch('trainer_core.running', return_value=True)
     def test_running_game_blocks_mutation(self, _):
         with self.assertRaisesRegex(ValueError, '退出游戏'):

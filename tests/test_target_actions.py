@@ -244,6 +244,12 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(self.g.spendable_points(), 1)
         self.assertEqual(self.g.skills[2].Level, 0)
 
+    def test_displayed_excess_points_can_be_reduced_above_new_tree_capacity(self):
+        self.lua.execute('raw_points=12; function spendable_points() return raw_points end')
+        self.api.skill_points(9)
+        self.settle()
+        self.assertEqual(self.g.raw_points, 9)
+
     def test_skill_points_rejects_invalid_targets_and_reports_failed_readback(self):
         for bad in (-1, 100, 1.5, 8):  # 8 exceeds spendable cap of 7
             with self.assertRaises(Exception): self.api.skill_points(bad)

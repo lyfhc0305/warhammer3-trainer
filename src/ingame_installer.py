@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -12,13 +13,14 @@ from tkinter import filedialog, messagebox
 from attributes import ATTRIBUTES
 from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, SIEGE_SUPPLY_RATE_RANGE
 from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION, Options,
-                          atomic_write, discover_game, install, uninstall, game_path, owned)
-from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, manifest_addons
+                          atomic_write, discover_game, install, uninstall, game_path, owned,
+                          pack_target, quarantine_conflict, newer_version, user_data_dir)
+from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, manifest_addons, read_manifest, verify_contents
 from pack_io import read_pack, db_header
 import ui_kit as ui
 from ui_kit import THEME, px, launch_game_or_dir
 
-SETTINGS = HOME / 'settings.json'
+SETTINGS = user_data_dir() / 'settings.json'
 
 ADDON_SPECS = [
     ('building', '建筑快捷升级菜单', '复用 cpecific 快捷建造菜单脚本'),
@@ -78,6 +80,7 @@ def verify_game(game, package=BUNDLE):
     files = read_pack(package)
     if files.get('wh3pt_mode.txt') != b'ingame-v2':
         raise ValueError('缺少游戏内面板安装包，请重新构建')
+    verify_contents(package, read_manifest(package), files)
     versions = {n.split('\\')[1]: db_header(b)[0] for n, b in files.items() if n.startswith('db\\')}
     if 'main_unit_ownership_content_pack_junctions_tables' in versions:
         raise ValueError('此包包含会导致游戏启动退出的兵种归属表，请完整重建修改器包')
@@ -111,14 +114,43 @@ def smoke_test(path, game_dir=None):
     """Build-time check of a frozen exe: bundled data and a full rebuild, nothing is installed."""
     try:
         from build_ingame import build_ingame
-        game = game_path(game_dir or discover_game())
+        game = game_path(game_dir or GAME or discover_game())
         with tempfile.TemporaryDirectory() as empty_workshop:
             payload, report = build_ingame(game, local_dir=REFERENCE, workshop=empty_workshop,
                                           addons=dict.fromkeys(ADDON_KEYS, True))
+        with tempfile.TemporaryDirectory() as sandbox:
+            test_game = Path(sandbox) / 'game'
+            data = test_game / 'data'
+            data.mkdir(parents=True)
+            (test_game / 'Warhammer3.exe').touch()
+            shutil.copyfile(game / 'data/db.pack', data / 'db.pack')
+            history = Path(sandbox) / 'history'
+            target = install(test_game, verify_game(game), history)
+            if detect_installed_mode(test_game).kind != 'ok':
+                raise ValueError('隔离安装回读失败')
+            damaged = b'PFH5'
+            target.write_bytes(damaged)
+            if not detect_installed_mode(test_game).conflict:
+                raise ValueError('未识别截断的安装包')
+            original = quarantine_conflict(test_game)
+            install(test_game, payload, history)
+            recorded = manifest_addons(check_compatibility(test_game, target).manifest)
+            if not recorded or recorded['enabled'] != list(ADDON_KEYS):
+                raise ValueError('成品重建的安装包缺少附加模块')
+            if verify_game(test_game, target) != payload or not uninstall(test_game, history):
+                raise ValueError('重新安装或卸载失败')
+            if target.exists() or original.read_bytes() != damaged:
+                raise ValueError('冲突包隔离回读失败')
+        for resource in ['docs/使用说明.txt', 'docs/内置修改器说明.txt', 'SCHEMA-LICENSE.txt']:
+            source = RESOURCE_DIR / resource
+            if not source.is_file() and resource == 'SCHEMA-LICENSE.txt':
+                source = Path(__file__).with_name(resource)
+            if not source.read_bytes():
+                raise ValueError('内置资源为空：' + resource)
         result = dict(version=VERSION, bundle=check_compatibility(game, BUNDLE).state,
                       bundle_bytes=len(verify_game(game, BUNDLE)), rebuilt_bytes=len(verify_game(game, payload)),
                       features=len(report['features']), warnings=report['warnings'],
-                      addons=ADDON_KEYS)
+                      addons=ADDON_KEYS, recovery_verified=True)
     except Exception as exc:
         result = dict(error=f'{type(exc).__name__}: {exc}')
     Path(path).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
@@ -132,6 +164,8 @@ class InstallStatus:
     # Modules the installed pack records (addon_record shape). None when nothing
     # usable is installed, or the pack predates the record.
     addons: dict = None
+    conflict: bool = False
+    newer: bool = False
 
 
 def describe_addons(record):
@@ -149,13 +183,19 @@ def describe_addons(record):
 def detect_installed_mode(game_dir):
     try:
         g = game_path(game_dir)
+        target = pack_target(g)
     except Exception as exc:
         return InstallStatus('error', '游戏目录无效', str(exc))
-    target = g / 'data' / PACK_NAME
     if not target.is_file():
         return InstallStatus('info', '尚未安装', f'已定位游戏目录：{g}。点击「一键安装」即可完成部署。')
     try:
         owned(target)
+    except ValueError as exc:
+        return InstallStatus('error', '检测到同名冲突或损坏文件',
+                             f'{exc}。可先隔离并保留原文件，再重新安装。', conflict=True)
+    except OSError as exc:
+        return InstallStatus('error', '无法读取已安装文件', str(exc))
+    try:
         status = check_compatibility(g, target)
         addons = manifest_addons(status.manifest)
         if not status.usable:
@@ -165,6 +205,9 @@ def detect_installed_mode(game_dir):
         if entries.get('wh3pt_mode.txt') != b'ingame-v2':
             return InstallStatus('info', '已安装旧版静态配置包', '当前安装的是旧版战前静态配置包；重新安装即可切换为游戏内实时面板。')
         installed = status.manifest.get('trainer_version')
+        if newer_version(installed, VERSION):
+            return InstallStatus('info', f'已安装较新版本 {installed}',
+                                 f'本安装器版本为 {VERSION}。请使用较新安装器管理此包。', addons, newer=True)
         if installed != VERSION:
             return InstallStatus('info', f'可更新到 {VERSION}', f'当前安装的是 {installed}。点击「一键安装」更新。', addons)
         ready = '进入单人战役后按 F9，或点击顶栏「◆ 修改器」呼出面板。'
@@ -175,7 +218,11 @@ def detect_installed_mode(game_dir):
                                  f'附加模块：{describe_addons(addons)}。' + ready, addons)
         return InstallStatus('ok', '已安装 · 纯净面板', '一切就绪：' + ready, addons)
     except Exception as exc:
-        return InstallStatus('error', '检测到同名冲突文件', str(exc))
+        return InstallStatus('error', '已安装包校验失败', str(exc))
+
+
+def setting_enabled(value):
+    return str(value).strip().lower() in ('true', '1')
 
 
 def load_settings(path=None):
@@ -185,7 +232,10 @@ def load_settings(path=None):
     selection and the two parameters are read from that layout too.
     """
     try:
-        data = json.loads(Path(path or SETTINGS).read_text(encoding='utf-8'))
+        source = Path(path or SETTINGS)
+        if path is None and not source.exists():
+            source = HOME / 'settings.json'
+        data = json.loads(source.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         data = {}
     if not isinstance(data, dict):
@@ -205,13 +255,13 @@ def load_settings(path=None):
             values['agent_ai_value'] = agent['value']
     return dict(
         game=data['game'] if isinstance(data.get('game'), str) and data['game'] else None,
-        addons={key: bool(switches.get(key, False)) for key in ADDON_KEYS},
+        addons={key: setting_enabled(switches.get(key, False)) for key in ADDON_KEYS},
         addon_values={spec.key: str(values[spec.key]) for spec in ADDON_VALUE_SPECS.values() if spec.key in values},
     )
 
 
 def save_settings(game, addons, addon_values, path=None):
-    data = {'game': game, 'addons': {key: bool(addons.get(key, False)) for key in ADDON_KEYS},
+    data = {'game': game, 'addons': {key: setting_enabled(addons.get(key, False)) for key in ADDON_KEYS},
             'addon_values': dict(addon_values)}
     atomic_write(path or SETTINGS, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
 
@@ -242,7 +292,7 @@ class Installer(tk.Tk):
         footer.pack(side='bottom', fill='x')
         tk.Frame(self, bg=THEME['border'], height=1).pack(side='bottom', fill='x')
         tk.Label(footer, text='v' + VERSION, font=ui.font(self, 'xs'), bg=THEME['side'], fg=THEME['faint']).pack(side='right')
-        for text, cmd in [('查看日志', self.show_log), ('打开游戏目录', self.open_game_dir)]:
+        for text, cmd in [('查看日志', self.show_log), ('验证安装', self.verify_only), ('打开游戏目录', self.open_game_dir)]:
             link = tk.Label(footer, text=text, font=ui.font(self, 'sm'), bg=THEME['side'], fg=THEME['gold'], cursor='hand2')
             link.pack(side='right', padx=(0, px(18)))
             link.bind('<Button-1>', lambda _e, fn=cmd: fn())
@@ -399,7 +449,17 @@ class Installer(tk.Tk):
 
     def _refresh_actions(self):
         kind = self.status.kind
-        if kind == 'ok' and self.pending_change():
+        if self.status.conflict:
+            self.primary_cta_btn.set_text('隔离并保留冲突文件')
+            self.primary_cta_btn.set_command(self.recover)
+            self.reinstall_cta_btn.set_text('重新检查')
+            self.reinstall_cta_btn.set_command(self.verify_only)
+        elif self.status.newer:
+            self.primary_cta_btn.set_text('启动游戏')
+            self.primary_cta_btn.set_command(self.open_game)
+            self.reinstall_cta_btn.set_text('验证安装')
+            self.reinstall_cta_btn.set_command(self.verify_only)
+        elif kind == 'ok' and self.pending_change():
             self.primary_cta_btn.set_text('重新安装以应用更改')
             self.primary_cta_btn.set_command(self.deploy)
             self.reinstall_cta_btn.set_text('启动游戏')
@@ -475,14 +535,26 @@ class Installer(tk.Tk):
         if self._busy:
             return
         try:
-            verify_game(self.path.get())
-            status = detect_installed_mode(self.path.get())
-            if status.kind != 'stale':
-                status = replace(status, title='安装包与游戏表校验通过')
+            game = self.path.get()
+            status = detect_installed_mode(game)
+            if status.kind in ('stale', 'error'):
+                self._draw_badge(status)
+                self.log('验证未通过：' + status.title + '。' + status.desc)
+                return
+            target = pack_target(game)
+            if target.is_file():
+                mode = read_pack(target, lambda n: n == 'wh3pt_mode.txt')
+                if mode.get('wh3pt_mode.txt') == b'ingame-v2':
+                    verify_game(game, target)
+                status = replace(status, title='已安装包与游戏表校验通过')
+            else:
+                verify_game(game)
+                status = replace(status, title='内置包与游戏表匹配，尚未安装')
             self._draw_badge(status)
-            self.log('验证通过：' + self.path.get())
+            self.log(status.title + '：' + game)
         except Exception as exc:
             self._draw_badge(InstallStatus('error', '验证未通过', str(exc)))
+            self.log('验证未通过：' + str(exc))
             messagebox.showerror('验证失败', str(exc))
 
     def _finish_deploy(self, game_dir, target=None, error=None, saved=None):
@@ -490,18 +562,23 @@ class Installer(tk.Tk):
         if error is not None:
             self.refresh_status()
             self.log('安装失败：' + str(error))
-            messagebox.showerror('安装失败', str(error) + '\n\n如果游戏刚更新，可先点「卸载」移除修改器包，保证游戏能启动。')
+            messagebox.showerror('安装失败', str(error))
             return
-        if saved is not None:
-            save_settings(game_dir, saved[0], saved[1])
-        else:
-            self.save()
+        warning = ''
+        try:
+            if saved is not None:
+                save_settings(game_dir, saved[0], saved[1])
+            else:
+                self.save()
+        except OSError as exc:
+            warning = f' 偏好设置未能保存：{exc}'
         # Read the installed pack back: the status card now describes what
         # is really in the game directory.
         self._synced_path = game_dir
         status = detect_installed_mode(game_dir)
-        self._draw_badge(replace(status, desc='已写入并通过回读校验。' + status.desc))
-        self.log('已安装：' + str(target))
+        detail = '已写入并通过回读校验。' if status.kind == 'ok' else ''
+        self._draw_badge(replace(status, desc=detail + status.desc + warning))
+        self.log(('已安装：' if status.kind == 'ok' else status.title + '：') + str(target) + warning)
 
     def deploy(self, async_mode=None):
         if self._busy:
@@ -550,8 +627,25 @@ class Installer(tk.Tk):
 
         self.after(50, poll)
 
+    def recover(self):
+        if self._busy or not messagebox.askyesno('保留并隔离冲突文件',
+                '将游戏 data 目录中的同名文件改为 .disabled 后缀。原文件保留，游戏将停止加载它。继续吗？'):
+            return
+        try:
+            saved = quarantine_conflict(self.path.get())
+        except (OSError, ValueError) as exc:
+            self.refresh_status()
+            messagebox.showerror('隔离失败', str(exc))
+            return
+        self.refresh_status()
+        self._draw_badge(replace(self.status, desc=f'原文件保存在 {saved}。现在可以重新安装。'))
+        self.log('已隔离并保留：' + str(saved))
+
     def remove(self):
         if self._busy:
+            return
+        if self.status.conflict:
+            self.recover()
             return
         if not messagebox.askyesno(
             '卸载修改器',
@@ -569,8 +663,8 @@ class Installer(tk.Tk):
 
     def open_game(self):
         self.refresh_status()
-        if self.status.kind == 'stale':
-            messagebox.showwarning('启动游戏', '修改器包与当前游戏数据不匹配，直接启动可能闪退。请先重新适配，或卸载修改器。')
+        if self.status.kind in ('stale', 'error'):
+            messagebox.showwarning('启动游戏', self.status.title + '。' + self.status.desc)
             return
         if not launch_game_or_dir(self.path.get()):
             messagebox.showinfo('启动游戏', '请先确认游戏安装目录有效。')
@@ -581,7 +675,7 @@ class Installer(tk.Tk):
             os.startfile(p)
 
     def show_guide(self):
-        guide = RESOURCE_DIR / 'docs/内置修改器说明.txt'
+        guide = RESOURCE_DIR / 'docs/使用说明.txt'
         if guide.is_file():
             os.startfile(guide)
         else:

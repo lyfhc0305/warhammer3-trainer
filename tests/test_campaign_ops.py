@@ -3,7 +3,7 @@ from lupa.lua51 import LuaRuntime
 
 from trait_data import negative_traits
 from trainer_core import GAME
-from tests import SRC
+from tests import requires_game, SRC
 
 HARNESS = r'''
 player = 'wh_main_emp_empire'
@@ -283,6 +283,7 @@ class CampaignOpsTests(unittest.TestCase):
         self.lua.execute((SRC / 'ingame/campaign_ops.lua').read_text('utf-8') + '\nops = create_campaign_ops(env)')
         self.ops = self.g.ops
 
+    @requires_game
     def test_live_db_negative_traits_extracts_harmful_traits_without_false_positives(self):
         data = negative_traits(GAME)
         neg = data['negative']
@@ -358,6 +359,13 @@ class CampaignOpsTests(unittest.TestCase):
         self.assertEqual(remaining, ['wh2_main_trait_wins_against_chaos'])
         self.assertIn('拖沓', list(self.g.messages.values())[-1])
         self.assertIn('胆小', list(self.g.messages.values())[-1])
+
+    def test_cannot_make_own_overlord_a_vassal_or_absorb_it(self):
+        self.lua.execute("""trigger('CharacterSelected',{character=function() return chars[201] end})
+            factions.wh_main_emp_empire.vassal_of='wh_main_emp_middenland'""")
+        for command in (self.ops.diplo_vassal, self.ops.diplo_confed):
+            with self.assertRaisesRegex(Exception, '目标宗主'):
+                command()
 
     def test_diplomacy_peace_trade_vassal_confederation_and_readback_rejection(self):
         self.lua.execute("trigger('CharacterSelected', {character = function() return chars[201] end})")

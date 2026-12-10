@@ -1,7 +1,7 @@
 import unittest
 from lupa.lua51 import LuaRuntime
 
-from tests import SRC
+from tests import requires_game, SRC
 from ancillary_data import ancillary_catalog, native_ancillary_files, validate_ancillary_files
 from database import decode
 from trainer_core import GAME
@@ -97,6 +97,7 @@ function current_faction() return faction_obj end
 '''
 
 
+@requires_game
 class AncillaryDispenserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

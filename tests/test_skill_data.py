@@ -1,9 +1,11 @@
+from tests import requires_game
 import unittest
 
 from skill_data import skill_data
 from trainer_core import GAME
 
 
+@requires_game
 class SkillDataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
