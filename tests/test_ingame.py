@@ -196,6 +196,158 @@ class InGameTests(unittest.TestCase):
             self.assertEqual((row.count, row.max), (20, 20))
         self.assertEqual(self.g.army_count, 1)
 
+    def test_legacy_save_preseeds_empty_slots_on_load_for_instant_future_selection(self):
+        self.strategic_fixture()
+        cross = [(i, d) for i, d in sorted(self.api.strategic.units.items())
+                 if '_tmb_' in d.id or '_tze_' in d.id][:4]
+        (i1, u1), (i2, u2), (i3, u3), (_, unowned) = cross
+        for _, u in cross:
+            self.g.missing_groups[u.native_key] = True
+        self.g.unavailable_original = unowned.id
+        self.lua.execute("""
+            function common.get_context_value(kind, key, property)
+                if kind == 'CcoMainUnitRecord' and property == 'IsOwned' then
+                    return key ~= unavailable_original
+                end
+            end
+            recruitment_drawer = root:CreateComponent('recruitment_options', 'ui/wh3pt/label')
+            function find_uicomponent(_, first, second, third)
+                if first == 'main_units_panel' and second == 'recruitment_options' and not third then
+                    return recruitment_drawer
+                end
+            end
+        """)
+        self.g.first_tick()
+        before_status = self.api.model.status
+        # While the army recruitment drawer is open, background pre-seeding stays paused.
+        for _ in range(4):
+            self.g.flush()
+        self.assertEqual(len(self.g.registrations), 0)
+        self.lua.execute('recruitment_drawer:SetVisible(false)')
+        for _ in range(15):
+            self.g.flush()
+        self.assertCountEqual(self.g.registrations.values(), [u1.native_key, u2.native_key, u3.native_key])
+        self.assertTrue(self.g.missing_groups[unowned.native_key])
+        self.assertFalse(self.api.model.native_enabled)
+        self.assertEqual(self.api.model.status, before_status)
+        # Same session before saving: fresh pre-seeded slots still split capacity and stock safely.
+        self.api.native_select(i1)
+        for _ in range(5):
+            self.g.flush()
+        self.assertEqual((self.g.native_pool[u1.native_key].count, self.g.native_pool[u1.native_key].max), (20, 20))
+        # Simulate saving and reloading this campaign: pre-seeded 0/0 slots are now in the save,
+        # no registrations run on load, and clicking multiple cross-faction units opens in one native_flush().
+        self.lua.execute('registrations = {}; saved = {}')
+        self.g.first_tick()
+        self.assertEqual(len(self.g.queue), 0)
+        self.api.native_select(i2)
+        self.api.native_select(i3)
+        self.native_flush()
+        self.assertEqual(len(self.g.registrations), 0)
+        for u in (u2, u3):
+            self.assertEqual((self.g.native_pool[u.native_key].count, self.g.native_pool[u.native_key].max), (20, 20))
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_legacy_click_renders_queued_state_progress_and_preempts_background_preseed(self):
+        self.strategic_fixture()
+        cross = [(i, d) for i, d in sorted(self.api.strategic.units.items()) if '_tmb_' in d.id][:4]
+        (i1, u1), (i2, u2), (i3, u3), (i4, u4) = cross
+        for _, u in cross:
+            self.g.missing_groups[u.native_key] = True
+        self.g.first_tick()
+        self.api.click('open')
+        self.api.click('tab_精英')
+        self.api.click('strategy_filter')
+        self.api.click('strategy_do_' + str(i3))
+        self.api.click('strategy_do_' + str(i4))
+        # Immediate feedback on the click frame before any campaign callback fires:
+        self.assertFalse(self.api.model.busy)
+        self.assertTrue(self.api.model.native_syncing)
+        self.assertEqual(self.g.widgets['wh3pt_status_dot'].state, 'busy_dot')
+        self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i3)].text, '登记中…')
+        self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i4)].text, '登记中…')
+        # First registration step announces live countdown and prioritizes u3/u4 ahead of background u2:
+        self.g.flush()
+        self.assertIn('正在登记精英招募池（剩余', self.api.model.status)
+        for _ in range(10):
+            if not self.api.model.native_syncing:
+                break
+            self.g.flush()
+        self.assertFalse(self.api.model.native_syncing)
+        self.assertEqual(self.g.widgets['wh3pt_status_dot'].state, 'ok_dot')
+        self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i3)].text, '移出招募池')
+        self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i4)].text, '移出招募池')
+        self.assertIn('精英招募池已更新', self.api.model.status)
+        for u in (u3, u4):
+            self.assertEqual((self.g.native_pool[u.native_key].count, self.g.native_pool[u.native_key].max), (20, 20))
+        # Background pre-seeding then resumes quietly for the remaining unselected units (u1, u2):
+        for _ in range(12):
+            self.g.flush()
+        self.assertCountEqual(self.g.registrations.values(), [u1.native_key, u2.native_key, u3.native_key, u4.native_key])
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_preseed_continues_when_game_returns_false_for_missing_drawer(self):
+        self.strategic_fixture()
+        unit = self.api.strategic.units[1]
+        self.g.missing_groups[unit.native_key] = True
+        self.lua.execute("function find_uicomponent() return false end")
+        self.g.first_tick()
+        for _ in range(5):
+            self.g.flush()
+        self.assertEqual(list(self.g.registrations.values()), [unit.native_key])
+        self.assertFalse(self.g.missing_groups[unit.native_key])
+        self.assertEqual(len(self.g.queue), 0)
+
+    def test_background_registration_checks_ownership_linearly(self):
+        self.strategic_fixture()
+        units = [d for _, d in sorted(self.api.strategic.units.items())]
+        existing, unowned = units[:2]
+        for d in units[1:]:
+            self.g.missing_groups[d.native_key] = True
+        self.g.unavailable_original = unowned.id
+        self.lua.execute("""
+            ownership_checks = {}
+            function common.get_context_value(kind, key, prop)
+                assert(kind == 'CcoMainUnitRecord' and prop == 'IsOwned')
+                ownership_checks[key] = (ownership_checks[key] or 0) + 1
+                return key ~= unavailable_original
+            end
+        """)
+        self.g.first_tick()
+        for _ in range(2 * len(units) + 5):
+            self.g.flush()
+        self.assertCountEqual(self.g.registrations.values(), [d.native_key for d in units[2:]])
+        self.assertIsNone(self.g.ownership_checks[existing.id])
+        self.assertEqual(self.g.ownership_checks[unowned.id], 1)
+        # At most one extra lookup to recheck the first candidate after a UI pause.
+        self.assertLessEqual(sum(self.g.ownership_checks.values()), len(units))
+        self.assertEqual(len(self.g.queue), 0)
+
+    def test_batch_progress_counts_all_selected_slots_until_stock_is_filled(self):
+        self.strategic_fixture()
+        foreign = [(i, d) for i, d in sorted(self.api.strategic.units.items()) if '_tmb_' in d.id]
+        batch, (ready_index, ready) = foreign[:3], foreign[3]
+        for _, d in batch:
+            self.g.missing_groups[d.native_key] = True
+        self.g.first_tick()
+        for _ in range(12):
+            self.g.flush()
+        self.api.native_select(ready_index)
+        self.native_flush()
+        self.assertEqual(self.g.native_pool[ready.native_key].count, 20)
+        for i, _ in batch:
+            self.api.click('strategy_do_' + str(i))
+        self.g.flush()
+        for _, d in batch:
+            row = self.g.native_pool[d.native_key]
+            self.assertEqual((row.count, row.max), (0, 20))
+        self.assertIn('剩余 3 项', self.api.model.status)
+        self.api.click('strategy_do_' + str(batch[-1][0]))
+        for _ in range(6):
+            self.g.flush()
+        self.assertEqual([self.g.native_pool[d.native_key].count for _, d in batch], [20, 20, 0])
+        self.assertFalse(self.api.model.native_syncing)
+
     def test_legacy_registration_rejection_stops_and_can_retry(self):
         self.strategic_fixture()
         index, unit = next((i,d) for i,d in self.api.strategic.units.items() if '_tmb_' in d.id)

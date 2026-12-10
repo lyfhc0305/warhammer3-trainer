@@ -9,7 +9,7 @@ local definitions, command_defs, draft, cmd_draft, favourites, controls = {}, {}
 -- Model state the views read: busy while a read-back is pending, the selected
 -- character, the native recruitment pool and the status line.
 local M = {busy = false, selected_cqi = nil, native_enabled = false, native_selected = {}, native_excluded = {},
-    status = '就绪：仅作用于当前玩家势力', status_error = false}
+    native_syncing = false, native_ready = {}, status = '就绪：仅作用于当前玩家势力', status_error = false}
 local faction_name
 local render, create_ui, set_native_recruitment, reset_player_context, elite_tabs, views
 local player_epoch = 0
@@ -635,9 +635,10 @@ local function set_resource(index, raw)
 end
 -- Native recruitment owns army creation, payment, cards and detailed tooltips.
 -- Only our isolated main-unit records are modified; vanilla pools remain intact.
-local native_pending, native_revision = false, 0
-local native_waiting, native_announce = false, false
-local registering, register_checks = nil, 0
+local elite = {
+    pending = false, revision = 0, waiting = false, announce = false,
+    registering = nil, checks = 0, preseeding = false, next_index = 1, attempted = {}, fresh = {},
+}
 local POOL_STOCK, CAP_SOURCE = 20, 'wh3pt_elite_stock'
 local function pool_units()
     local pool = faction():mercenary_pool()
@@ -645,11 +646,14 @@ local function pool_units()
     return pool:mercenary_pool_units()
 end
 local function pool_entries()
-    local list, result = pool_units(), {}
+    local list, result, ready = pool_units(), {}, {}
     for i = 0, list:num_items() - 1 do
         local entry = list:item_at(i)
-        result[entry:unit_record():key()] = {count=entry:unit_count(), max=entry:current_max_units(), index=i}
+        local key, count, max = entry:unit_record():key(), entry:unit_count(), entry:current_max_units()
+        result[key] = {count=count, max=max, index=i}
+        if count == POOL_STOCK and max == POOL_STOCK then ready[key] = true end
     end
+    M.native_ready = ready
     return result
 end
 local function set_pool_capacity(key, entry, target)
@@ -679,35 +683,73 @@ local function native_wanted(def)
     end
     return M.native_selected[def.id] == true
 end
+local function has_unready_wanted()
+    if not M.native_enabled then return false end
+    local ok, f = pcall(faction)
+    if not ok or not f then return false end
+    for _, def in ipairs(STRATEGIC.units) do
+        if not M.native_ready[def.native_key] and native_wanted(def) then
+            return true
+        end
+    end
+    return false
+end
+local function pending_wanted_info()
+    local count, first_name = 0, nil
+    for _, def in ipairs(STRATEGIC.units) do
+        if not M.native_ready[def.native_key] and native_wanted(def) then
+            count = count + 1
+            if not first_name then first_name = strategic_name(def) end
+        end
+    end
+    return count, first_name
+end
 local function sync_native_pool()
     elite_trace('sync: read pool', faction_name)
     local f, entries, expected = faction(), pool_entries(), {}
-    if registering then
-        local def, entry = registering, entries[registering.native_key]
+    if elite.registering then
+        local def, entry = elite.registering, entries[elite.registering.native_key]
         if native_wanted(def) then
             if not entry then
-                register_checks = register_checks + 1
-                if register_checks < 5 then return nil end
-                registering = nil
+                elite.checks = elite.checks + 1
+                if elite.checks < 5 then return nil end
+                elite.registering = nil
                 error('游戏未登记' .. strategic_name(def) .. '，请再点一次开启精英招募')
             end
             -- The native registration, capacity update and first stock change
             -- must be consumed on different campaign updates. Keep only the key
             -- between callbacks and re-enumerate the live pool each time.
             set_pool_capacity(def.native_key, entry, POOL_STOCK)
-            registering = nil
+            elite.fresh[def.native_key] = nil
+            elite.registering = nil
+            return nil
+        elseif not entry and elite.checks < 5 then
+            elite.checks = elite.checks + 1
             return nil
         end
-        registering = nil
+        if entry then elite.fresh[def.native_key] = true end
+        elite.registering = nil
     end
+    local fresh_upgraded = false
+    for _, def in ipairs(STRATEGIC.units) do
+        local key = def.native_key
+        local entry = entries[key]
+        if native_wanted(def) and entry and elite.fresh[key] then
+            set_pool_capacity(key, entry, POOL_STOCK)
+            elite.fresh[key] = nil
+            fresh_upgraded = true
+        end
+    end
+    if fresh_upgraded then return nil end
     for _, def in ipairs(STRATEGIC.units) do
         local wanted = native_wanted(def)
         if wanted and not entries[def.native_key] then
             local key = def.native_key
             elite_trace('register empty', key)
+            elite.attempted[key] = true
             cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
                 0, 0, 0, 0, '', '', '', false, key)
-            registering, register_checks = def, 0
+            elite.registering, elite.checks = def, 0
             return nil
         end
         if entries[def.native_key] then expected[def.native_key] = wanted and POOL_STOCK or 0 end
@@ -857,32 +899,110 @@ local function arrange_native_cards()
     elite_tabs.apply(found and UIComponent(found) or nil, list_view, boxes, cards, M.native_enabled)
     elite_trace('arrange: done')
 end
-local function schedule_native_sync(announce, reason)
-    elite_trace('schedule', reason or (announce and 'panel' or 'quiet'), native_pending and 'already pending' or '')
-    native_announce = native_announce or announce == true
-    if native_pending then return end
-    native_pending = true
+local function recruitment_drawer_open()
+    if pre_battle_open() then return true end
+    if type(find_uicomponent) ~= 'function' then return false end
+    local ok_d, display = pcall(native_recruitment_display)
+    if ok_d and display and display:Visible(true) then return true end
+    local ok_r, drawer = pcall(find_uicomponent, core:get_ui_root(), 'main_units_panel', 'recruitment_options')
+    return ok_r and drawer and drawer:Visible(true)
+end
+local function next_preseed_index(entries, first)
+    for i = first, #STRATEGIC.units do
+        local def = STRATEGIC.units[i]
+        if not entries[def.native_key] and not elite.attempted[def.native_key] and regiment_owned(def) then
+            return i
+        end
+    end
+end
+local schedule_native_preseed
+schedule_native_preseed = function(delay)
+    if elite.preseeding then return end
+    elite.preseeding = true
     player_callback(function()
-        native_pending = false
-        guarded(function()
+        elite.preseeding = false
+        if elite.pending or elite.waiting or M.native_syncing then
+            schedule_native_preseed(0.3)
+            return
+        end
+        if recruitment_drawer_open() then
+            schedule_native_preseed(0.5)
+            return
+        end
+        local ok, f, entries = pcall(function() return faction(), pool_entries() end)
+        if not ok or not f or not entries then return end
+        if elite.registering then
+            local prev = elite.registering
+            if entries[prev.native_key] then
+                elite.fresh[prev.native_key] = true
+                elite.registering, elite.checks = nil, 0
+            else
+                elite.checks = elite.checks + 1
+                if elite.checks < 5 then
+                    schedule_native_preseed(0.2)
+                    return
+                end
+                elite.registering, elite.checks = nil, 0
+            end
+        end
+        local index = next_preseed_index(entries, elite.next_index)
+        if index then
+            elite.next_index = index + 1
+            local def = STRATEGIC.units[index]
+            local key = def.native_key
+            elite.attempted[key] = true
+            elite.registering, elite.checks = def, 0
+            elite_trace('preseed empty', key)
+            local ok_add = pcall(function()
+                cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
+                    0, 0, 0, 0, '', '', '', false, key)
+            end)
+            if not ok_add then elite.registering, elite.checks = nil, 0 end
+            schedule_native_preseed(0.2)
+            return
+        end
+        elite_trace('preseed: done')
+    end, delay or 0.2)
+end
+local function maybe_start_preseed()
+    if elite.preseeding then return end
+    local ok, entries = pcall(pool_entries)
+    if not ok or not entries then return end
+    local first = next_preseed_index(entries, 1)
+    if first then
+        -- Revalidate the first candidate after any UI pause, then scan forward.
+        elite.next_index = first
+        schedule_native_preseed(0.2)
+    end
+end
+local function schedule_native_sync(announce, reason)
+    elite_trace('schedule', reason or (announce and 'panel' or 'quiet'), elite.pending and 'already pending' or '')
+    elite.announce = elite.announce or announce == true
+    if announce and has_unready_wanted() then M.native_syncing = true end
+    if elite.pending then return end
+    elite.pending = true
+    local function step()
+        elite.pending = false
+        local ok = guarded(function()
             local display = native_recruitment_display()
             if display and display:Visible(true) then
                 -- The open native window retains pointers into the mercenary pool.
                 -- Even a successful insertion can crash the next native UI frame.
                 arrange_native_cards()
-                if native_announce then
+                if elite.announce then
+                    if has_unready_wanted() then M.native_syncing = true end
                     if render then render() end
                     message('已记录选择。请关闭游戏的精英招募窗口，关闭后自动更新招募池')
                 end
-                if not native_waiting then
-                    native_waiting = true
+                if not elite.waiting then
+                    elite.waiting = true
                     elite_trace('sync: waiting for recruitment window to close')
                     local function wait_for_close()
                         local current = native_recruitment_display()
                         if current and current:Visible(true) then
                             player_callback(wait_for_close, 0.3)
                         else
-                            native_waiting = false
+                            elite.waiting = false
                             schedule_native_sync(false, 'recruitment window closed')
                         end
                     end
@@ -892,36 +1012,52 @@ local function schedule_native_sync(announce, reason)
             end
             local expected = sync_native_pool()
             if not expected then
-                native_pending = true
-                player_callback(function()
-                    native_pending = false
-                    schedule_native_sync(false, 'resume registration')
-                end, 0.35)
+                M.native_syncing = true
+                if elite.announce then
+                    local remaining, name = pending_wanted_info()
+                    if remaining > 0 then
+                        message('正在登记精英招募池（剩余 ' .. remaining .. ' 项：' .. name .. '），完成后再开招募框')
+                    else
+                        message('正在等待游戏确认招募池变更…')
+                    end
+                end
+                if render then guarded(render) end
+                elite.pending = true
+                elite_trace('schedule', 'resume registration', '')
+                player_callback(step, 0.2)
                 return
             end
-            local report = native_announce
-            native_announce = false
-            local revision = native_revision
+            local report = elite.announce
+            elite.announce = false
+            local revision = elite.revision
             player_callback(function()
-                if revision ~= native_revision then
+                if revision ~= elite.revision then
                     elite_trace('verify: superseded')
                     return
                 end
-                guarded(function()
+                local verified = guarded(function()
                     verify_native_pool(expected)
+                    M.native_syncing = false
                     arrange_native_cards()
                     if report then message(M.native_enabled and '精英招募池已更新，可打开游戏的精英招募窗口' or '精英解锁已关闭；已招募部队保留') end
                 end)
+                if not verified then M.native_syncing = false end
                 elite_trace('render')
                 if render then guarded(render) end
                 elite_trace('render: done')
+                maybe_start_preseed()
             end, 0.1)
         end)
-    end, 0.1)
+        if not ok then
+            M.native_syncing = false
+            if render then guarded(render) end
+        end
+    end
+    player_callback(step, 0.1)
 end
 set_native_recruitment = function(enabled, quiet)
     faction()
-    native_revision = native_revision + 1
+    elite.revision = elite.revision + 1
     M.native_enabled = enabled == true
     if M.native_enabled and M.native_excluded then
         for id, excl in pairs(M.native_excluded) do
@@ -938,7 +1074,7 @@ local function select_native_regiment(index)
     local f = faction()
     local def = assert(STRATEGIC.units[index], '未知精英兵种')
     assert(regiment_owned(def), '游戏未确认拥有此精英兵种')
-    native_revision = native_revision + 1
+    elite.revision = elite.revision + 1
     if regiment_belongs_to_faction(def, f) then
         if not M.native_enabled then
             for _, u in ipairs(STRATEGIC.units) do
@@ -1154,7 +1290,7 @@ local function restore(snap, title)
         end
     end
     if native_dirty then
-        native_revision = native_revision + 1
+        elite.revision = elite.revision + 1
         M.native_enabled = snap.native == true
         cm:set_saved_value(setting('native_ror', 'enabled'), M.native_enabled)
         schedule_native_sync(false)
@@ -1248,10 +1384,11 @@ reset_player_context = function()
     if extra.teleport then extra.teleport.reset() end
     if extra.ancillaries then extra.ancillaries.reset() end
     if extra.ops then extra.ops.reset() end
-    M.selected_cqi, M.busy, native_pending = nil, false, false
-    native_waiting, native_announce = false, false
-    registering, register_checks = nil, 0
-    native_revision = native_revision + 1
+    M.selected_cqi, M.busy, M.native_syncing, M.native_ready = nil, false, false, {}
+    elite.pending, elite.waiting, elite.announce = false, false, false
+    elite.registering, elite.checks = nil, 0
+    elite.preseeding, elite.next_index, elite.attempted, elite.fresh = false, 1, {}, {}
+    elite.revision = elite.revision + 1
     for _, def in ipairs(CATALOG) do
         definitions[def.id] = def
         local saved = cm:get_saved_value(setting(def.id, 'value'))
@@ -1280,6 +1417,7 @@ reset_player_context = function()
     M.status, M.status_error = '已匹配当前玩家阵营', false
     views.reset()
     if cm:get_saved_value(setting('native_ror', 'enabled')) ~= nil then schedule_native_sync(false) end
+    maybe_start_preseed()
 end
 
 local function start()

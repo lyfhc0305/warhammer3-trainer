@@ -686,7 +686,8 @@ local function create_views(ctx)
                     local y = ELITE_LIST_Y + (slot - 1) * ELITE_ROW_H
                     local excluded = item.own and M.native_excluded and M.native_excluded[item.def.id] or false
                     local selected = M.native_enabled and (item.own and not excluded or (not item.own and M.native_selected[item.def.id] == true))
-                    local signature = table.concat({tostring(M.native_enabled), tostring(selected), tostring(M.busy)}, '|')
+                    local queued = selected and M.native_syncing and not (M.native_ready and M.native_ready[item.def.native_key])
+                    local signature = table.concat({tostring(M.native_enabled), tostring(selected), tostring(queued), tostring(M.busy)}, '|')
                     list_row('elite_' .. item.index, y, 60, signature, function(holder)
                         card(holder, 'strategy_card_' .. slot, CX, y, ROW_W, 60, '', selected and 'enabled' or 'active')
                         local icon = K.icon(holder, 'strategy_icon_' .. slot, CX + 6, y + 4, 28, 56)
@@ -699,7 +700,7 @@ local function create_views(ctx)
                         label(holder, 'strategy_info_' .. slot, CX + 42, y + 31, ROW_W - 162, 26,
                             '招募 ' .. tostring(item.def.recruitment_cost or 0) .. ' · 维护 ' .. tostring(item.def.upkeep_cost or 0), 'quiet')
                         button(holder, 'strategy_do_' .. item.index, CX + ROW_W - 112, y + 31, 104, 26,
-                            selected and '移出招募池' or '加入招募池', selected and 'enabled' or 'active')
+                            queued and '登记中…' or (selected and '移出招募池' or '加入招募池'), selected and 'enabled' or 'active')
                     end)
                 end
             end)
@@ -981,7 +982,7 @@ local function create_views(ctx)
             if not m_ok then status_ui:SetStateText(tostring(M.status)) end
         end
         if status_dot_ui then
-            K.set_state(status_dot_ui, M.busy and 'busy_dot' or (M.status_error and 'danger_dot' or 'ok_dot'))
+            K.set_state(status_dot_ui, (M.busy or M.native_syncing) and 'busy_dot' or (M.status_error and 'danger_dot' or 'ok_dot'))
         end
 
         rows_parent = label(panel, 'rows', CX, 56, CW, K.FOOTER_Y - 4 - 56, '')
@@ -1037,7 +1038,7 @@ local function create_views(ctx)
             if not ok then status_ui:SetStateText(tostring(M.status)) end
         end
         if status_dot_ui then
-            K.set_state(status_dot_ui, M.busy and 'busy_dot' or (M.status_error and 'danger_dot' or 'ok_dot'))
+            K.set_state(status_dot_ui, (M.busy or M.native_syncing) and 'busy_dot' or (M.status_error and 'danger_dot' or 'ok_dot'))
         end
     end
 
@@ -1313,7 +1314,6 @@ local function create_views(ctx)
         elseif substring(id, 1, 12) == 'strategy_do_' then
             V.capture()
             ctx.native_select(tonumber(substring(id, 13)))
-            return
         elseif id == 'anc_faction' then
             V.capture(); ui.own_ancillaries = not ui.own_ancillaries
             ui.anc_slot, ui.overlay = 'all', nil
