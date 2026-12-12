@@ -1,0 +1,624 @@
+{
+  "game": "Total War: WARHAMMER III",
+  "buildid": 27229048,
+  "patch": "9.0.x",
+  "exe_sha256": "1cc5f0d28af854586e1c66322954bab63b3ce08c3c3cf4121772cbe5a23c4b1e",
+  "address_kind": "RVA",
+  "image_base": "0x140000000",
+  "generated_by": "tools/export_ai_constants.py",
+  "modules": {
+    "A_engagement": {
+      "module": "A",
+      "phases": [
+        {
+          "id": 0,
+          "name": "NONE",
+          "meaning": "无敌人/未交战（[推断]）"
+        },
+        {
+          "id": 1,
+          "name": "WAITING",
+          "meaning": "等待（仲裁函数两个子判定都为 0 时返回该值）"
+        },
+        {
+          "id": 2,
+          "name": "MOVING",
+          "meaning": "机动中；本轮未发现由阶段计算链生成，[待验证] 由其它覆写/直接设置"
+        },
+        {
+          "id": 3,
+          "name": "DISTANT APPROACH",
+          "meaning": "远距接近"
+        },
+        {
+          "id": 4,
+          "name": "CLOSE APPROACH",
+          "meaning": "近距接近；+0x70==1 时阶段下限钳制为 4"
+        },
+        {
+          "id": 5,
+          "name": "CONTACT",
+          "meaning": "接触（远程接火）"
+        },
+        {
+          "id": 6,
+          "name": "INITIAL ASSAULT",
+          "meaning": "首轮冲击"
+        },
+        {
+          "id": 7,
+          "name": "GENERAL MELEE",
+          "meaning": "全面混战"
+        },
+        {
+          "id": 8,
+          "name": "NUM ENGAGEMENT PHASES",
+          "meaning": "数量哨兵，不是有效阶段"
+        }
+      ],
+      "thresholds": {
+        "melee_composition_percent": {
+          "general_melee_abs": 80,
+          "general_melee_melee": 40,
+          "general_melee_total": 80,
+          "initial_assault": 30,
+          "contact_total": 50,
+          "contact_third": 30
+        },
+        "approach_distance_m": {
+          "contact": 175,
+          "front_close": 300,
+          "ignore_beyond": 750
+        },
+        "moving_variant_distance_m": {
+          "contact": 175.0,
+          "contact_hysteresis_sq": 61250.0,
+          "close": 300.0,
+          "close_hysteresis_sq": 180000.0,
+          "distant": 750.0,
+          "distant_hysteresis_sq": 1125000.0,
+          "note": "用于虚表族 slot+0x10=0x2D62820/0x2D62954 → 0x2D627E0 → 0x2D631C8；远距返回 0 时映射为 MOVING=2"
+        },
+        "group_step_budget": 50,
+        "tick_model": "per_frame_no_ms_throttle"
+      },
+      "moving_generators": [
+        {
+          "arbiter": "0x2D627E0",
+          "predicate": "0x2D631C8",
+          "rule": "melee_comp==0 and approach_or_zero==0 → return 2 (MOVING)",
+          "vtables_slot10": [
+            "0x2D62820",
+            "0x2D62954"
+          ]
+        },
+        {
+          "arbiter": "0x2D62848",
+          "rule": "melee_comp==0 时默认 ebx=2，再按距敌平方距离升到 3/4/5/7",
+          "distance_sq": {
+            "175^2": 30625,
+            "300^2": 90000,
+            "750^2": 562500
+          }
+        }
+      ],
+      "main_vtable": "0x3AB18F0",
+      "main_compute": "0x2D62924",
+      "main_note": "主虚表计算链不产生 MOVING；WAITING(1) 是远距/无接触兜底"
+    },
+    "B_tactics": {
+      "module": "B",
+      "tactic_types": [
+        {
+          "note": "see tactic_selection.json / tactic_types.json"
+        }
+      ],
+      "scheduler": "0x2D4EAA8",
+      "exclusion_table": "0x3D3F020"
+    },
+    "C_tasks": {
+      "module": "C",
+      "source": "task_scoring.json",
+      "task_class_hierarchy": {
+        "abstract_base": {
+          "name": "CAITask",
+          "vtable_rva": "0x03ADD080",
+          "virtual_slots": 14
+        },
+        "concrete_classes": [
+          {
+            "name": "CAITaskOccupyArea",
+            "task_kind": 0,
+            "vtable_rva": "0x03ADD0F0",
+            "object_size": "0x58",
+            "constructor_rva": "0x0318AA40",
+            "task_enums": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              14,
+              15,
+              16,
+              20
+            ]
+          },
+          {
+            "name": "CAITaskOccupyWall",
+            "task_kind": 1,
+            "vtable_rva": "0x03ADCD78",
+            "object_size": "0xB8",
+            "constructor_rva": "0x0318E64C",
+            "task_enums": [
+              18
+            ]
+          },
+          {
+            "name": "CAITaskOccupyBarricade",
+            "task_kind": 2,
+            "vtable_rva": "0x03ADD010",
+            "object_size": "0x48",
+            "constructor_rva": "0x0318AAF8",
+            "task_enums": [
+              19
+            ]
+          }
+        ],
+        "config_only_enums": [
+          13,
+          17
+        ],
+        "note": "There is no 20-slot vtable: task behaviour is selected by task_kind (0/1/2), each with one 14-slot vtable; the 20 TaskType values are dispatched by switch/branch inside those shared implementations."
+      }
+    },
+    "D_siege": {
+      "module": "D",
+      "sa_main_loop": "0x31DB4C0",
+      "hyperparameters": {
+        "max_steps": "int 0xC8 = 200 (max iterations)",
+        "T0": 10000.0,
+        "Tend": 100.0,
+        "cooling": "T(k)=10000*0.977237221^k",
+        "accept": "p=1 if delta<0 else expf(-delta/T)"
+      },
+      "policy_vtable": "0x3ADEEE8"
+    },
+    "E_ability": {
+      "module": "E",
+      "scoring": "multiplicative max(template)(factor_bias * Π term); weight==0 is hard veto",
+      "param_count": 73,
+      "params": [
+        {
+          "name": "bool_ammo_under_threshold",
+          "enum": 0
+        },
+        {
+          "name": "bool_charged_at",
+          "enum": 1
+        },
+        {
+          "name": "bool_charging",
+          "enum": 2
+        },
+        {
+          "name": "bool_charging_at_me",
+          "enum": 3
+        },
+        {
+          "name": "bool_contesting_victory_point",
+          "enum": 4
+        },
+        {
+          "name": "bool_in_melee",
+          "enum": 5
+        },
+        {
+          "name": "bool_flying_currently",
+          "enum": 6
+        },
+        {
+          "name": "bool_flying_currently_inverse",
+          "enum": 7
+        },
+        {
+          "name": "bool_has_abilities_costing_mana",
+          "enum": 8
+        },
+        {
+          "name": "bool_missile_unit",
+          "enum": 9
+        },
+        {
+          "name": "bool_missile_unit_inverse",
+          "enum": 10
+        },
+        {
+          "name": "bool_on_wall_near_siege_attack_focus",
+          "enum": 11
+        },
+        {
+          "name": "bool_out_of_melee",
+          "enum": 12
+        },
+        {
+          "name": "bool_shooting",
+          "enum": 13
+        },
+        {
+          "name": "bool_shooting_at_me",
+          "enum": 14
+        },
+        {
+          "name": "bool_standing_still",
+          "enum": 15
+        },
+        {
+          "name": "bool_threatened",
+          "enum": 16
+        },
+        {
+          "name": "bool_threatening_me",
+          "enum": 17
+        },
+        {
+          "name": "bool_under_fire",
+          "enum": 18
+        },
+        {
+          "name": "bool_ability_final_use",
+          "enum": 21
+        },
+        {
+          "name": "bool_flying_unit",
+          "enum": 22
+        },
+        {
+          "name": "bool_flying_unit_inverse",
+          "enum": 23
+        },
+        {
+          "name": "bool_ability_active",
+          "enum": 24
+        },
+        {
+          "name": "bool_ability_active_inverse",
+          "enum": 25
+        },
+        {
+          "name": "value_armour",
+          "enum": 26
+        },
+        {
+          "name": "value_armour_inverse",
+          "enum": 27
+        },
+        {
+          "name": "value_damage_resist_all",
+          "enum": 28
+        },
+        {
+          "name": "value_damage_resist_all_inverse",
+          "enum": 29
+        },
+        {
+          "name": "value_damage_resist_flame",
+          "enum": 30
+        },
+        {
+          "name": "value_damage_resist_flame_inverse",
+          "enum": 31
+        },
+        {
+          "name": "value_damage_resist_magic",
+          "enum": 32
+        },
+        {
+          "name": "value_damage_resist_magic_inverse",
+          "enum": 33
+        },
+        {
+          "name": "value_damage_resist_missile",
+          "enum": 34
+        },
+        {
+          "name": "value_damage_resist_missile_inverse",
+          "enum": 35
+        },
+        {
+          "name": "value_damage_resist_physical",
+          "enum": 36
+        },
+        {
+          "name": "value_damage_resist_physical_inverse",
+          "enum": 37
+        },
+        {
+          "name": "value_damage_weak_flame",
+          "enum": 38
+        },
+        {
+          "name": "value_damage_weak_flame_inverse",
+          "enum": 39
+        },
+        {
+          "name": "value_enemy_units_in_area",
+          "enum": 40
+        },
+        {
+          "name": "value_enemy_units_in_area_inverse",
+          "enum": 41
+        },
+        {
+          "name": "value_enemy_units_in_cone",
+          "enum": 42
+        },
+        {
+          "name": "value_formation_rows",
+          "enum": 43
+        },
+        {
+          "name": "value_friendly_units_in_area",
+          "enum": 44
+        },
+        {
+          "name": "value_friendly_units_in_area_inverse",
+          "enum": 45
+        },
+        {
+          "name": "value_hitpoint_damage_taken",
+          "enum": 46
+        },
+        {
+          "name": "value_hitpoint_total",
+          "enum": 47
+        },
+        {
+          "name": "value_speed_max",
+          "enum": 48
+        },
+        {
+          "name": "value_speed_max_inverse",
+          "enum": 49
+        },
+        {
+          "name": "value_speed_current",
+          "enum": 50
+        },
+        {
+          "name": "value_speed_current_inverse",
+          "enum": 51
+        },
+        {
+          "name": "value_melee_attack",
+          "enum": 52
+        },
+        {
+          "name": "value_melee_attack_inverse",
+          "enum": 53
+        },
+        {
+          "name": "value_morale_score",
+          "enum": 54
+        },
+        {
+          "name": "value_morale_score_inverse",
+          "enum": 55
+        },
+        {
+          "name": "value_num_men",
+          "enum": 56
+        },
+        {
+          "name": "value_num_men_inverse",
+          "enum": 57
+        },
+        {
+          "name": "value_missile_attack",
+          "enum": 58
+        },
+        {
+          "name": "value_melee_cp",
+          "enum": 59
+        },
+        {
+          "name": "value_melee_cp_inverse",
+          "enum": 60
+        },
+        {
+          "name": "value_missle_cp",
+          "enum": 61
+        },
+        {
+          "name": "value_missle_cp_inverse",
+          "enum": 62
+        },
+        {
+          "name": "value_total_cp",
+          "enum": 63
+        },
+        {
+          "name": "value_total_cp_inverse",
+          "enum": 64
+        },
+        {
+          "name": "value_spacing_horizontal",
+          "enum": 65
+        },
+        {
+          "name": "value_spacing_vertical",
+          "enum": 66
+        },
+        {
+          "name": "value_winds_of_magic_amount",
+          "enum": 67
+        },
+        {
+          "name": "value_winds_of_magic_amount_inverse",
+          "enum": 68
+        },
+        {
+          "name": "value_winds_of_magic_recharge",
+          "enum": 69
+        },
+        {
+          "name": "value_winds_of_magic_recharge_inverse",
+          "enum": 70
+        },
+        {
+          "name": "value_homing_projectile_ratio",
+          "enum": 71
+        },
+        {
+          "name": "value_homing_projectile_ratio_inverse",
+          "enum": 72
+        },
+        {
+          "name": "value_friendly_to_enemy_ratio",
+          "enum": 73
+        },
+        {
+          "name": "value_enemy_to_friendly_ratio",
+          "enum": 74
+        }
+      ],
+      "kv": {},
+      "engines": {
+        "spell_like": [
+          "0x2DE0DFC",
+          "0x2DD840C",
+          "0x2DD87DC",
+          "0x2DCA2B8"
+        ],
+        "unit_like": [
+          "0x2F22564",
+          "0x2F071F0",
+          "0x2F075DC",
+          "0x2EE6084"
+        ]
+      }
+    },
+    "F_local_planner": {
+      "module": "F",
+      "actions": [
+        {
+          "name": "BEGIN_NEXT_ACTION",
+          "thunk": "0x8F5370"
+        },
+        {
+          "name": "EXECUTING_ACTION",
+          "thunk": "0x8F5380"
+        },
+        {
+          "name": "HERO_DUEL",
+          "thunk": "0x8F5390"
+        },
+        {
+          "name": "HERO_DUEL_RETREAT",
+          "thunk": "0x8F53A0"
+        },
+        {
+          "name": "HERO_DUEL_STOPPING",
+          "thunk": "0x8F53B0"
+        },
+        {
+          "name": "NEW_PLAN",
+          "thunk": "0x8F53C0"
+        },
+        {
+          "name": "SHOOT_BUILDINGS",
+          "thunk": "0x8F53D0"
+        },
+        {
+          "name": "STAY_CLOSE_TO_MELEE",
+          "thunk": "0x8F53E0"
+        }
+      ],
+      "command_modes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "target_pipeline": {
+        "spatial_query": "0x2F95450",
+        "filter": "0x326E134",
+        "numeric_gates": [
+          "0x328B6E4",
+          "0x328256C"
+        ]
+      }
+    },
+    "G_difficulty_hints_planner": {
+      "module": "G",
+      "difficulty_multiplier_by_level": {
+        "0": 0.9,
+        "1": 1.0,
+        "2": 1.05,
+        "3": 1.1,
+        "4": 1.1
+      },
+      "mapping_function": "0x1416FF8",
+      "hint_enum_file": "ai_hint_enum.json",
+      "planner_lua_methods": [
+        "add_units",
+        "remove_units",
+        "move_to_position",
+        "defend_position",
+        "rush_position",
+        "attack_unit",
+        "rush_unit",
+        "clear_objective"
+      ],
+      "unit_script_ai_flags": {
+        "+0x335C": {
+          "type": "u8",
+          "name": "script_ai_controlled",
+          "set_by": "0x2D86814 add_units",
+          "clear_by": "0x2D87A00 remove_units"
+        },
+        "+0x3D10": {
+          "type": "u32",
+          "name": "script_ai_objective_tag",
+          "values": {
+            "0": "none/cleared",
+            "1": "assigned/active(default on add)",
+            "2": "unit-target objective class"
+          },
+          "readers": [
+            "0x2EF051C",
+            "0x2EEEE8C",
+            "0x2EF0D6C",
+            "0x2E3BA52"
+          ]
+        },
+        "+0x3362": {
+          "type": "u8",
+          "name": "script_ai_detach_pending",
+          "set_by": [
+            "0x2D87A00 remove_units",
+            "0x2D2FF4C controller teardown"
+          ],
+          "clear_by": "0x2D867A4 before re-add"
+        }
+      },
+      "controller_force_snap": {
+        "offset": "+0x653",
+        "writer": "0x2ED5E14 BCQ_FORCE_SNAP_AI_TO_HINT_LINES",
+        "readers_in_retail": "none_found",
+        "adjacent_flags": [
+          "+0x650",
+          "+0x651",
+          "+0x652"
+        ]
+      }
+    }
+  }
+}

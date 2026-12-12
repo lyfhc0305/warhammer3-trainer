@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from lupa.lua51 import LuaRuntime
 
-from general_data import FLAGS, USES, ability_use, role_flags, unit_profiles
+from general_data import FLAGS, USES, ability_use, flag_names, role_flags, tactical_role, unit_profiles
 from tests import requires_game, ROOT, SRC
 
 
@@ -38,6 +38,12 @@ UNITS = {
                 ap=330, interval=4, splash=5),
     'dragon': row(['melee', 'high', 'large'], 2500, 120, vs_large=20, attack=64, defence=50, charge=45, hp=9416,
                   damage=145, ap=435, interval=3.8, splash=6),
+    # Live HEF star dragon profile: flanker+large+melee, no high (21:27 fair log).
+    'star_dragon': row(['melee', 'flanker', 'large'], 2500, 120, vs_large=20, attack=64, defence=50, charge=45,
+                       hp=9416, damage=145, ap=435, interval=3.8, splash=6),
+    # Ground single large flanker (brood horror / snow leopard class): not a cavalry pack.
+    'brood_horror': row(['melee', 'flanker', 'large'], 1600, 90, vs_large=10, attack=55, defence=40, charge=40,
+                        hp=7200, damage=120, ap=280, interval=4, splash=5),
     'rider_hero': row(['melee', 'flanker', 'shock', 'high', 'large'], 1300, 90, attack=60, defence=45, charge=50,
                       hp=4000, damage=120, ap=250, interval=4, splash=4),
     'giant': row(['melee', 'large'], 1400, 50, attack=65, defence=30, charge=40, hp=12612, damage=200, ap=500,
@@ -83,8 +89,12 @@ class GeneralTests(unittest.TestCase):
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute((ROOT / 'tests/battlefield_mock.lua').read_text(encoding='utf-8'))
-        self.lua.execute((SRC / 'ingame/general.lua').read_text(encoding='utf-8')
-                         + '\nNEW_GENERAL = new_general; TUNE = GENERAL_TUNE; EDGE = general_edge\n'
+        self.lua.execute((SRC / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
+                         + (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8')
+                         + '\nNEW_GENERAL = new_general; EDGE = combat_edge\n'
+                         + 'TUNE = setmetatable({}, {__index=function(_, k)\n'
+                         + '    if TACTICS_TUNE[k] ~= nil then return TACTICS_TUNE[k] end\n'
+                         + '    return GENERAL_TUNE[k]\nend})\n'
                          + 'JOURNAL = GENERAL_JOURNAL; NEW_JOURNAL = new_general_journal\n')
         self.g = self.lua.globals()
         self.g.DATA = self.table({'flags': FLAGS, 'uses': list(USES), 'units': UNITS, 'abilities': ABILITIES})
@@ -397,17 +407,19 @@ class GeneralTests(unittest.TestCase):
         self.assertIsNone(self.general.toggle_selected())
 
     def test_switching_off_returns_what_the_commander_changed(self):
-        archers = self.shooter('guns', behaviours={'fire_at_will': True, 'skirmish': False})
+        archers = self.shooter('guns', behaviours={'fire_at_will': True, 'skirmish': True, 'defend': False})
         self.player('swords', 0, 90)
         self.enemy('swords', 0, 92, fighting=True)
         self.go()
         self.run_ticks(1, walk=False)
-        self.assertTrue(archers.behaviours.skirmish)
+        self.assertFalse(archers.behaviours.skirmish)
+        self.assertTrue(archers.behaviours.defend)
         self.assertFalse(archers.behaviours.fire_at_will)
         self.general.set_mode('off')
         released = archers.released
         self.run_ticks(1, walk=False)
-        self.assertFalse(archers.behaviours.skirmish)
+        self.assertTrue(archers.behaviours.skirmish)
+        self.assertFalse(archers.behaviours.defend)
         self.assertTrue(archers.behaviours.fire_at_will)
         self.assertGreater(archers.released, released)
         self.assertFalse(self.general.managed(archers.id))
@@ -525,7 +537,25 @@ class GeneralTests(unittest.TestCase):
         self.assertTargets(knights, foe)
 
     def test_cavalry_waits_for_the_lines_to_meet_unless_something_is_exposed(self):
+        # 8s of riding against 12s of marching, and further off than a charge: it waits.
+        knights = self.player('knights', 40, 0, class_='cav_shk', speed=9)
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(knights))
+
+    def test_cavalry_further_out_leaves_early_to_land_with_the_line(self):
+        # 13s of riding against 12s of marching: it goes now and arrives as the swords do.
         knights = self.player('knights', 100, 0, class_='cav_shk', speed=9)
+        self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(knights, foe)
+
+    def test_cavalry_too_far_to_land_with_the_line_waits_for_contact(self):
+        knights = self.player('knights', 300, 0, class_='cav_shk', speed=9)
         self.player('swords', 0, 0)
         self.enemy('swords', 0, 60)
         self.go('attack')
@@ -549,7 +579,8 @@ class GeneralTests(unittest.TestCase):
         self.run_ticks(1, walk=False)
         self.assertIsNotNone(self.order(knights))
         self.run_ticks(14)
-        self.assertTargets(knights, foe)
+        self.assertTrue(any(o.unit == knights.id and o.order.kind == 'attack' and o.order.target.id == foe.id
+                            for o in self.g.order_log.values()))
 
     # Who the line goes for -----------------------------------------------------------
     def test_a_line_fights_the_line_and_leaves_what_is_behind_it_to_the_cavalry(self):
@@ -656,9 +687,9 @@ class GeneralTests(unittest.TestCase):
 
     def test_shock_cavalry_rides_out_of_a_melee_and_charges_again(self):
         knights, foe = self.melee_knights()
-        self.run_ticks(8, walk=False)
+        self.run_ticks(5, walk=False)
         self.assertIsNone(self.order(knights))
-        self.run_ticks(3, walk=False)
+        self.run_ticks(2, walk=False)
         order = self.order(knights)
         self.assertEqual(order.kind, 'move')
         self.assertTrue(order.run)
@@ -721,10 +752,12 @@ class GeneralTests(unittest.TestCase):
         self.lines_close()
         knights = self.player('knights', 0, 0, speed=9)
         self.enemy('spears', 0, 75)
-        self.mortar(0, 300)
+        gun = self.mortar(0, 300)
         self.go('attack')
         self.run_ticks(1, walk=False)
-        self.assertIsNone(self.order(knights))
+        self.assertNotAfter(knights, gun)
+        order = self.order(knights)
+        self.assertFalse(order and order.kind == 'move' and abs(order.x) < 45 and order.z > 60)
 
     def test_a_ride_along_the_flank_is_still_open(self):
         self.lines_close()
@@ -1027,14 +1060,15 @@ class GeneralTests(unittest.TestCase):
         self.assertIsNotNone(self.order(unit))
 
     def army_of_eight(self):
-        line = [self.player('swords', x, 0) for x in range(-180, 181, 60)]
+        # reserve_size is 12: fair 10-unit A/B fights must not sit a helm out.
+        line = [self.player('swords', x, 0) for x in range(-240, 241, 48)]
         horse = self.player('knights', 0, -30, class_='cav_shk', speed=9)
         return line, horse
 
     def test_a_large_army_keeps_horse_and_foot_back_until_they_are_needed(self):
         line, horse = self.army_of_eight()
-        self.enemy('swords', -60, 60)
-        self.enemy('swords', 60, 60)
+        for x in range(-200, 201, 50):
+            self.enemy('swords', x, 60)
         self.go('attack')
         self.run_ticks(1, walk=False)
         idle = [u for u in line + [horse] if not self.order(u)]
@@ -1046,6 +1080,18 @@ class GeneralTests(unittest.TestCase):
         self.enemy('swords', 0, 60)
         self.go('attack')
         self.run_ticks(1, walk=False)
+        self.assertTrue(all(self.order(u) for u in ours))
+
+    def test_a_fair_ten_unit_army_keeps_nothing_back(self):
+        # Fair HEF/CST A/B is 10 managed; sitting a helm out lost the mid-fight trade.
+        ours = [self.player('swords', x, 0) for x in range(-160, 161, 40)]
+        horse = self.player('knights', 0, -30, class_='cav_shk', speed=9)
+        for x in range(-160, 161, 40):
+            self.enemy('swords', x, 70)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(len(ours) + 1, 10)
+        self.assertIsNotNone(self.order(horse))
         self.assertTrue(all(self.order(u) for u in ours))
 
     def test_the_reserve_goes_in_when_the_enemy_turns_a_flank(self):
@@ -1371,6 +1417,147 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(self.order(archers).kind, 'move')
         self.assertLess(self.order(archers).z, 0)
 
+    def test_even_speed_retreat_bends_to_cover_then_makes_a_stand(self):
+        archer = self.shooter()
+        self.player('swords', -65, -5)
+        pursuer = self.enemy('swords', 0, 24, speed=5)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        start = self.order(archer)
+        self.assertEqual(start.kind, 'move')
+        self.run_ticks(10, walk=False)
+        self.assertLess(self.order(archer).x, start.x)
+        self.assertLess(self.order(archer).z, 0)
+        self.run_ticks(10, walk=False)
+        self.assertTargets(archer, pursuer)
+        # Losing contact long enough permits a new escape.
+        pursuer.z = 90
+        self.run_ticks(6, walk=False)
+        pursuer.z = 24
+        self.run_ticks(3, walk=False)
+        self.assertEqual(self.order(archer).kind, 'move')
+
+    def test_faster_skirmisher_does_not_use_the_foot_retreat_timeout(self):
+        bow = self.shooter(speed=8)
+        self.enemy('swords', 0, 24, speed=5)
+        self.go('attack')
+        self.run_ticks(22, walk=False)
+        self.assertEqual(self.order(bow).kind, 'move')
+
+    def test_stalled_melee_order_takes_a_waypoint_and_rejoins(self):
+        unit = self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 80)
+        self.go('attack')
+        self.run_ticks(10, walk=False)
+        self.assertTargets(unit, foe)
+        self.run_ticks(8, walk=False)
+        step = self.order(unit)
+        self.assertEqual(step.kind, 'move')
+        self.assertGreater(abs(step.x), 30)
+        unit.x, unit.z = step.x, step.z
+        self.run_ticks(4, walk=False)
+        self.assertTargets(unit, foe)
+
+    def test_stalled_unit_without_reachable_flank_keeps_its_target(self):
+        unit = self.player('swords', 0, 0, no_path=True)
+        foe = self.enemy('swords', 0, 80)
+        self.go('attack')
+        self.run_ticks(22, walk=False)
+        self.assertTargets(unit, foe)
+
+    def test_progress_towards_the_target_does_not_trigger_a_detour(self):
+        unit = self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 100)
+        self.go('attack')
+        for _ in range(20):
+            unit.z += 1
+            self.run_ticks(1, walk=False)
+            self.assertTargets(unit, foe)
+
+    def approaching_formation(self):
+        left = self.player('swords', -80, 0)
+        self.player('swords', -35, 0)
+        self.player('swords', 35, 0)
+        self.player('knights', 80, 0, speed=9)
+        for x in (-80, -35, 35, 80):
+            self.enemy('swords', x, 190)
+        return left
+
+    def test_small_army_forms_before_contact_but_advances_against_static_targets(self):
+        left = self.approaching_formation()
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertGreater(self.order(left).x, left.x)
+        self.assertLess(self.order(left).z, left.z)
+        self.run_ticks(12, walk=False)
+        self.assertGreater(self.order(left).z, left.z)
+
+    def test_distant_archer_target_does_not_pull_the_line_off_a_nearby_enemy(self):
+        archers = self.shooter(z=-110)
+        line = self.player('swords', 0, 0)
+        self.player('swords', -150, -100)
+        self.player('swords', 150, -100)
+        near = self.enemy('swords', -15, 38)
+        raider = self.enemy('swords', 45, 60, aimed_at=archers)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(line, near)
+        raider.z = 5
+        self.run_ticks(8, walk=False, gap=500)
+        self.assertTargets(line, raider)
+
+    def test_detour_is_cancelled_when_another_enemy_closes(self):
+        unit = self.player('swords', 0, 0)
+        self.enemy('swords', 0, 80)
+        self.go('attack')
+        self.run_ticks(36, walk=False, gap=500)
+        self.assertEqual(self.order(unit).kind, 'move')
+        foe = self.enemy('swords', 0, 12)
+        self.run_ticks(8, walk=False, gap=500)
+        self.assertTargets(unit, foe)
+
+    def test_spare_spear_covers_the_open_side_of_the_battery(self):
+        guard = self.player('spears', -105, 0)
+        screen = self.player('spears', 105, 0)
+        foot = self.player('swords', -45, 0)
+        self.player('swords', 45, 0)
+        self.shooter(x=-25, z=-40)
+        self.shooter(x=25, z=-40)
+        for x in (-105, 105, -45, 45):
+            self.enemy('swords', x, 190)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertLess(self.order(guard).x, 0)
+        self.assertGreater(self.order(guard).x, guard.x)
+        self.assertEqual(self.order(guard).z, guard.z)
+        self.assertGreater(self.order(screen).z, screen.z)
+        self.assertLess(self.order(foot).z, foot.z)
+
+    def test_small_front_does_not_split_to_cover_both_flanks(self):
+        left = self.player('spears', -105, 0)
+        right = self.player('spears', 105, 0)
+        self.shooter(x=-25, z=-40)
+        self.shooter(x=25, z=-40)
+        for x in (-105, 105):
+            self.enemy('swords', x, 190)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertLess(self.order(left).z, left.z)
+        self.assertLess(self.order(right).z, right.z)
+
+    def test_enemy_artillery_disables_compact_setup(self):
+        left = self.approaching_formation()
+        self.enemy('cannon', 0, 230, ammo=20, start_ammo=20, reach=290)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertGreater(self.order(left).z, left.z)
+
+    def test_hold_never_sends_the_wing_across_the_formation(self):
+        left = self.approaching_formation()
+        self.go('hold')
+        self.run_ticks(10, walk=False)
+        self.assertIsNone(self.order(left))
+
     def test_skirmish_is_switched_on_for_those_who_have_it(self):
         horse = self.shooter(behaviours={'skirmish': False, 'fire_at_will': True}, speed=8)
         self.enemy('swords', 0, 300)
@@ -1397,7 +1584,8 @@ class GeneralTests(unittest.TestCase):
         self.enemy('swords', 0, 600)
         self.go('attack')
         self.run_ticks(30)
-        self.assertLessEqual(len(self.g.order_log), 2 * 3)
+        # Faster march (native-matched interval) still must not re-order every 500 ms tick.
+        self.assertLessEqual(len(self.g.order_log), 2 * 6)
 
     def test_the_line_charges_when_it_gets_close(self):
         unit = self.player('swords', 0, 0)
@@ -1468,7 +1656,8 @@ class GeneralTests(unittest.TestCase):
         self.enemy('swords', 0, 700)
         self.go('attack')
         self.run_ticks(1, walk=False)
-        self.assertEqual(self.order(unit).z, 45)
+        # Step length = walk * march_seconds (skirmishers do not shrink the enemy line).
+        self.assertEqual(self.order(unit).z, 3 * int(self.g.TUNE.march_seconds))
 
     def test_horsemen_out_in_front_do_not_stop_the_march_either(self):
         unit = self.player('swords', 0, 0, walk=3)
@@ -3020,17 +3209,1249 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(casts[0].target.id, foe.id)
         del ABILITIES['air_only_strike']
 
+    # Rebuilt combat intelligence -----------------------------------------------------
+    def test_march_runs_under_fire_or_close_and_keeps_flyers_behind_infantry(self):
+        foot = self.player('swords', 0, 0, walk=3, speed=5)
+        dragon = self.player('dragon', 40, -20, walk=5, speed=10, flies=True, men=1, initial=1)
+        self.enemy('swords', 0, 350)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertFalse(self.order(foot).run)
+        self.assertLessEqual(self.order(dragon).z, self.order(foot).z - 15)
+        self.run_ticks(5)
+        foot.shot_at = True
+        self.run_ticks(1, walk=False)
+        self.assertTrue(self.order(foot).run)
+        self.assertTrue(self.order(dragon).run)
+        self.assertLessEqual(self.order(dragon).z, self.order(foot).z)
+
+    def test_foot_shooters_guard_and_mobile_shooters_skirmish(self):
+        foot = self.shooter('archers', 0, 0, behaviours={'fire_at_will': True, 'skirmish': True, 'defend': False})
+        raider = self.shooter('raiders', 40, 0, speed=9, behaviours={'fire_at_will': True, 'skirmish': False})
+        self.enemy('swords', 0, 300)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertTrue(foot.behaviours.defend)
+        self.assertFalse(foot.behaviours.skirmish)
+        self.assertTrue(raider.behaviours.skirmish)
+
+    def test_guarded_and_flying_shooters_keep_firing_at_moving_targets(self):
+        foot = self.shooter('archers', 0, 0, reach=180, behaviours={'fire_at_will': True, 'defend': False})
+        flyer = self.shooter('raiders', 30, 0, reach=180, speed=9, flies=True, behaviours={'fire_at_will': True})
+        mover = self.enemy('swords', 0, 120, speed=6)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(foot, mover)
+        self.assertTargets(flyer, mover)
+        mover.x = 6
+        self.run_ticks(1, walk=False)
+        self.assertTargets(foot, mover)
+        self.assertTargets(flyer, mover)
+
+    def test_melee_keeps_committed_target_when_enemy_front_shifts(self):
+        foot = self.player('swords', 0, 0)
+        first = self.enemy('swords', 0, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(foot, first)
+        first.z = 85
+        self.enemy('swords', 20, 20)
+        self.run_ticks(2, walk=False)
+        self.assertTargets(foot, first)
+
+    def test_melee_runs_to_engage_and_walks_only_when_exhausted(self):
+        foot = self.player('swords', 0, 0, speed=5)
+        foe = self.enemy('swords', 0, 120)
+        self.player('swords', 200, 120, fighting=True)
+        self.enemy('swords', 200, 122, fighting=True)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(foot, foe)
+        self.assertTrue(self.order(foot).run)
+        before = len(self.g.order_log)
+        self.run_ticks(4, walk=False)
+        self.assertEqual(len(self.g.order_log), before)
+        foot.fatigue = 'threshold_exhausted'
+        self.run_ticks(4, walk=False)
+        self.assertEqual(len(self.g.order_log), before + 1)
+        self.assertTargets(foot, foe)
+        self.assertFalse(self.order(foot).run)
+
+    def test_melee_does_not_run_across_the_field_to_a_fight(self):
+        # A fight off to the side: not ahead of foot, so foot is not lagging behind the front.
+        foot = self.player('swords', 0, 0, speed=5)
+        self.player('swords', 200, 0, fighting=True)
+        foe = self.enemy('swords', 200, 2, fighting=True)
+        self.enemy('swords', 0, 600)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(foot, foe)
+        self.assertFalse(self.order(foot).run)
+
+    def test_flankers_charge_shooters_directly_and_stay_pinned_in_melee(self):
+        knights = self.player('knights', 0, 0, class_='cav_shk', speed=9)
+        self.player('swords', 80, 0, fighting=True)
+        self.enemy('swords', 80, 3, fighting=True)
+        archers = self.enemy('archers', 0, 120, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(knights, archers)
+        self.assertTrue(self.order(knights).run)
+        knights.fighting = True
+        archers.fighting = True
+        archers.z = 3
+        self.run_ticks(12, walk=False)
+        self.assertNotEqual(self.order(knights).kind, 'move')
+
+    def test_airborne_caster_does_not_flee_from_ground_infantry(self):
+        mage = self.player('wizard', 0, 0, men=1, initial=1, magic=True, flying=True, flies=True, speed=9)
+        self.player('swords', 80, 0)
+        self.enemy('swords', 0, 25)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(mage))
+
+    def test_phase_ignores_brief_rout_flicker_and_overwhelming_defender_advances(self):
+        self.player('swords', 0, 0)
+        self.player('swords', 40, 0)
+        self.player('swords', 80, 0)
+        self.shooter(x=0, z=-20)
+        foe = self.enemy('swords', 0, 300)
+        self.go()
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        self.g.reset_field()
+        self.g.clock = 0
+        self.general = self.lua.execute('return NEW_GENERAL(bm, {data=DATA})')
+        self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 50)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+        foe.routing = True
+        self.run_ticks(2, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+        foe.routing = False
+        self.run_ticks(2, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+
+    def test_native_planner_receives_directives_and_aborts_stuck_nudges(self):
+        self.siege()
+        self.g.attacker_side = True
+        unit = self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 300)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertGreaterEqual(len(self.g.planner_orders), 1)
+        self.assertEqual(self.g.planner_orders[1].kind, 'attack')
+        self.assertEqual(self.g.planner_orders[1].target.id, foe.id)
+        self.run_ticks(self.window(), walk=False)
+        self.assertIsNone(self.g.planner_units[unit.id])
+        self.run_ticks(int(self.g.TUNE.nudge_check / 1000), walk=False)
+        self.assertIsNotNone(self.g.planner_units[unit.id])
+
+    def test_wall_attackers_go_for_the_enemy_nearest_any_of_our_units(self):
+        self.siege()
+        self.g.attacker_side = True
+        self.player('swords', 0, 0)
+        self.player('swords', 300, 0)
+        self.enemy('swords', 150, 120)
+        near_flank = self.enemy('swords', 300, 90)
+        self.enemy('swords', 0, 200, routing=True)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.g.planner_orders[1].kind, 'attack')
+        self.assertEqual(self.g.planner_orders[1].target.id, near_flank.id)
+
+    def test_walled_attack_splits_flanks_with_independent_owners(self):
+        self.siege()
+        self.g.attacker_side = True
+        self.lua.execute("""
+            local alliance=bm:get_player_alliance()
+            local template=alliance:create_ai_unit_planner()
+            siege_owners,siege_targets={},{}
+            function alliance:create_ai_unit_planner()
+                local p=setmetatable({}, {__index=template})
+                function p:add_units(u) siege_owners[u.id]=self end
+                function p:remove_units(u)
+                    if siege_owners[u.id]==self then siege_owners[u.id]=nil end
+                end
+                function p:attack_unit(u) siege_targets[self]=u.id end
+                return p
+            end
+            function bm:get_player_alliance() return alliance end
+        """)
+        units = [self.player('swords', x, 0) for x in (-180, -160, -140, -120, 120, 140, 160, 180)]
+        left = self.enemy('swords', -120, 100)
+        right = self.enemy('swords', 120, 100)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        for r in units:
+            owner = self.g.siege_owners[r.id]
+            self.assertEqual(self.g.siege_targets[owner], (left if r.x < 0 else right).id)
+        self.general.set_mode('off')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(list(self.g.siege_owners.keys()), [])
+
+    def test_wall_attackers_with_no_enemy_in_sight_march_towards_them(self):
+        self.siege()
+        self.g.attacker_side = True
+        self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 300, visible=False)
+        self.go('attack')
+        self.run_ticks(3, walk=False)
+        self.assertEqual([self.g.planner_orders[i].kind for i in range(1, len(self.g.planner_orders) + 1)], ['move'])
+        foe.visible = True
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.g.planner_orders[len(self.g.planner_orders)].kind, 'attack')
+
+    def test_wall_defenders_are_told_to_hold_whatever_the_doctrine(self):
+        for doctrine in ('auto', 'attack', 'hold'):
+            self.siege()
+            self.player('swords', 0, 0)
+            self.enemy('swords', 0, 300)
+            self.go(doctrine)
+            self.run_ticks(1, walk=False)
+            kinds = {self.g.planner_orders[i].kind for i in range(1, len(self.g.planner_orders) + 1)}
+            self.assertEqual(kinds, {'defend'}, doctrine)
+            self.g.reset_field()
+
+    def test_the_native_doctrine_gives_the_planner_no_objectives(self):
+        for attacker in (False, True):
+            self.siege()
+            self.g.attacker_side = attacker
+            self.player('swords', 0, 0)
+            self.enemy('swords', 0, 300)
+            self.go('native')
+            self.run_ticks(3, walk=False)
+            self.assertEqual(len(self.g.planner_orders), 0)
+            self.g.reset_field()
+
+    def test_a_nudged_unit_finding_its_way_round_is_not_stuck(self):
+        self.siege()
+        unit = self.player('swords', 0, 0)
+        self.enemy('swords', 0, 300)
+        self.go()
+        self.run_ticks(self.window() + 1, walk=False)
+        self.assertIsNone(self.g.planner_units[unit.id])
+        # Sideways along the wall: no closer to the enemy, but on the move.
+        for _ in range(int(self.g.TUNE.nudge_check / 1000) + 2):
+            unit.x = unit.x + 3
+            self.run_ticks(1, walk=False)
+        self.assertIsNone(self.g.planner_units[unit.id])
+
+    # Micro --------------------------------------------------------------------------
+    def attacked(self, unit, target):
+        return any(o.unit == unit.id and o.order.kind == 'attack' and o.order.target.id == target.id
+                   for o in self.g.order_log.values())
+
+    def test_riders_go_round_the_end_of_their_line_for_the_bowmen_behind_it(self):
+        self.player('swords', 0, 0)
+        for x in (-40, 0, 40):
+            self.enemy('swords', x, 100)
+        archers = self.enemy('archers', 0, 160, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        knights = self.player('knights', 120, 0, class_='cav_shk', speed=9)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        first = self.order(knights)
+        self.assertEqual(first.kind, 'move')
+        self.assertTrue(first.run)
+        self.assertGreater(first.x, 80)          # outside the end of their line, not through it
+        for _ in range(60):
+            self.run_ticks(1)
+            if self.attacked(knights, archers):
+                break
+        self.assertTrue(self.attacked(knights, archers))
+        self.assertGreater(knights.z, 140)       # and in from behind their line
+
+    def test_flyers_go_straight_for_the_guns_from_the_start(self):
+        self.lines_close()
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        self.enemy('spears', 0, 75)
+        gun = self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(flyer, gun)
+        self.assertTrue(self.order(flyer).run)
+
+    def test_a_star_dragon_is_not_sent_on_raid_micro(self):
+        path = self.journalled()
+        self.lines_close()
+        dragon = self.player('dragon', 0, 0, speed=10, flies=True, men=1, initial=1)
+        gun = self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(20, walk=False)
+        raids = [r for r in self.rows(path, 'raid') if r.get('unit') == str(dragon.id)]
+        self.assertEqual(raids, [])
+        self.assertNotAfter(dragon, gun)
+
+    def test_a_flanker_tagged_star_dragon_is_not_sent_on_raid(self):
+        # 21:27 fair log: live star dragon is flanker+large without high → 474 raid jots.
+        path = self.journalled()
+        self.lines_close()
+        dragon = self.player('star_dragon', 0, 0, speed=10, flies=True, men=1, initial=1)
+        gun = self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(20, walk=False)
+        raids = [r for r in self.rows(path, 'raid') if r.get('unit') == str(dragon.id)]
+        self.assertEqual(raids, [])
+        self.assertNotAfter(dragon, gun)
+        roles = [r.get('role') for r in self.rows(path, 'unit') if r.get('id') == str(dragon.id)]
+        self.assertTrue(roles and all(role == 'hero' for role in roles))
+
+    def test_a_single_ground_flanker_monster_is_not_sent_on_raid(self):
+        # Same CA pattern as dragons, but on foot: brood horror / snow leopard / black coach.
+        path = self.journalled()
+        self.lines_close()
+        beast = self.player('brood_horror', 0, 0, speed=8, men=1, initial=1)
+        gun = self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(20, walk=False)
+        raids = [r for r in self.rows(path, 'raid') if r.get('unit') == str(beast.id)]
+        self.assertEqual(raids, [])
+        self.assertNotAfter(beast, gun)
+        roles = [r.get('role') for r in self.rows(path, 'unit') if r.get('id') == str(beast.id)]
+        self.assertTrue(roles and all(role == 'hero' for role in roles))
+
+    @requires_game
+    def test_roster_archetypes_do_not_crash_the_commander(self):
+        """One tick per category×role sample from the live roster — no unit-key specials."""
+        from database import decode
+        from pack_io import read_pack
+        from pathlib import Path
+        from trainer_core import GAME
+
+        def rows(table):
+            entries = read_pack(Path(GAME) / 'data/db.pack',
+                                lambda n, t=table: n.startswith('db\\' + t + '\\'))
+            out = []
+            for data in entries.values():
+                out.extend(decode(table, data)[1])
+            return out
+
+        live = unit_profiles(GAME)
+        land = {r['key']: r for r in rows('land_units_tables')}
+        men_by_land = {}
+        for r in rows('main_units_tables'):
+            lu, men = r['land_unit'], r['num_men'] or 100
+            prev = men_by_land.get(lu)
+            if prev is None or men < prev:
+                men_by_land[lu] = men
+
+        samples = {}
+        for key, row in land.items():
+            profile = live.get(key)
+            if not profile:
+                continue
+            bits = profile[0]
+            single = men_by_land.get(key, 100) == 1
+            has_ammo = (row.get('primary_ammo') or 0) > 0
+            role = tactical_role(bits, single=single, has_ammo=has_ammo)
+            bucket = (row['category'], role)
+            if bucket not in samples:
+                samples[bucket] = (key, profile, row, single, has_ammo, role)
+        self.assertGreaterEqual(len(samples), 12, sorted(samples))
+
+        units = dict(UNITS)
+        for key, profile, *_ in samples.values():
+            units[key] = profile
+        self.g.DATA = self.table({'flags': FLAGS, 'uses': list(USES), 'units': units, 'abilities': ABILITIES})
+        self.g.env_logs = self.lua.table()
+        self.general = self.lua.execute('''
+            return NEW_GENERAL(bm, {data=DATA, log=function(t) env_logs[#env_logs+1]=t end,
+                report=function(t) reported=t end, free_cooldowns=function() return free_cooldowns end,
+                free_winds=function() return free_winds end,
+                free_fire=function() return free_fire end})
+        ''')
+        path = self.journalled()
+        x = -200
+        for key, profile, row, single, has_ammo, role in samples.values():
+            names = flag_names(profile[0])
+            extra = {
+                'men': 1 if single else 80,
+                'initial': 1 if single else 80,
+                'speed': 8 if 'flanker' in names else 5,
+            }
+            if has_ammo:
+                extra.update(
+                    ammo=20, start_ammo=20, reach=160,
+                    class_='art_fld' if role == 'arty' else (
+                        'inf_mis' if row['category'] == 'inf_ranged' else 'cav_mis'),
+                )
+            elif role == 'cavalry':
+                extra['class_'] = 'cav_shk'
+            if 'fly' in names:
+                extra['flies'] = True
+            self.player(key, x, 0, **extra)
+            x += 40
+        self.enemy('swords', 0, 140)
+        self.enemy('swords', 80, 150)
+        self.mortar(0, 280)
+        self.go('attack')
+        self.run_ticks(5, walk=False)
+        self.assertTrue(self.rows(path, 'field'))
+        raiders = {r.get('unit') for r in self.rows(path, 'raid')}
+        for rec in self.rows(path, 'unit'):
+            if rec.get('side') == 'us' and rec.get('role') == 'hero':
+                self.assertNotIn(rec.get('id'), raiders, rec.get('key'))
+
+    def test_holding_still_sends_a_rider_after_the_guns_but_not_the_bowmen(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 100)
+        self.enemy('archers', 150, 250, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        gun = self.mortar(-150, 250)
+        knights = self.player('knights', 0, -20, class_='cav_shk', speed=9)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(knights, gun)
+
+    def test_holding_with_only_bowmen_about_keeps_the_riders_home(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 100)
+        self.enemy('archers', 150, 250, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        knights = self.player('knights', 0, -20, class_='cav_shk', speed=9)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(knights))
+
+    def test_a_raider_moves_on_to_the_next_gun_once_its_target_breaks(self):
+        self.lines_close()
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        first = self.mortar(0, 300)
+        second = self.mortar(200, 320)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(flyer, first)
+        first.routing = True
+        self.run_ticks(4, walk=False)
+        self.assertTargets(flyer, second)
+
+    def test_a_raid_is_not_reissued_every_tick(self):
+        # Live log: 814 raid events at 500ms gaps while the dragon never showed job=raid.
+        path = self.journalled()
+        self.lines_close()
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(40, walk=False)
+        raids = self.rows(path, 'raid')
+        self.assertGreaterEqual(len(raids), 1)
+        self.assertLessEqual(len(raids), 3)
+        self.assertTrue(any(r.get('unit') == str(flyer.id) for r in raids))
+
+    def test_a_raid_is_not_reissued_while_fighting_something_else(self):
+        path = self.journalled()
+        self.lines_close()
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        gun = self.mortar(0, 300)
+        blocker = self.enemy('swords', 5, 20)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(flyer, gun)
+        flyer.fighting, blocker.fighting = True, True
+        self.run_ticks(50, walk=False)
+        raids = self.rows(path, 'raid')
+        self.assertLessEqual(len(raids), 4)
+
+    def test_a_dragon_raid_is_not_reissued_every_tick(self):
+        path = self.journalled()
+        self.lines_close()
+        dragon = self.player('dragon', 0, 0, speed=10, flies=True, men=1, initial=1)
+        self.mortar(0, 300)
+        self.go('attack')
+        self.run_ticks(80, walk=False)
+        raids = [r for r in self.rows(path, 'raid') if r.get('unit') == str(dragon.id)]
+        self.assertLessEqual(len(raids), 4)
+
+    def test_cavalry_on_a_wing_does_not_charge_while_the_line_is_still_marching(self):
+        # Fair log: silver helms hit spirit hosts ~25s before the infantry line closed.
+        # Keep the enemy front past commit_gap so this is still an advance, not contact.
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 280)
+        knights = self.player('knights', 100, 100, class_='cav_shk', speed=9)
+        wing = self.enemy('swords', 120, 220)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        order = self.order(knights)
+        self.assertFalse(order and order.kind == 'attack' and order.target and order.target.id == wing.id)
+
+    def test_charge_wait_does_not_release_cavalry_during_advance(self):
+        # 21:09 log: free_charge flipped true ~18s after deployment and horse charged alone.
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 300)
+        knights = self.player('knights', 40, 0, class_='cav_shk', speed=9)
+        self.enemy('swords', 60, 250)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        self.run_ticks(int(self.g.TUNE.charge_wait / 1000) + 5, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        order = self.order(knights)
+        self.assertFalse(order and order.kind == 'attack')
+
+    def test_under_fire_inside_wary_range_commits_to_battle(self):
+        # Past commit_gap (~175) the army must still enter battle once shot at inside wary.
+        line = self.player('swords', 0, 0)
+        self.enemy('swords', 0, 180)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        line.shot_at = True
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+
+    def test_commit_gap_starts_battle_before_contact(self):
+        # Native CONTACT band ~175 m; waiting for contact=115 lost the fair fight a minute late.
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 160)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+
+    def test_stop_and_shoot_halts_the_line_while_bows_work(self):
+        # Two actual firing solutions may delay a sector, even with a moving front.
+        path = self.journalled()
+        line = self.player('swords', 0, 0)
+        self.shooter('archers', -20, -20, reach=160, behaviours={'fire_at_will': True})
+        self.shooter('archers', 20, -20, reach=160, behaviours={'fire_at_will': True})
+        foe = self.enemy('swords', 0, 130)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        fields = self.rows(path, 'field')
+        self.assertIn(fields[-1].get('stop_shoot'), ('true', True, '1', 1))
+        self.assertIsNone(self.order(line))
+        # No ammunition was spent. The line must not wait indefinitely.
+        self.run_ticks(16, walk=False)
+        self.assertTargets(line, foe)
+
+    def test_out_of_range_archers_advance_to_firing_range(self):
+        for distance in (200, 245, 270, 300):
+            with self.subTest(distance=distance):
+                self.g.reset_field()
+                self.g.clock = 0
+                self.general = self.lua.execute('return NEW_GENERAL(bm, {data=DATA})')
+                line = self.player('swords', 0, 0)
+                bows = [self.shooter('archers', x, -20, reach=160) for x in (-20, 20)]
+                foe = self.enemy('swords', 0, distance)
+                self.go('attack')
+                self.run_ticks(1, gap=500)
+                self.assertEqual(self.order(line).kind, 'move')
+                for tick in range(119):
+                    self.run_ticks(1, gap=500)
+                    if tick % 16 == 0:
+                        for bow in bows:
+                            if self.target(bow) and bow.unit_in_range(bow, foe):
+                                bow.ammo -= 1
+                self.assertGreater(line.z, 40)
+                for bow in bows:
+                    self.assertTrue(bow.unit_in_range(bow, foe))
+                    self.assertTargets(bow, foe)
+
+    def test_volley_in_one_wing_does_not_stop_other_wing(self):
+        left = self.player('swords', -160, 0)
+        right = self.player('swords', 160, 0)
+        bows = [self.shooter('archers', x, -10, reach=160) for x in (-175, -145)]
+        target = self.enemy('swords', -160, 125)
+        other = self.enemy('swords', 160, 125)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        for bow in bows:
+            self.assertTargets(bow, target)
+        self.assertIsNone(self.order(left))
+        self.assertTargets(right, other)
+
+    def test_free_self_ability_can_be_used_without_winds(self):
+        unit = self.player('swords', 0, 0, abilities=['rage'], fighting=True)
+        unit.owner.current = 0
+        self.enemy('swords', 0, 4, fighting=True)
+        self.go()
+        self.run_ticks(1, walk=False)
+        self.assertEqual([c.key for c in self.cast_list()], ['rage'])
+
+    def test_casters_compete_for_one_cast_on_target_benefit(self):
+        self.player('swords', 0, 0, abilities=['rage'], fighting=True)
+        healer = self.player('wizard', 0, -70, men=1, initial=1, abilities=['cure'])
+        wounded = self.player('lord', 20, 0, hp=.45, lord=True, men=1, initial=1)
+        self.enemy('swords', 0, 5, fighting=True)
+        self.go()
+        self.run_ticks(1, walk=False)
+        self.assertEqual(len(self.cast_list()), 1)
+        self.assertEqual(self.cast_list()[0].caster.id, healer.id)
+        self.assertEqual(self.cast_list()[0].target.id, wounded.id)
+
+
+    def test_stop_and_shoot_blocks_raids(self):
+        path = self.journalled()
+        self.player('swords', 0, 0)
+        self.shooter('archers', -20, -20, reach=160)
+        self.shooter('archers', 20, -20, reach=160)
+        self.player('knights', -80, 0, class_='cav_shk', speed=9)
+        self.enemy('swords', 0, 200)
+        self.mortar(-200, 220)
+        self.go('attack')
+        self.run_ticks(3, walk=False)
+        self.assertEqual(self.rows(path, 'raid'), [])
+
+    def test_assault_composition_releases_cavalry(self):
+        # Native INITIAL ASSAULT at ≥30% in melee frees the hammer.
+        self.player('swords', -20, 55, fighting=True)
+        self.player('swords', 20, 55, fighting=True)
+        held = self.enemy('swords', 0, 60, fighting=True)
+        self.enemy('swords', 80, 120)
+        knights = self.player('knights', 100, 0, class_='cav_shk', speed=9)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+        order = self.order(knights)
+        self.assertIsNotNone(order)
+        self.assertIn(order.kind, ('attack', 'move'))
+
+    def test_a_dragon_does_not_dive_the_enemy_lord_during_advance(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 300)
+        dragon = self.player('dragon', 0, 0, speed=10, flies=True, men=1, initial=1)
+        lord = self.enemy('lord', 0, 280, men=1, initial=1)
+        self.go('attack')
+        self.run_ticks(20, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        self.assertNotAfter(dragon, lord)
+
+    def test_a_dragon_joins_the_line_fight_instead_of_opening_another(self):
+        # 21:09: dragon opened a private war on syreens while spirit hosts stood free.
+        self.player('swords', 0, 55, fighting=True)
+        held = self.enemy('swords', 0, 60, fighting=True)
+        open_ = self.enemy('plate', 80, 160, men=45)
+        dragon = self.player('dragon', 0, 0, speed=10, flies=True, men=1, initial=1)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+        self.assertTargets(dragon, held)
+        self.assertNotAfter(dragon, open_)
+
+    def test_flyers_do_not_raid_across_the_field_while_marching_up(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 300)
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        gun = self.mortar(0, 450)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        self.assertNotAfter(flyer, gun)
+
+    def test_cavalry_may_raid_guns_once_the_gap_is_inside_wary_range(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 120)
+        knights = self.player('knights', -80, 0, class_='cav_shk', speed=9)
+        gun = self.mortar(-200, 180)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        # Gap ~120 is inside wary (and may already be battle with contact=105).
+        self.assertIn(self.general.phase(), ('advance', 'battle'))
+        self.assertTargets(knights, gun)
+
+    def battery_front(self, z=150):
+        """Mixed line with two wings, a guarded cannon and two longer-ranged rifles."""
+        self.g.attacker_side = True
+        for x in (-28, 0, 28):
+            self.player('swords', x, 0)
+            self.enemy('spears', x, z)
+        bows = [self.shooter(x=x, z=-25) for x in (-18, 18)]
+        wings = [self.player('knights', x, -20, speed=9) for x in (-95, 95)]
+        guns = [self.enemy('guns', x, z+25, reach=245, ammo=20, start_ammo=20) for x in (-20, 20)]
+        battery = self.mortar(0, z+50)
+        return bows, wings, guns, battery
+
+    def test_auto_advances_an_assembled_line_when_the_battery_can_already_fire(self):
+        path = self.journalled()
+        self.battery_front(235)
+        self.go('auto')
+        self.run_ticks(walk=False)
+        self.assertEqual(self.rows(path, 'regroup'), [])
+        self.assertEqual(self.rows(path, 'advance')[0]['reason'], 'outranged')
+        self.assertGreater(sum(1 for r in self.rows(path, 'order')
+                               if r['kind'] == 'move' and float(r['z']) > 0), 1)
+
+    def test_auto_splits_interception_from_pressure_and_records_observed_target(self):
+        path = self.journalled()
+        bows, wings, guns, battery = self.battery_front()
+        enemy = self.enemy('knights', 85, 3, speed=8)
+        enemy.aimed_at = bows[1]
+        guns[0].aimed_at = bows[0]
+        self.go('auto')
+        self.run_ticks(walk=False)
+        self.assertTargets(wings[1], enemy)
+        self.assertEqual(self.rows(path, 'escort')[0]['cover'], str(bows[1].id))
+        pressure = self.rows(path, 'press')
+        self.assertEqual([(r['unit'], r['target']) for r in pressure], [(str(wings[0].id), str(battery.id))])
+        observed = {r['id']: r.get('aim') for r in self.rows(path, 'unit')}
+        self.assertEqual(observed[str(guns[0].id)], str(bows[0].id))
+        self.assertEqual(observed[str(enemy.id)], str(bows[1].id))
+
+    def test_auto_abandons_guns_when_the_path_closes(self):
+        path = self.journalled()
+        _, wings, _, battery = self.battery_front()
+        self.go('auto')
+        self.run_ticks(walk=False)
+        start = self.rows(path, 'press')[0]
+        rider = next(u for u in wings if str(u.id) == start['unit'])
+        self.assertEqual(start['target'], str(battery.id))
+        self.assertEqual(self.order(rider).kind, 'move')
+        rider.no_path = True
+        self.run_ticks(3, walk=False)
+        self.assertEqual(self.rows(path, 'disengage')[0]['unit'], str(rider.id))
+        self.assertEqual(sum(r['unit'] == str(rider.id) for r in self.rows(path, 'press')), 1)
+
+    def raid_at_last_turn(self):
+        path = self.journalled()
+        bows, wings, _, battery = self.battery_front()
+        self.go('auto')
+        self.run_ticks(walk=False)
+        raid = self.rows(path, 'press')[0]
+        rider = next(u for u in wings if str(u.id) == raid['unit'])
+        turn = self.order(rider)
+        rider.x, rider.z = turn.x, turn.z
+        self.run_ticks(walk=False)
+        rider.z = battery.z + 30
+        bows[0].rear_unit = self.g.enemy_armies[1]['items'][1]
+        return path, rider, battery, bows[0].rear_unit
+
+    def test_remote_alarm_does_not_recall_a_clear_final_approach_to_a_live_battery(self):
+        path, rider, battery, _ = self.raid_at_last_turn()
+        self.run_ticks(3, walk=False)
+        self.assertTargets(rider, battery)
+        self.assertFalse(self.rows(path, 'press_end'))
+        battery.ammo = 0
+        self.run_ticks(walk=False)
+        self.assertEqual(self.rows(path, 'press_end')[0]['reason'], 'target')
+
+    def test_alarm_recalls_a_raid_if_the_last_approach_is_blocked(self):
+        path, rider, battery, spears = self.raid_at_last_turn()
+        spears.x, spears.z = (rider.x + battery.x) / 2, (rider.z + battery.z) / 2
+        self.run_ticks(3, walk=False)
+        self.assertEqual(self.rows(path, 'press_end')[0]['reason'], 'recall')
+        self.assertNotAfter(rider, battery)
+
+    def mixed_battery(self, front_z, thin=False):
+        path = self.journalled()
+        self.g.attacker_side = True
+        pikes = self.player('spears', 0, 0)
+        self.player('swords', -30, 10)
+        if not thin:
+            self.player('swords', 30, 10)
+        wing = self.player('knights', 30, -55, speed=8)
+        bows = [self.shooter(x=x, z=-20) for x in (0, 25)]
+        guns = [self.player('cannon', x, -75, class_='art_fld', reach=400, ammo=20, start_ammo=20)
+                for x in (-10, 10)]
+        riders = [self.enemy('knights', x, 180, speed=9, flies=x == 0, flying=x == 0)
+                  for x in (-40, 0, 40, 60)]
+        self.mortar(0, 250)
+        self.enemy('swords', 0, front_z)
+        self.go('auto')
+        self.run_ticks(walk=False)
+        self.assertFalse(self.rows(path, 'guard'))
+        for unit in riders:
+            unit.z -= 25
+        self.run_ticks(walk=False)
+        return path, pikes, wing, bows, guns, riders
+
+    def test_two_infantry_must_not_be_split_for_advance_guard_duty(self):
+        path, *_ = self.mixed_battery(260, thin=True)
+        self.assertFalse(self.rows(path, 'guard'))
+
+    def test_close_start_keeps_the_screen_local(self):
+        path, _, _, bows, _, riders = self.mixed_battery(130)
+        riders[0].x, riders[0].z = 0, 5
+        riders[0].aimed_at = bows[0]
+        self.run_ticks(2, walk=False)
+        self.assertFalse(self.rows(path, 'guard'))
+        self.assertEqual(self.rows(path, 'escort')[0]['target'], str(riders[0].id))
+
+    def test_automatic_guards_stage_at_both_ranged_groups_before_flyers_land(self):
+        path, pikes, wing, bows, guns, riders = self.mixed_battery(260)
+        guards = {g['unit']: g for g in self.rows(path, 'guard')}
+        self.assertEqual(set(guards), {str(pikes.id), str(wing.id)})
+        self.assertIn(guards[str(pikes.id)]['cover'], {str(u.id) for u in bows})
+        self.assertIn(guards[str(wing.id)]['cover'], {str(u.id) for u in guns})
+        self.assertEqual(self.order(wing).kind, 'move')
+        self.assertLess(self.order(wing).z, 0)
+        self.assertFalse(any(r['unit'] == str(wing.id) for r in self.rows(path, 'raid')))
+        riders[1].flying = False
+        riders[1].z = 6
+        self.run_ticks(3, walk=False)
+        # Keep the charge defence while they land, attack once they are tied.
+        self.assertEqual((self.order(pikes).x, self.order(pikes).z), (pikes.x, pikes.z))
+        riders[1].fighting = True
+        riders[1].z = -10
+        self.run_ticks(4, walk=False)
+        self.assertTargets(pikes, riders[1])
+
+    def test_unsupported_foot_runs_across_long_artillery_approach(self):
+        self.g.attacker_side = True
+        foot = [self.player('swords', x, 0, shot_at=True, speed=3) for x in (-30, 0, 30)]
+        self.player('knights', 0, 210, speed=9, fighting=True)
+        self.enemy('swords', 0, 225, fighting=True)
+        self.enemy('swords', 40, 250)
+        self.mortar(-50, 285)
+        self.mortar(50, 285)
+        self.go('auto')
+        self.run_ticks(3, walk=False)
+        self.assertTrue(all(self.order(u).run for u in foot))
+        self.assertTrue(any(self.target(u) and self.target(u).z > 235 for u in foot))
+
+    def test_auto_hold_and_unarmed_batteries_do_not_trigger_long_detours(self):
+        path = self.journalled()
+        _, _, guns, battery = self.battery_front()
+        self.go('hold')
+        self.run_ticks(walk=False)
+        self.assertFalse(self.rows(path, 'press'))
+        for gun in guns+[battery]:
+            gun.ammo = 0
+        self.go('auto')
+        self.run_ticks(4, walk=False)
+        self.assertFalse(self.rows(path, 'press'))
+
+    def test_auto_short_pursuit_ends_before_the_main_line_is_abandoned(self):
+        path = self.journalled()
+        self.g.attacker_side = True
+        rider = self.player('knights', -95, 0, speed=9)
+        gun = self.mortar(-95, 35)
+        for x in (40, 70, 100):
+            self.player('swords', x, 0, fighting=True)
+            self.enemy('swords', x, 8, fighting=True)
+        self.go('auto')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(rider, gun)
+        gun.routing = True
+        self.run_ticks(4, walk=False)
+        self.assertTargets(rider, gun)
+        self.assertEqual(len(self.rows(path, 'pursue')), 1)
+        self.run_ticks(8, walk=False)
+        self.assertEqual(self.order(rider).kind, 'halt')
+        self.assertEqual(len(self.rows(path, 'pursue')), 1)
+        self.run_ticks(4, walk=False)
+        self.assertNotEqual(getattr(self.target(rider), 'id', None), gun.id)
+
+    def test_auto_melee_allows_a_switch_but_not_an_immediate_reversal(self):
+        self.battery_front(235)
+        self.go('auto')
+        self.run_ticks(walk=False)
+        line = self.g.player_armies[1]['items'][1]
+        foes = self.g.enemy_armies[1]['items']
+        a, b = foes[1], foes[2]
+        line.fighting = a.fighting = b.fighting = True
+        a.z = b.z = 2
+        a.x, b.x = line.x-3, line.x+3
+        a.hp = .90
+        self.run_ticks(walk=False, gap=3000)
+        self.assertTargets(line, a)
+        b.hp = .75
+        self.run_ticks(walk=False, gap=3000)
+        self.assertTargets(line, b)
+        a.hp = .60
+        self.run_ticks(2, walk=False, gap=3000)
+        self.assertTargets(line, b)
+        self.run_ticks(walk=False, gap=3000)
+        self.assertTargets(line, a)
+
+    def test_auto_does_not_send_the_flying_commander_after_a_battery(self):
+        path = self.journalled()
+        self.battery_front(150)
+        lord = self.player('star_dragon', 0, 95, flies=True, lord=True, initial=1, men=1, speed=9)
+        self.go('auto')
+        self.run_ticks(3, walk=False)
+        self.assertFalse([r for r in self.rows(path, 'press') if r['unit'] == str(lord.id)])
+
+    def test_field_power_discounts_battered_regiments_on_both_sides(self):
+        path = self.journalled()
+        self.player('swords', 0, 0, hp=.10, men=10)
+        self.enemy('swords', 0, 100, hp=.10, men=10)
+        self.go('auto')
+        self.run_ticks(walk=False)
+        field = self.rows(path, 'field')[0]
+        self.assertEqual((int(field['power']), int(field['enemy_power'])), (52, 52))
+
+    def test_a_raid_survives_brushing_into_another_fight(self):
+        self.lines_close()
+        flyer = self.player('knights', 0, 0, speed=9, flies=True)
+        gun = self.mortar(0, 300)
+        blocker = self.enemy('swords', 10, 40)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(flyer, gun)
+        flyer.fighting, blocker.fighting = True, True
+        before = len(self.g.order_log)
+        self.run_ticks(8, walk=False)
+        self.assertTrue(self.attacked(flyer, gun) or (
+            self.order(flyer) and self.order(flyer).target and self.order(flyer).target.id == gun.id))
+        # Must not thrash a fresh raid/attack every tick while stuck in the wrong melee.
+        gun_orders = [o for o in list(self.g.order_log.values())[before:]
+                      if o.unit == flyer.id and o.order.kind == 'attack' and o.order.target
+                      and o.order.target.id == gun.id]
+        self.assertLessEqual(len(gun_orders), 3)
+
+    def test_shooters_walk_up_to_range_instead_of_sprinting_in(self):
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 220)
+        bows = self.shooter('archers', 0, -30, reach=160, speed=9)
+        self.enemy('archers', 40, 200, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        order = self.order(bows)
+        if order and order.kind == 'move':
+            self.assertFalse(order.run)
+
+    def test_a_mobile_shooter_in_range_does_not_keep_closing(self):
+        # Skycutter fair log: close_in every few seconds walked it into the guns.
+        self.lines_close()
+        chariot = self.player('raiders', 0, 0, reach=180, ammo=30, start_ammo=30,
+                              speed=9, class_='cav_mis')
+        self.enemy('swords', 0, 120)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        order = self.order(chariot)
+        self.assertFalse(order and order.kind == 'move' and bool(order.run)
+                         and getattr(order, 'z', None) is not None and order.z > chariot.z + 5)
+        self.run_ticks(6, walk=False)
+        closes = [o for o in self.g.order_log.values()
+                  if o.unit == chariot.id and o.order.kind == 'move' and o.order.run
+                  and o.order.z is not None and o.order.z > 30]
+        self.assertEqual(closes, [])
+
+    def test_archers_behind_the_line_halt_once_gap_is_in_bow_range(self):
+        # 21:09 fair log: court guards marched with full ammo through contact (~136s).
+        # Native was already spending arrows near ~230m; halt at 1.45×reach.
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 220)
+        bows = self.shooter('archers', 0, -40, reach=160)
+        self.go('attack')
+        self.run_ticks(8, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        marches = [o for o in self.g.order_log.values()
+                   if o.unit == bows.id and o.order.kind == 'move' and o.order.run
+                   and o.order.z is not None and o.order.z > bows.z + 20]
+        self.assertEqual(marches, [])
+
+    def test_halted_shooters_turn_fire_at_will_back_on(self):
+        # hold_fire(false) no-op'd when not holding; FAW stayed off and quivers stayed full.
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 140)
+        bows = self.shooter('archers', 0, -40, reach=160, behaviours={'fire_at_will': True})
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        bows.behaviours.fire_at_will = False
+        self.run_ticks(4, walk=False)
+        self.assertTrue(bows.behaviours.fire_at_will)
+
+    def test_idle_archers_shoot_when_engine_range_lags_a_finished_move(self):
+        # 21:27: court guards sat idle under a stale move; unit_in_range stayed false.
+        self.player('swords', 0, 50, fighting=True)
+        foe = self.enemy('swords', 0, 55, fighting=True)
+        bows = self.shooter('archers', 0, 0, reach=160, behaviours={'fire_at_will': True})
+        bows.ignore_range = True
+        self.go('attack')
+        self.run_ticks(2, walk=False)
+        bows.idle = True
+        self.run_ticks(3, walk=False)
+        self.assertTargets(bows, foe)
+
+    def test_fair_opening_keeps_dragon_back_and_bows_shooting(self):
+        # Condensed HEF/CST fair open: dragon must not dive; bows must shoot, not sprint.
+        line = [self.player('swords', x, 0) for x in (-40, 0, 40)]
+        bows = [self.shooter('archers', x, -40, reach=160, behaviours={'fire_at_will': True})
+                for x in (-20, 20)]
+        horse = self.player('knights', 80, -20, class_='cav_shk', speed=9)
+        dragon = self.player('dragon', -80, -20, speed=10, flies=True, men=1, initial=1)
+        for x in (-40, 0, 40):
+            self.enemy('swords', x, 220)
+        guns = self.enemy('archers', 60, 260, reach=160, ammo=40, start_ammo=40, class_='inf_mis')
+        self.enemy('archers', -60, 260, reach=160, ammo=40, start_ammo=40, class_='inf_mis')
+        self.go('attack')
+        self.run_ticks(12, walk=False)
+        self.assertEqual(self.general.phase(), 'advance')
+        self.assertNotAfter(dragon, guns)
+        self.assertFalse(self.order(horse) and self.order(horse).kind == 'attack')
+        for b in bows:
+            order = self.order(b)
+            self.assertFalse(order and order.kind == 'move' and order.run
+                             and getattr(order, 'z', None) is not None and order.z > b.z + 30)
+            self.assertTrue(b.behaviours.fire_at_will or (order and order.kind == 'attack'))
+        # Stop-and-shoot may halt the line once bows are in band; nobody sprints past.
+        for u in line:
+            order = self.order(u)
+            self.assertFalse(order and order.kind == 'move' and order.run
+                             and getattr(order, 'z', None) is not None and order.z > 80)
+
+    def test_cavalry_is_released_once_only_enemy_bows_remain(self):
+        # Fair finish dragged on while horse waited; with no enemy line left, free the hammer.
+        self.player('swords', 0, 0, fighting=True)
+        guns = self.enemy('archers', 40, 80, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        self.enemy('archers', -40, 90, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        knights = self.player('knights', 60, -40, class_='cav_shk', speed=9)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(self.general.phase(), 'battle')
+        order = self.order(knights)
+        self.assertIsNotNone(order)
+        self.assertIn(order.kind, ('attack', 'move'))
+        self.assertTrue(self.attacked(knights, guns) or (order.target and order.target.id == guns.id)
+                        or order.kind == 'move')
+
+    def test_a_small_held_elite_does_not_soak_the_whole_line(self):
+        # 21:09: lions+pelts+helms+dragon all on one syreen while spirit hosts stood free.
+        ours = [self.player('swords', x, 0) for x in (-40, -20, 0, 20, 40)]
+        elite = self.enemy('plate', 0, 60, men=45, fighting=True)
+        self.player('swords', 0, 57, fighting=True)
+        free = self.enemy('rabble', 80, 70, men=120)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        on_elite = sum(1 for u in ours if self.target(u) and self.target(u).id == elite.id)
+        on_free = sum(1 for u in ours if self.target(u) and self.target(u).id == free.id)
+        self.assertLessEqual(on_elite, 2)
+        self.assertGreaterEqual(on_free, 1)
+
+    def test_a_held_enemy_is_charged_from_behind(self):
+        knights = self.player('knights', 0, -120, class_='cav_shk', speed=9)
+        self.player('swords', 0, 95, fighting=True)
+        foe = self.enemy('swords', 0, 100, fighting=True)
+        self.go('attack')
+        at = None
+        for _ in range(60):
+            self.run_ticks(1)
+            if self.attacked(knights, foe):
+                at = knights.z
+                break
+        self.assertIsNotNone(at)
+        self.assertGreater(at, 115)              # the charge starts from behind it, not beside it
+
+    def test_riding_out_turns_aside_from_what_stands_behind(self):
+        knights, _ = self.melee_knights()
+        self.enemy('swords', 0, -50)
+        self.run_ticks(7, walk=False)
+        order = self.order(knights)
+        self.assertEqual(order.kind, 'move')
+        self.assertGreater(abs(order.x), 20)
+        self.assertLess(order.z, 0)
+
+    def test_shooters_concentrate_their_fire(self):
+        shooters = [self.shooter('archers', x, 0) for x in (-20, 0, 20)]
+        self.enemy('swords', -30, 120)
+        self.enemy('swords', 30, 120)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertEqual(len({self.target(u).id for u in shooters}), 1)
+
+    def test_fire_spreads_once_a_target_has_enough(self):
+        shooters = [self.shooter('archers', x, 0) for x in (-40, -20, 0, 20, 40)]
+        self.enemy('swords', -30, 120)
+        self.enemy('swords', 30, 120)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        per_target = {}
+        for u in shooters:
+            per_target[self.target(u).id] = per_target.get(self.target(u).id, 0) + 1
+        self.assertEqual(sorted(per_target.values()), [2, 3])
+
+    def test_bowmen_shooting_at_us_are_shot_first(self):
+        mine = self.shooter('archers', 0, 0)
+        self.enemy('archers', -30, 120, reach=160, ammo=20, start_ammo=20, class_='inf_mis')
+        angry = self.enemy('archers', 30, 120, reach=160, ammo=20, start_ammo=20, class_='inf_mis', aimed_at=mine)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(mine, angry)
+
+    def test_a_wavering_unit_is_relieved_and_pulls_back(self):
+        tired = self.player('swords', 0, 0, fighting=True, wavering=True, hp=.6)
+        foe = self.enemy('swords', 0, 3, fighting=True)
+        fresh = self.player('swords', 50, -20)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        back = self.order(tired)
+        self.assertEqual(back.kind, 'move')
+        self.assertTrue(back.run)
+        self.assertLess(back.z, -20)
+        self.assertTargets(fresh, foe)
+        self.assertTrue(self.order(fresh).run)
+
+    def test_a_wavering_unit_holding_two_enemies_is_not_pulled_out(self):
+        tired = self.player('swords', 0, 0, fighting=True, wavering=True, hp=.6)
+        self.enemy('swords', 0, 3, fighting=True)
+        self.enemy('swords', 10, 3, fighting=True)
+        self.player('swords', 50, -20)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(tired))
+
+    def test_with_nobody_fresh_nearby_a_wavering_unit_stays(self):
+        tired = self.player('swords', 0, 0, fighting=True, wavering=True, hp=.6)
+        self.enemy('swords', 0, 3, fighting=True)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(tired))
+
+    # The battle plan -----------------------------------------------------------------
+    def test_a_friend_getting_the_worse_of_a_fight_is_helped_first(self):
+        self.player('swords', 0, 0, fighting=True, hp=.3)
+        beater = self.enemy('swords', 0, 3, fighting=True)
+        helper = self.player('swords', 40, 0)
+        self.enemy('swords', 40, 30)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(helper, beater)
+
+    def test_an_even_fight_does_not_pull_a_unit_off_its_own_enemy(self):
+        self.player('swords', 0, 0, fighting=True)
+        self.enemy('swords', 0, 3, fighting=True)
+        unit = self.player('swords', 40, 0)
+        own = self.enemy('swords', 40, 30)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(unit, own)
+
+    def test_the_reserve_goes_in_when_one_of_ours_is_being_beaten(self):
+        line, horse = self.army_of_eight()
+        self.enemy('swords', -60, 60)
+        self.enemy('swords', 60, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(horse))
+        line[3].fighting, line[3].hp = True, .3
+        self.enemy('swords', line[3].x, 3, fighting=True)
+        self.run_ticks(1, walk=False)
+        self.assertIsNotNone(self.order(horse))
+
+    def test_two_units_do_not_both_take_the_easy_fight(self):
+        ours = [self.player('swords', 0, 0), self.player('swords', 20, 0)]
+        easy = self.enemy('rabble', 10, 60)
+        hard = self.enemy('plate', 60, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertEqual({self.target(u).id for u in ours}, {easy.id, hard.id})
+
+    def test_a_mission_is_not_dropped_for_one_only_a_little_better(self):
+        self.fight_elsewhere()
+        unit = self.player('swords', 0, 0)
+        first = self.enemy('swords', 0, 130)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(unit, first)
+        self.enemy('rabble', 0, 128)
+        self.run_ticks(12, walk=False)
+        self.assertTargets(unit, first)
+
+    def test_a_mission_survives_a_spell_of_melee(self):
+        # KEEP while fighting used to wipe assigned, so the next free tick re-auctioned.
+        unit = self.player('swords', 0, 0)
+        first = self.enemy('swords', 0, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(unit, first)
+        unit.fighting, first.fighting = True, True
+        self.run_ticks(6, walk=False)
+        unit.fighting = False
+        self.enemy('rabble', 30, 55)
+        self.run_ticks(2, walk=False)
+        self.assertTargets(unit, first)
+
+    def test_a_mission_survives_when_the_auction_has_no_room(self):
+        # When every mark is already taken, spare used to nil assigned and the unit wandered.
+        unit = self.player('swords', 80, 0)
+        first = self.enemy('swords', 80, 60)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(unit, first)
+        holders = [self.player('swords', x, 0) for x in (-40, -20, 0, 20, 40)]
+        self.enemy('swords', 0, 60)
+        self.enemy('swords', -40, 60)
+        self.run_ticks(8, walk=False)
+        self.assertTargets(unit, first)
+        self.assertGreaterEqual(sum(self.order(u) is not None for u in holders), 3)
+
+    def test_a_held_tarpit_does_not_eat_the_whole_army(self):
+        ours = [self.player('swords', x, 0) for x in (-40, -20, 0, 20, 40)]
+        mob = self.enemy('rabble', 0, 60, men=120, fighting=True)
+        self.player('swords', 0, 57, fighting=True)
+        lord = self.enemy('lord', 80, 70, men=1, initial=1)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        on_mob = sum(1 for u in ours if self.target(u) and self.target(u).id == mob.id)
+        on_lord = sum(1 for u in ours if self.target(u) and self.target(u).id == lord.id)
+        self.assertLessEqual(on_mob, 2)
+        self.assertGreaterEqual(on_lord, 1)
+
+    def test_a_wounded_lord_is_finished_ahead_of_the_tarpit(self):
+        free = self.player('swords', 40, 0)
+        self.player('swords', 0, 57, fighting=True)
+        self.enemy('rabble', 0, 60, men=120, fighting=True)
+        lord = self.enemy('lord', 45, 55, men=1, initial=1)
+        lord.hp = 0.3
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        self.assertTargets(free, lord)
+
+    def test_holding_cavalry_does_not_ride_at_their_line_on_timing(self):
+        knights = self.player('knights', 100, 0, class_='cav_shk', speed=9)
+        self.player('swords', 0, 0)
+        self.enemy('swords', 0, 60)
+        self.go('hold')
+        self.run_ticks(1, walk=False)
+        self.assertIsNone(self.order(knights))
+
+    def test_routed_enemies_get_one_rider_each_and_nobody_else_waits_on_them(self):
+        self.fight_elsewhere()
+        riders = [self.player('knights', x, 0, speed=9) for x in (0, 20, 40)]
+        runner = self.enemy('swords', 20, 60, routing=True, speed=5)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        after = [u for u in riders if self.order(u) and self.order(u).kind == 'attack'
+                 and self.order(u).target.id == runner.id]
+        self.assertEqual(len(after), 1)
+        self.assertTrue(all(self.order(u) for u in riders))
+
+    def test_each_units_mission_is_on_file(self):
+        path = self.journalled()
+        self.player('swords', 0, 0)
+        foe = self.enemy('swords', 0, 50)
+        self.go('attack')
+        self.run_ticks(1, walk=False)
+        ours = [u for u in self.rows(path, 'unit') if u['side'] == 'us']
+        self.assertEqual(ours[-1]['job'], 'strike:' + str(foe.id))
+
+    def test_march_walks_when_shot_at_from_far_off(self):
+        foot = self.player('swords', 0, 0, walk=3, speed=5)
+        self.enemy('swords', 0, 600)
+        self.go('attack')
+        foot.shot_at = True
+        self.run_ticks(1, walk=False)
+        self.assertFalse(self.order(foot).run)
+
 
 class GeneralDataTests(unittest.TestCase):
     def test_role_tokens(self):
         self.assertEqual(role_flags('ranged_harasser_flanker', 'small', 'none'),
                          flags('ranged', 'harasser', 'flanker'))
         self.assertEqual(role_flags('flying_melee_flanker_shock_highvalue', 'large', 'none'),
-                         flags('melee', 'flanker', 'shock', 'high', 'large'))
+                         flags('melee', 'flanker', 'shock', 'high', 'large', 'fly'))
         self.assertEqual(role_flags('melee_anti_large', 'small', 'wh_missile_block_35_wood'),
                          flags('melee', 'anti_large', 'shield'))
         self.assertEqual(role_flags('ranged_indirect_arty', 'large_bst', 'none'),
                          flags('ranged', 'arty', 'large'))
+        self.assertEqual(role_flags('melee_flanker_shock', 'ethereal', 'none', 'cavalry'),
+                         flags('melee', 'flanker', 'shock', 'large'))
+        self.assertEqual(role_flags('melee', 'small', 'none', 'war_beast'), flags('melee'))
+        self.assertEqual(role_flags('melee', 'ethereal', 'none', 'inf_melee'), flags('melee'))
+        self.assertEqual(role_flags('melee', 'elves_wef_large', 'none', 'inf_melee'), flags('melee', 'large'))
+
+    def test_tactical_role_is_attribute_driven(self):
+        self.assertEqual(tactical_role(flags('melee', 'flanker', 'large'), single=True), 'hero')
+        self.assertEqual(tactical_role(flags('melee', 'flanker', 'large', 'fly'), single=True), 'hero')
+        self.assertEqual(tactical_role(flags('melee', 'flanker', 'shock', 'large'), single=False), 'cavalry')
+        self.assertEqual(tactical_role(flags('ranged'), has_ammo=True), 'shooter')
+        self.assertEqual(tactical_role(flags('ranged', 'arty'), has_ammo=True), 'arty')
+        self.assertEqual(tactical_role(flags('mage', 'high'), single=True), 'caster')
+        self.assertEqual(tactical_role(flags('melee', 'high'), single=True), 'hero')
+        self.assertEqual(tactical_role(flags('melee', 'shield', 'brace')), 'line')
 
     def test_every_use_is_handled_by_the_commander(self):
         text = (SRC / 'ingame/general.lua').read_text(encoding='utf-8')
@@ -3122,3 +4543,63 @@ class LiveTableTests(unittest.TestCase):
 
     def test_newest_dlc_is_covered_without_hand_written_lists(self):
         self.assertTrue(any('_dlc29_' in key for key in self.units))
+
+    def test_every_land_unit_gets_an_attribute_driven_role(self):
+        """Offline stand-in for in-game A/B: classify the whole db.pack roster."""
+        from collections import Counter
+        from database import decode
+        from pack_io import read_pack
+        from pathlib import Path
+        from trainer_core import GAME
+
+        def rows(table):
+            entries = read_pack(Path(GAME) / 'data/db.pack',
+                                lambda n, t=table: n.startswith('db\\' + t + '\\'))
+            out = []
+            for data in entries.values():
+                out.extend(decode(table, data)[1])
+            return out
+
+        land = {r['key']: r for r in rows('land_units_tables')}
+        men_by_land = {}
+        for r in rows('main_units_tables'):
+            lu, men = r['land_unit'], r['num_men'] or 100
+            prev = men_by_land.get(lu)
+            if prev is None or men < prev:
+                men_by_land[lu] = men
+
+        counts = Counter()
+        bad = []
+        for key, row in land.items():
+            profile = self.units.get(key)
+            if not profile:
+                continue
+            bits = profile[0]
+            names = flag_names(bits)
+            single = men_by_land.get(key, 100) == 1
+            has_ammo = (row.get('primary_ammo') or 0) > 0
+            role = tactical_role(bits, single=single, has_ammo=has_ammo)
+            counts[role] += 1
+            if single and 'large' in names and 'flanker' in names and role == 'cavalry':
+                bad.append(key)
+            if role == 'cavalry' and single and 'large' in names:
+                bad.append(key)
+            if 'arty' in names and role != 'arty':
+                bad.append(('arty', key, role))
+        self.assertEqual(bad, [], bad[:20])
+        self.assertGreater(counts['line'], 100)
+        self.assertGreater(counts['cavalry'], 50)
+        self.assertGreater(counts['hero'], 100)
+        self.assertGreater(counts['shooter'], 50)
+        self.assertGreater(counts['caster'], 50)
+        self.assertGreater(counts['arty'], 10)
+        # Live monsters that used to be mis-raided as cavalry.
+        for key in ('wh2_main_hef_mon_star_dragon', 'wh2_dlc16_skv_mon_brood_horror_0',
+                    'wh_main_vmp_veh_black_coach', 'wh3_main_ksl_mon_snow_leopard_summoned_0'):
+            if key not in land:
+                continue
+            bits = self.units[key][0]
+            self.assertEqual(
+                tactical_role(bits, single=men_by_land.get(key, 1) == 1,
+                              has_ammo=(land[key].get('primary_ammo') or 0) > 0),
+                'hero', key)

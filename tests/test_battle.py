@@ -141,6 +141,7 @@ class BattleCase(unittest.TestCase):
             function flush_battle() local q=callbacks; callbacks={}; for _,fn in ipairs(q) do fn() end end
         ''')
         module = self.lua.execute((SRC / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
+                                  + (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
                                   + (SRC / 'ingame/battle.lua').read_text(encoding='utf-8'))
         self.g = self.lua.globals()
         self.module = module

@@ -491,6 +491,7 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
         + 'local GENERAL_DATA = ' + lua(dict(general_tables(game), friendly_fire_off=friendly_fire_off,
                                              siege_supply_rate=siege_supply_rate, version=VERSION)) + '\n'
         + (ROOT / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/battle.lua').read_text(encoding='utf-8')
     ).encode('utf-8')
     for name, make in UI_IMAGES.items():

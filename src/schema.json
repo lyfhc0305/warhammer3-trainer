@@ -789,6 +789,301 @@
       }
     ]
   },
+  "battle_entities_tables": {
+    "39": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "walk_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "run_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "acceleration",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "deceleration",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "charge_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "charge_distance_commence_run",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "charge_distance_adopt_charge_pose",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "charge_distance_pick_target",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "radius",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "shape",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "radii_ratio",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "mass",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "height",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "fire_arc_close",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "turn_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "hit_points",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "allow_turn_to_move_anim",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "allow_static_turn_anim",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "min_turning_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "fly_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "flying_charge_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "size",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "strafe_speed",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "gradient_strategy",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_entity_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "combat_reaction_radius",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "entity_effects",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "hit_reactions_ignore_chance",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "knock_interrupts_ignore_chance",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "soft_collision_offset_z",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "can_climb_ladder_and_stair_pipes",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "projectile_intersection_radius_ratio",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "projectile_penetration_speed_change",
+        "type": "F32",
+        "default": "0.949999988079071"
+      },
+      {
+        "name": "projectile_penetration_resistance",
+        "type": "I32",
+        "default": "1"
+      },
+      {
+        "name": "aura_vfx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "porthole_camera",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "min_tracking_ratio",
+        "type": "F32",
+        "default": "0.5"
+      },
+      {
+        "name": "max_tracking_ratio",
+        "type": "F32",
+        "default": "1.4500000476837158"
+      },
+      {
+        "name": "vfx_filter_id",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "can_cast_projectile",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "porthole_composite_scene",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "has_blood",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "can_dismember",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "combat_camera_shake",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "dismember_head_alive_hp_ratio",
+        "type": "F32",
+        "default": "-1"
+      },
+      {
+        "name": "dismember_arms_alive_hp_ratio",
+        "type": "F32",
+        "default": "-1"
+      },
+      {
+        "name": "jump_attack_chance",
+        "type": "I32",
+        "default": "30"
+      },
+      {
+        "name": "locomotion_constants",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "enable_engine_crew_turn_in_movement_direction",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "dealt_collision_knocked_flying_threshold_multiplier",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dealt_collision_knocked_down_threshold_multiplier",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dealt_collision_knocked_back_threshold_multiplier",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "anim_lod_distance_multiplier",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "size_for_animation_lod",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leaves_collision_when_dies",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "stop_before_turn",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ]
+  },
   "battle_secondary_currency_sources_links_tables": {
     "3": [
       {
@@ -2086,6 +2381,111 @@
         "name": "composite_scene_blood",
         "type": "OptionalStringU8",
         "default": null
+      }
+    ]
+  },
+  "battlefield_engines_tables": {
+    "24": [
+      {
+        "name": "destroyed_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "destruction_animation",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "engine_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "gun_animation_table",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "missile_weapon",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "model",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "battle_entity",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "asset_folder",
+        "type": "OptionalStringU8",
+        "default": "warhammer"
+      },
+      {
+        "name": "variant",
+        "type": "OptionalStringU8",
+        "default": "warhammer"
+      },
+      {
+        "name": "draught_attachment_point",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "tech_folder",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rider_attachment_point",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "destruct_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "destruct_anim",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "destruct_meta",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "audio_armour_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "riders_shoot_behaviour",
+        "type": "StringU8",
+        "default": "all_riders_shooting"
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "crew_reserve_distance_offset",
+        "type": "F32",
+        "default": "0"
       }
     ]
   },
@@ -6699,6 +7099,76 @@
       },
       {
         "name": "unit_record",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "missile_weapons_tables": {
+    "12": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "precursor",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "default_projectile",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "use_secondary_ammo_pool",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "hide_secondary_range_ammo_statistics_ui",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ]
+  },
+  "mounts_tables": {
+    "10": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "animation",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "entity",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_armour_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "variant",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "voiceover",
         "type": "StringU8",
         "default": null
       }
@@ -15411,6 +15881,68 @@
         "name": "unit_card",
         "type": "StringU8",
         "default": "placeholder"
+      }
+    ]
+  },
+  "units_custom_battle_permissions_tables": {
+    "11": [
+      {
+        "name": "faction",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "general_unit",
+        "type": "Boolean",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "unit",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "siege_unit_attacker",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "siege_unit_defender",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "general_portrait",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "general_uniform",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "set_piece_character",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "campaign_exclusive",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "armory_item_set",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "supports_upgrades",
+        "type": "Boolean",
+        "default": "false"
       }
     ]
   }

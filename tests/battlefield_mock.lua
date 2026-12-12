@@ -1,7 +1,9 @@
 -- A small battlefield for the commander: units stand where a test puts them, orders are
 -- recorded, and march() moves them. It checks decisions; it is not a combat simulator.
+-- The game's restricted Lua math library omits this standard constant.
+math.huge = nil
 clock, is_conflict, in_cutscene, attacker_side = 0, true, false, false
-orders, order_log, planner_units, planner_calls = {}, {}, {}, 0
+orders, order_log, planner_units, planner_calls, planner_orders = {}, {}, {}, 0, {}
 selected_ids = {}
 ready_text, context_broken = nil, false
 -- How the engine reports script orders: not at all, inside the call, or a tick later.
@@ -93,6 +95,7 @@ function make_unit(side, key, x, z, extra)
     function u:can_reach_position() return self.no_path ~= true end
     function u:owned_non_passive_special_abilities() return self.abilities end
     function u:unit_in_range(target)
+        if self.ignore_range then return false end
         local dx, dz = self.x - target.x, self.z - target.z
         return math.sqrt(dx * dx + dz * dz) <= self.reach
     end
@@ -153,7 +156,7 @@ end
 player_armies, enemy_armies = {}, {}
 function reset_field()
     player_armies, enemy_armies = {make_army(true, {})}, {make_army(false, {})}
-    orders, order_log, casts, selected_ids = {}, {}, {}, {}
+    orders, order_log, casts, selected_ids, planner_orders = {}, {}, {}, {}, {}
 end
 function add_player(key, x, z, extra)
     local u = make_unit('player', key, x, z, extra)
@@ -187,6 +190,15 @@ end
 function planner:remove_units(u)
     planner_units[u.id] = nil
     control_log[#control_log + 1] = 'remove ' .. u.id
+end
+function planner:attack_unit(u)
+    planner_orders[#planner_orders + 1] = {kind='attack', target=u, at=clock}
+end
+function planner:defend_position(pos, radius)
+    planner_orders[#planner_orders + 1] = {kind='defend', pos=pos, radius=radius, at=clock}
+end
+function planner:move_to_position(pos)
+    planner_orders[#planner_orders + 1] = {kind='move', pos=pos, at=clock}
 end
 
 bm = {}

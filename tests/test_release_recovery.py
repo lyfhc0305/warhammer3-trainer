@@ -141,7 +141,8 @@ class RecoveryTests(unittest.TestCase):
         self.game.pack(['effects_tables'], version='2.22.7')
         core.install(self.game.path, self.payload, self.history)
         self.assertNotEqual(read_pack(self.target)[core.MARKER_FILE], b'WH3-PERSONAL-TRAINER-v1')
-        self.game.pack(['effects_tables'], version='2.23.0')
+        major, minor, _ = map(int, core.VERSION.split('.'))
+        self.game.pack(['effects_tables'], version=f'{major}.{minor + 1}.0')
         original = self.target.read_bytes()
         self.assertTrue(ui.detect_installed_mode(self.game.path).newer)
         with self.assertRaisesRegex(ValueError, '较新版本'):

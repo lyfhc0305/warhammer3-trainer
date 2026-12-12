@@ -1,8 +1,8 @@
-# 全面战争：战锤 III 修改器 · 2.22.8
+# 全面战争：战锤 III 修改器 · 2.29.2
 
 《全面战争：战锤 III》**单人战役**游戏内修改器：独立安装器写入游戏目录，进游戏后按 **F9**（或点右上角 `◆ 修改器 [F9]`）打开实时面板。修改走游戏官方脚本接口和数据表，**不改内存**。
 
-当前版本 **v2.22.8** 适配游戏 9.0.6。已有单人战役可直接继续。游戏载入后，修改器会在后台为玩家已拥有的精英兵种登记缺少的空位。点「加入招募池」后，面板显示尚未补齐库存的兵种数。若游戏的精英招募窗口已打开，关闭窗口完成更新，重新打开后即可按游戏价格招募。安装和可选模块所需资源均随 EXE 内置。
+当前版本 **v2.29.2** 适配游戏 9.0.6。已有单人战役可直接继续。游戏载入后，修改器会在后台为玩家已拥有的精英兵种登记缺少的空位。点「加入招募池」后，面板显示尚未补齐库存的兵种数。若游戏的精英招募窗口已打开，关闭窗口完成更新，重新打开后即可按游戏价格招募。安装和可选模块所需资源均随 EXE 内置。
 
 已发布版本见 [GitHub Releases](https://github.com/lyfhc0305/warhammer3-trainer/releases)。本地构建的安装器在 `dist/releases/` 的对应版本目录，文件名包含修改器和游戏版本号。
 
@@ -53,6 +53,8 @@
 
 ### AI 将军（战斗内）
 
+野战建议选择 **全军** 和 **自动**。AI 会根据开局距离、双方机动兵力与前线人数分配护卫。近距离开局或步兵不足时就近拦截。缺少远程支援又遭敌炮压制时，步兵加速接近，骑兵寻找可直达的远程目标。
+
 - 「AI 将军」在 关 / 全军 / 除主将外 / 仅援军 之间切换；「战术」在 自动 / 进攻 / 固守 / 原生 AI 之间切换。
 - 选中部队按 **Shift+F9**（可改键）交给 AI 或收回；战役面板「战斗」页可设每场自动托管。
 - 城墙攻防战交给游戏原生 AI，并由修改器监督督促发呆/绕远的部队。
@@ -60,7 +62,7 @@
 
 ## 快速使用
 
-仅支持 Windows 上的单人战役（及手动战斗面板）。安装、更新或卸载前请先**退出游戏**。
+支持 Windows 上的单人战役与自定义单人野战。安装、更新或卸载前请先**退出游戏**。
 
 1. 从 [Releases](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) 的 Assets 下载安装器 EXE，按文件名核对修改器和游戏版本号。
 2. 双击安装器；自动找不到游戏目录时点「修改」，选择包含 `Warhammer3.exe` 与 `data/db.pack` 的游戏根目录（误选到 `data` 子目录会自动归正）。
@@ -90,7 +92,7 @@ python tools/extract_schema.py --download
 | 路径 | 内容 |
 | --- | --- |
 | `src/` | Python 源码、`schema.json` 表结构、附加模块 |
-| `src/ingame/` | 游戏内 Lua：`panel.lua` 模型、`views.lua` 界面、`kit.lua` 构造与缩放、`campaign_ops.lua` 城镇/军队/外交、`battle.lua` / `general.lua` 战斗与 AI 将军、`auto_skills.lua` 自动加点等 |
+| `src/ingame/` | 游戏内 Lua：`panel.lua` 模型、`views.lua` 界面、`kit.lua` 构造与缩放、`campaign_ops.lua` 城镇/军队/外交、`battle.lua` / `general.lua` / `general_tactics.lua` 战斗与 AI 将军、`auto_skills.lua` 自动加点等 |
 | `reference/` | 构建时读取的参考包；`workshop/` 为创意工坊基础包备用副本 |
 | `tests/` | 离线测试与 Lua 接口模拟 |
 | `tools/` | 开发工具（如表结构提取） |
@@ -123,5 +125,5 @@ python -m unittest discover -s tests -t .
 
 - 游戏 Lua 为 5.1。`wh3pt_panel.lua` 由多个文件拼成一个代码块，每个函数最多 200 个局部变量；界面放在 `kit.lua` / `views.lua` 各自闭包里，`panel.lua` 主块只保留模型和指令。超限时测试会直接失败。
 - 组件销毁后不能再调其方法，`pcall` 接不住崩溃；测试 mock 会记录这类调用，`tearDown` 发现即判失败。
-- `general.lua` 与 `battle.lua` 拼成 `wh3pt_battle.lua`。AI 将军兵种与技能数据由 `src/general_data.py` 构建时从游戏表生成；表读不了时退回引擎实时信息，不阻止构建。
+- `general.lua`、`general_tactics.lua` 与 `battle.lua` 拼成 `wh3pt_battle.lua`。AI 将军兵种与技能数据由 `src/general_data.py` 构建时从游戏表生成；表读不了时退回引擎实时信息，不阻止构建。
 - 多选一技能与 AI 无用技能名单由 `skill_data.py` 构建时从游戏表提取；神器数据由 `ancillary_data.py` 生成独立克隆记录，不污染原版掉落池。
