@@ -1,6 +1,6 @@
 -- One explicitly saved profile, shared by single-player campaigns. Use the
 -- same persistent game API as the battle hotkey. Only ASCII data is stored.
-local function create_profile(catalog, units, reserve_def, validate, belongs)
+local function create_profile(catalog, units, reserve_def, validate, belongs, rank_def)
     local api = {}
     local key, chunk_size = 'wh3pt_profile_v1', 200
     local substring, byte = string.sub_lua or string.sub, string.byte_lua or string.byte
@@ -18,6 +18,7 @@ local function create_profile(catalog, units, reserve_def, validate, belongs)
         for _, name in ipairs(switches) do put(name, snap[name] and 1 or 0) end
         put('buffs', 1)
         for id in pairs(snap.buffs or {}) do put('buff.' .. id, 1) end
+        put('points_per_rank', validate(rank_def, snap.points_per_rank))
         put('reserve', validate(reserve_def, snap.auto_upgrade_reserve))
         put('input.auto_upgrade', validate(reserve_def, snap.inputs.auto_upgrade))
         for _, def in ipairs(catalog) do
@@ -51,6 +52,7 @@ local function create_profile(catalog, units, reserve_def, validate, belongs)
         end
         local snap = {features={}, inputs={}, native_selected={}, native_excluded={}}
         for _, name in ipairs(switches) do snap[name] = flag(name) end
+        snap.points_per_rank = validate(rank_def, fields.points_per_rank or 1)
         snap.auto_upgrade_reserve = validate(reserve_def, fields.reserve)
         snap.inputs.auto_upgrade = validate(reserve_def, fields['input.auto_upgrade'])
         for _, def in ipairs(catalog) do

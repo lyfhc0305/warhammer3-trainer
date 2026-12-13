@@ -132,6 +132,7 @@ class InGameTests(unittest.TestCase):
         self.api.apply('income', True, '275')
         self.drain_income()
         self.api.click('tab_军队')
+        self.api.command('points_per_rank','7')
         enter('cinput_xp_all', '99123')
         self.api.click('cmd_auto_skills')
         self.api.click('tab_战斗')
@@ -171,6 +172,7 @@ class InGameTests(unittest.TestCase):
                           snap.features.battle_general, snap.features.ward, snap.features.income),
                          (44.5, 2, None, 1, None, 275))
         self.assertFalse(snap.town_tiers)
+        self.assertEqual(snap.points_per_rank,7)
         self.assertTrue(snap.auto_skills and snap.auto_upgrade)
         self.assertEqual(snap.auto_upgrade_reserve, 12500)
         self.assertEqual(self.g.widgets.wh3pt_home_resource_value.text, '555')
@@ -1818,6 +1820,27 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(self.api.auto_upgrade().enabled())
         self.api.restore(snap, '测试'); self.g.flush()
         self.assertTrue(self.api.auto_upgrade().enabled())
+
+    def test_points_per_rank_bounds_save_clear_and_undo(self):
+        self.api.click('tab_军队')
+        field = 'wh3pt_cinput_points_per_rank'
+        self.api.click('cminus_points_per_rank')
+        self.assertEqual(self.g.widgets[field].text,'1')
+        self.api.click('cplus_points_per_rank')
+        self.api.click('cmd_points_per_rank')
+        self.assertEqual(self.g.saved.wh3pt_player_points_per_rank_value,2)
+        for bad in ('0','11','2.5','abc'):
+            with self.assertRaises(Exception):
+                self.api.command('points_per_rank',bad)
+            self.assertEqual(self.api.auto_skills().per_rank(),2)
+        self.api.command('points_per_rank','10')
+        self.api.click('cplus_points_per_rank')
+        self.assertEqual(self.g.widgets[field].text,'10')
+        snap = self.api.snapshot()
+        self.api.clear(); self.g.flush()
+        self.assertEqual(self.api.auto_skills().per_rank(),1)
+        self.api.restore(snap,'测试'); self.g.flush()
+        self.assertEqual(self.api.auto_skills().per_rank(),10)
 
     def test_auto_skills_switch_is_saved_cleared_and_undone(self):
         self.api.click('tab_军队')

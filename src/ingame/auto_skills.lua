@@ -277,7 +277,131 @@ local function create_auto_skills(env)
         -- A click means now. An explicit value is an undo, which only restores the switch.
         if enabled and value == nil then api.check(true) end
     end
+    local per_rank, last_rank = 1, {}
+    local function valid_rate(n)
+        return type(n) == 'number' and n >= 1 and n <= 10 and n % 1 == 0
+    end
+    function api.per_rank() return per_rank end
+    function api.set_per_rank(n)
+        assert(valid_rate(n), '每级技能点须为 1～10 的整数')
+        cm:set_saved_value(env.setting('points_per_rank', 'value'), n)
+        per_rank = n
+    end
+    -- Count future ranks as capacity. A greyed-out or rank-locked skill
+    -- is not a completed tree. Only permanent skill exclusions are ignored.
+    local function inspect_tree(ch)
+        local cqi = ch:cqi()
+        local count = ask(cqi, 'SkillList.Size')
+        if not count or count < 1 or ask(cqi, 'HasUncommitedSkills') ~= false then return end
+        local choices = exclusive[ch:character_subtype_key()] or {}
+        local tree = {left=0, points=ask(cqi, 'SkillPointsAvailable')}
+        if type(tree.points) ~= 'number' or tree.points < 0 then return end
+        for i = 0, count - 1 do
+            local path = 'SkillList.At(' .. i .. ')'
+            local bg = ask(cqi, path .. '.IsBackgroundSkill')
+            if bg == nil then return end
+            if not bg then
+                local key = ask(cqi, path .. '.Key')
+                local lv, total = ask(cqi, path .. '.Level'), ask(cqi, path .. '.TotalLevels')
+                local status = ask(cqi, path .. '.Status')
+                if type(key) ~= 'string' or key == '' or type(lv) ~= 'number' or type(total) ~= 'number'
+                    or total < 1 or lv < 0 or lv > total or not status then return end
+                if lv < total and status ~= 'locked_by_skill' then
+                    tree.left = tree.left + total - lv
+                    if not choices[key] and (status == 'active' or status == 'inactive') then
+                        if not tree.key or status == 'active' then tree.key = key end
+                    end
+                elseif lv == total and not choices[key] and (not tree.full or lv > tree.full.lv) then
+                    tree.full = {key=key, path=path, lv=lv}
+                end
+            end
+        end
+        return tree
+    end
+    local adjusting, queued = {}, {}
+    local function reconcile(cqi, owner, bonus, gained, retry)
+        local ch = cm:get_character_by_cqi(cqi)
+        if not ch or ch:is_null_interface() or ch:faction():name() ~= owner or env.faction():name() ~= owner then return end
+        local tree = inspect_tree(ch)
+        if not tree or adjusting[cqi] then
+            if retry > 0 then
+                env.callback(function() env.guard(function() reconcile(cqi, owner, bonus, gained, retry-1) end) end, 0.25)
+            elseif bonus > 0 then
+                env.message('未能补发技能点，请检查技能树或未确认的技能选择', true)
+            end
+            return
+        end
+        local lookup = cm.char_lookup_str and cm:char_lookup_str(cqi) or ('character_cqi:' .. cqi)
+        if tree.left == 0 then
+            local full = tree.full
+            -- A full tree can report zero *spendable* points. In that case
+            -- only account for the native points of this exact rank event.
+            local count = math.max(tree.points, gained)
+            if not full or count == 0 then return end
+            local cd = ch:character_details()
+            assert(cd and (not cd.is_null_interface or not cd:is_null_interface()) and cm.remove_skill_point and cm.add_skill and cm.character_details_add_skill_point,
+                '无法使用技能点清理接口')
+            adjusting[cqi] = true
+            -- Relearn one ordinary skill at its original level, paying one
+            -- point each time. Never remove a second level before readback.
+            local function drain(left)
+                local current = cm:get_character_by_cqi(cqi)
+                if not current or current:is_null_interface() or current:faction():name() ~= owner
+                    or ask(cqi, full.path .. '.Key') ~= full.key then adjusting[cqi] = nil; return end
+                local lv = ask(cqi, full.path .. '.Level')
+                if lv == full.lv - 1 then
+                    cm:character_details_add_skill_point(current:character_details(), full.key)
+                    adjusting[cqi] = nil
+                    log('restored skill after unpaid rank point: ' .. cqi)
+                    return
+                end
+                if left <= 0 or lv ~= full.lv or ask(cqi, 'HasUncommitedSkills') ~= false then
+                    adjusting[cqi] = nil
+                    return
+                end
+                env.callback(function()
+                    if not env.guard(function() drain(left-1) end) then adjusting[cqi] = nil end
+                end, 0.1)
+                cm:remove_skill_point(lookup, full.key, false)
+                cm:add_skill(current, full.key, true, false)
+            end
+            drain(count)
+            return
+        end
+        bonus = math.min(bonus, tree.left - tree.points)
+        if bonus <= 0 then return end
+        if not tree.key then
+            env.message('未能补发技能点，当前没有可用于调整点数的普通技能', true)
+            return
+        end
+        local cd = ch:character_details()
+        assert(cd and (not cd.is_null_interface or not cd:is_null_interface()) and cm.remove_skill_point
+            and cm.character_details_add_skill_point, '无法使用升级技能点接口')
+        for _ = 1, bonus do
+            cm:character_details_add_skill_point(cd, tree.key)
+            cm:remove_skill_point(lookup, tree.key, true)
+        end
+        log('rank bonus: character ' .. cqi .. ' +' .. bonus)
+    end
+    local function schedule(ch, owner, gained)
+        local cqi = ch:cqi()
+        local item = queued[cqi]
+        if not item then
+            item = {bonus=0, gained=0}
+            queued[cqi] = item
+            env.callback(function()
+                if queued[cqi] ~= item then return end
+                queued[cqi] = nil
+                env.guard(function() reconcile(cqi, owner, item.bonus, item.gained, 3) end)
+            end, 0.05)
+        end
+        item.gained = item.gained + gained
+        item.bonus = item.bonus + gained * (per_rank - 1)
+    end
     function api.reset()
+        local saved = cm:get_saved_value(env.setting('points_per_rank', 'value'))
+        adjusting, queued = {}, {}
+        per_rank, last_rank = valid_rate(saved) and saved or 1, {}
         generation, running, waiting, again = generation + 1, false, false, false
         enabled = available and cm:get_saved_value(env.setting('auto_skills', 'enabled')) == true
     end
@@ -290,7 +414,29 @@ local function create_auto_skills(env)
     core:remove_listener('wh3pt_auto_skills_rank')
     core:add_listener('wh3pt_auto_skills_rank', 'CharacterRankUp', true, function(c)
         env.guard(function()
-            if enabled and c:character():faction():name() == env.faction():name() then api.soon(0.3) end
+            if cm.is_multiplayer and cm:is_multiplayer() then return end
+            local ch, owner = c:character(), env.faction():name()
+            if ch:is_null_interface() or ch:faction():name() ~= owner then return end
+            if enabled then api.soon(0.3) end
+            if not ch.rank or not c.ranks_gained then return end
+            if ch:has_military_force() and ch:military_force():is_armed_citizenry() then return end
+            local cqi, rank, gained = ch:cqi(), ch:rank(), c:ranks_gained()
+            if last_rank[cqi] then gained = math.min(gained, rank - last_rank[cqi]) end
+            if gained < 1 then return end
+            last_rank[cqi] = rank
+            schedule(ch, owner, gained)
+        end)
+    end, true)
+    core:remove_listener('wh3pt_full_skill_tree')
+    core:add_listener('wh3pt_full_skill_tree', 'CharacterSkillPointAllocated', true, function(c)
+        env.guard(function()
+            if cm.is_multiplayer and cm:is_multiplayer() then return end
+            local ch = c:character()
+            if ch:is_null_interface() or adjusting[ch:cqi()] then return end
+            local owner = env.faction():name()
+            if ch:faction():name() == owner and not (ch:has_military_force() and ch:military_force():is_armed_citizenry()) then
+                schedule(ch, owner, 0)
+            end
         end)
     end, true)
     api.reset()

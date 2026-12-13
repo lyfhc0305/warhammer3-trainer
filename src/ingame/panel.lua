@@ -30,6 +30,7 @@ local COMMANDS = {
     {id='xp_selected', label='选中角色注入经验', short='选中角色经验', unit='XP', default=10000, step=5000, max=500000, integer=true, btn='注入', hint='为选中角色加经验'},
     {id='xp_all', label='全军将领注入经验', short='全军将领经验', unit='XP', default=10000, step=5000, max=500000, integer=true, btn='注入', hint='为在役将领加经验'},
     {id='unit_rank', label='全军兵牌等级', short='全军兵牌等级', unit='级', default=9, step=1, max=9, integer=true, btn='设置', hint='含精英，排除领主/英雄'},
+    {id='points_per_rank', label='每级技能点', short='每级技能点', unit='点', default=1, min=1, step=1, max=10, integer=true, btn='设置', hint='我方领主和英雄每级共得 1～10 点，含原版 1 点'},
     {id='skill_points', label='选中角色技能点', short='选中角色技能点', unit='点', default=10, min=0, step=1, max=99, integer=true, btn='设置', hint='设置选中角色可用技能点'},
     {id='auto_skills', label='自动加点', short='自动加点', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='回合开始和升级时自动加点，多选一技能留给你'},
     {id='mortarchs', label='死亡统帅无条件收服', short='死亡统帅无条件收服', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='免前置和费用，原生页面收服'},
@@ -78,7 +79,7 @@ local PAGES = {
     {name='军队', title='军队与将领', sections={
         {'行军', 'move_all', 'move_selected', 'teleport', 'teleport_camera', 'movement', 'attrition'},
         {'招募与补员', 'heal_army', 'recruitment', 'recruit_time', 'foreign_replenishment', 'replenishment_cap', 'unit_rank'},
-        {'将领与英雄', 'xp_selected', 'xp_all', 'skill_points', 'respec_skills', 'clean_traits', 'revive_wounded', 'auto_skills', 'agent_player'},
+        {'将领与英雄', 'xp_selected', 'xp_all', 'points_per_rank', 'skill_points', 'respec_skills', 'clean_traits', 'revive_wounded', 'auto_skills', 'agent_player'},
         {'阵营专属', 'mortarchs', 'mortarch_buildings'},
     }},
     {name='战斗', title='手动战斗加成', sections={
@@ -205,6 +206,9 @@ local function active_items(states)
     if auto_upgrade and auto_upgrade.enabled() then
         local res = auto_upgrade.reserve()
         items[#items + 1] = {def = command_defs.auto_upgrade, text = res > 0 and ('留存 ' .. tostring(res) .. '金') or '保持生效'}
+    end
+    if auto_skills and auto_skills.per_rank() > 1 then
+        items[#items + 1] = {def = command_defs.points_per_rank, text = '每级 ' .. auto_skills.per_rank() .. ' 点'}
     end
     if auto_skills and auto_skills.enabled() then
         items[#items + 1] = {def = command_defs.auto_skills, text = '保持生效'}
@@ -467,7 +471,12 @@ local function clear_all()
     if auto_upgrade then auto_upgrade.toggle(false) end
     extra.buffs.apply({})
     local town_ok, town_error = pcall(extra.towns.ensure)
-    if auto_skills then auto_skills.toggle(false) end
+    if auto_skills then
+        auto_skills.toggle(false)
+        auto_skills.set_per_rank(1)
+        cmd_draft.points_per_rank = '1'
+        views.sync_cmd_input('points_per_rank')
+    end
     if extra.teleport then extra.teleport.toggle(false) end
     for _, def in ipairs(CATALOG) do disable_feature(def) end
     M.busy = true
@@ -1163,6 +1172,12 @@ local function run_command_action(id, raw)
         extra.teleport.toggle()
     elseif id == 'teleport_camera' then
         extra.teleport.to_camera()
+    elseif id == 'points_per_rank' then
+        local n = validate(def, raw or cmd_draft[id])
+        auto_skills.set_per_rank(n)
+        cmd_draft[id] = tostring(n)
+        views.sync_cmd_input(id)
+        message('我方领主和英雄今后每升一级共获 ' .. n .. ' 点技能点')
     elseif id == 'skill_points' then
         local pts = validate(def, raw or cmd_draft[id])
         target_actions.skill_points(pts)
@@ -1252,6 +1267,7 @@ local function snapshot(with_inputs)
         town_tiers = extra.towns and extra.towns.enabled() or false,
         auto_upgrade = auto_upgrade and auto_upgrade.enabled() or false,
         auto_upgrade_reserve = auto_upgrade and auto_upgrade.reserve() or 0,
+        points_per_rank = auto_skills.per_rank(),
         auto_skills = auto_skills and auto_skills.enabled() or false}
     if with_inputs then snap.inputs = {auto_upgrade = cmd_draft.auto_upgrade} end
     for _, def in ipairs(CATALOG) do
@@ -1348,6 +1364,11 @@ local function restore(snap, title, loading)
             auto_upgrade.toggle(snap.auto_upgrade)
             switch_changed = switch_changed + 1
         end
+    end
+    if snap.points_per_rank then
+        auto_skills.set_per_rank(snap.points_per_rank)
+        cmd_draft.points_per_rank = tostring(snap.points_per_rank)
+        views.sync_cmd_input('points_per_rank')
     end
     if auto_skills and snap.auto_skills ~= auto_skills.enabled() then
         auto_skills.toggle(snap.auto_skills)
@@ -1474,7 +1495,9 @@ reset_player_context = function()
     end
     for _, cmd in ipairs(COMMANDS) do
         command_defs[cmd.id] = cmd
-        if cmd.id == 'auto_upgrade' then
+        if cmd.id == 'points_per_rank' then
+            cmd_draft[cmd.id] = tostring(auto_skills and auto_skills.per_rank() or 1)
+        elseif cmd.id == 'auto_upgrade' then
             local saved_res = cm:get_saved_value(setting('auto_upgrade', 'profile_input')) or cm:get_saved_value(setting('auto_upgrade', 'reserve'))
             local ok_r, res_val = pcall(validate, cmd, saved_res)
             cmd_draft[cmd.id] = tostring(ok_r and res_val or cmd.default)
@@ -1507,7 +1530,7 @@ local function start()
             expansion=true, faction=faction, guard=guarded})
     end
     reset_player_context()
-    extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction)
+    extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction, command_defs.points_per_rank)
     manual_battle.start()
     income_actions.start()
     local function current_char() return M.selected_cqi and cm:get_character_by_cqi(M.selected_cqi) or nil end
@@ -1550,6 +1573,7 @@ local function start()
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     auto_skills = create_auto_skills({faction=faction, setting=setting, message=message, data=SKILL_DATA,
         journal=file_journal, callback=player_callback, guard=guarded, render=function() views.refresh() end})
+    cmd_draft.points_per_rank = tostring(auto_skills.per_rank())
     extra.teleport = create_teleport({faction=faction, message=message, journal=file_journal, character=current_char,
         reselect=function(cqi) M.selected_cqi = cqi end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})

@@ -28,6 +28,8 @@ end
 function interface(c)
     return {cqi=function() return c.cqi end, character_subtype_key=function() return c.subtype end,
         is_null_interface=function() return not c.valid end,
+        rank=function() return c.rank end, character_details=function() return c end,
+        has_military_force=function() return false end,
         faction=function() return {name=function() return c.faction end} end}
 end
 common={}
@@ -73,7 +75,29 @@ function core:add_listener(k,event,cond,fn,persistent)
     assert(cond==true and persistent==true); listeners[k]={event=event,fn=fn}
 end
 function fire(event,ctx) for _,l in pairs(listeners) do if l.event==event then l.fn(ctx) end end end
-function rank_up(cqi) fire('CharacterRankUp',{character=function() return interface(chars[cqi]) end}) end
+function rank_up(cqi,gained)
+    if not gained then chars[cqi].rank=(chars[cqi].rank or 1)+1; gained=1 end
+    fire('CharacterRankUp',{character=function() return interface(chars[cqi]) end,ranks_gained=function() return gained end})
+end
+function cm:character_details_add_skill_point(c,key)
+    for _,s in ipairs(c.skills) do
+        if s.key==key then
+            assert(s.level<s.levels and not s.background and key~='mount_griffon')
+            s.level=s.level+1; return
+        end
+    end
+    error('missing skill')
+end
+function cm:remove_skill_point(lookup,key,refund)
+    local c=chars[tonumber(lookup:match('character_cqi:(%d+)'))]
+    for _,s in ipairs(c.skills) do
+        if s.key==key then
+            assert(s.level>0)
+            s.level=s.level-1; if refund then c.points=c.points+1 end; return
+        end
+    end
+    error('missing skill')
+end
 function turn_start(name) fire('FactionTurnStart',{faction=function() return {name=function() return name end} end}) end
 env={faction=function() return f end,
     setting=function(id,field) return 'wh3pt_'..player..'_'..id..'_'..field end,
@@ -111,6 +135,98 @@ class AutoSkillTests(unittest.TestCase):
         factory = self.lua.execute((SRC / 'ingame/auto_skills.lua').read_text(encoding='utf-8') + '\nreturn create_auto_skills')
         self.g = self.lua.globals()
         self.api = factory(self.g.env)
+
+    def test_points_per_rank_player_multiple_levels_duplicates_and_reset(self):
+        self.lua.execute('''
+            hero(1,2,{skill('mount_griffon'),skill('safe',0,0,{levels=30})},{rank=5})
+            hero(2,1,{skill('safe')},{rank=3,faction='other'})
+        ''')
+        self.assertEqual(self.api.per_rank(),1)
+        self.api.set_per_rank(3)
+        self.api.reset()
+        self.g.rank_up(1,2)
+        self.g.rank_up(1,2)
+        self.g.rank_up(2,1)
+        self.settle()
+        self.assertEqual(self.g.chars[1].points,6)
+        self.assertEqual(self.g.chars[1].skills[2].level,0)
+        self.assertEqual(self.g.chars[2].points,1)
+        self.api.set_per_rank(10)
+        self.lua.execute('chars[1].rank=6; chars[1].points=7; rank_up(1,1)')
+        self.settle()
+        self.assertEqual(self.g.chars[1].points,16)
+        self.api.set_per_rank(1)
+        self.lua.execute('chars[1].rank=7; chars[1].points=17; rank_up(1,1)')
+        self.settle()
+        self.assertEqual(self.g.chars[1].points,17)
+
+    def test_bonus_with_auto_allocation_and_ownership_change(self):
+        self.api.toggle(True)
+        self.api.set_per_rank(3)
+        self.lua.execute('''
+            hero(1,1,{skill('safe',0,0,{levels=4})},{rank=2})
+            hero(2,1,{skill('safe',0,0)},{rank=2})
+            rank_up(1,1);rank_up(2,1);chars[2].faction='other'
+        ''')
+        self.settle()
+        self.assertEqual(self.g.chars[1].skills[1].level,3)
+        self.assertEqual(self.g.chars[1].points,0)
+        self.assertEqual(self.g.chars[2].points,1)
+
+    def test_max_tree_removes_native_points_even_at_one_and_preserves_skills(self):
+        for rate in (1,10):
+            self.api.set_per_rank(rate)
+            self.lua.execute(f'''hero({rate},3,{{skill('safe',0,0,{{level=3,levels=3}}),
+                skill('choice',1,0,{{status='locked_by_skill'}}),skill('bg',2,0,{{background=true}})}},{{rank=8}})
+                rank_up({rate},2)''')
+            self.settle()
+            self.assertEqual(self.g.chars[rate].points,0)
+            self.assertEqual(self.g.chars[rate].skills[1].level,3)
+
+    def test_full_tree_hidden_points_and_unpaid_recovery(self):
+        self.lua.execute('''
+            local read=common.get_context_value
+            function common.get_context_value(kind,cqi,path)
+                if path=='SkillPointsAvailable' then return 0 end
+                return read(kind,cqi,path)
+            end
+            for i=1,3 do
+                hero(i,i-1,{skill('safe',0,0,{level=2,levels=2})},{rank=6})
+                rank_up(i,2)
+            end
+        ''')
+        self.settle()
+        for i in (1,2,3):
+            self.assertEqual(self.g.chars[i].points,0)
+            self.assertEqual(self.g.chars[i].skills[1].level,2)
+
+    def test_no_drain_when_unconfirmed_or_not_owned(self):
+        self.lua.execute('''
+            hero(1,2,{skill('safe',0,0,{level=1})},{rank=4,uncommitted=true})
+            hero(2,2,{skill('safe',0,0,{level=1})},{rank=4,faction='other'})
+            rank_up(1,1);rank_up(2,1)
+        ''')
+        self.settle()
+        self.assertEqual(self.added(),[])
+        for i in (1,2):
+            self.assertEqual(self.g.chars[i].points,2)
+            self.assertEqual(self.g.chars[i].skills[1].level,1)
+
+    def test_nearly_full_and_future_unlocks(self):
+        self.api.set_per_rank(10)
+        self.lua.execute('''
+            hero(1,1,{skill('safe',0,0,{level=1,levels=3})},{rank=8})
+            hero(2,1,{skill('safe',0,0,{level=1}),skill('future',1,1,{status='locked_due_to_rank'})},{rank=8})
+            rank_up(1,1);rank_up(2,1)
+        ''')
+        self.settle()
+        self.assertEqual(self.g.chars[1].points,2)
+        self.assertEqual(self.g.chars[2].points,1)
+        self.lua.execute('''chars[1].skills[1].level=3; chars[1].points=4
+            fire('CharacterSkillPointAllocated',{character=function() return interface(chars[1]) end})''')
+        self.settle()
+        self.assertEqual(self.g.chars[1].points,0)
+        self.assertEqual(self.g.chars[1].skills[1].level,3)
 
     def tearDown(self):
         self.assertEqual(list(self.g.notices.values()), [])

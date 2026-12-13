@@ -327,6 +327,8 @@ local function create_views(ctx)
             lit = on
             changed = on and tonumber(cmd_draft.auto_upgrade) ~= reserve_val
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
+        elseif cmd.id == 'points_per_rank' then
+            lit = ctx.auto_skills().per_rank() > 1
         elseif cmd.id == 'auto_skills' then
             local skills = ctx.auto_skills()
             local on = skills and skills.enabled() == true
@@ -383,6 +385,7 @@ local function create_views(ctx)
             tostring(def.id == 'mortarchs' and mortarchs and mortarchs.enabled()),
             tostring(def.id == 'auto_upgrade' and upgrades and upgrades.enabled()),
             tostring(def.id == 'auto_upgrade' and upgrades and upgrades.reserve()),
+            tostring(def.id == 'points_per_rank' and skills and skills.per_rank()),
             tostring(def.id == 'auto_skills' and skills and skills.enabled()),
             tostring(def.id == 'teleport' and tp and tp.enabled())}, '|')
     end
@@ -1399,6 +1402,7 @@ local function create_views(ctx)
             if key == 'buffs' and not M.busy then ctx.buffs().apply({})
             elseif key == 'native_ror' then ctx.native_toggle(false)
             elseif key == 'auto_upgrade' and ctx.auto_upgrade() then ctx.auto_upgrade().toggle(false)
+            elseif key == 'points_per_rank' then ctx.command(key, '1'); return
             elseif key == 'auto_skills' and ctx.auto_skills() then ctx.auto_skills().toggle(false)
             elseif key == 'mortarchs' and ctx.mortarchs() then ctx.mortarchs().toggle(false)
             elseif key == 'teleport' and ctx.teleport and ctx.teleport() then ctx.teleport().toggle(false) end
