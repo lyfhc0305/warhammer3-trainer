@@ -14,8 +14,10 @@ from pack_io import db_header, read_pack
 MANIFEST = 'wh3pt_build.json'
 MARKER_FILE = 'wh3_personal_trainer_marker.txt'
 MARKER = b'WH3-PERSONAL-TRAINER-v2'
-# Optional modules an in-game pack can carry, and the parameter each one takes.
-ADDON_KEYS = ('building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply', 'town_tiers')
+# The installer offers only these switches. Keep reading older records so an
+# install containing retired modules is never mistaken for a clean bundle.
+ADDON_KEYS = ('cap', 'agent_ai', 'town_tiers', 'slots')
+_MANIFEST_ADDON_KEYS = ('building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply', 'town_tiers', 'slots')
 ADDON_VALUES = {'cap': 'cap_value', 'agent_ai': 'agent_ai_value', 'siege_supply': 'siege_supply_value'}
 
 
@@ -66,12 +68,14 @@ def database_digest(game):
 
 def addon_record(enabled, values=None):
     """Manifest entry for a pack's optional modules: which are built in, with their parameters."""
-    enabled = [key for key in ADDON_KEYS if key in enabled]
+    enabled = [key for key in _MANIFEST_ADDON_KEYS if key in enabled]
     values = values or {}
+    fields = [ADDON_VALUES[k] for k in enabled if k in ADDON_VALUES]
+    if 'slots' in enabled:
+        fields.extend(('capital_slots', 'minor_slots'))
     return {
         'enabled': enabled,
-        'values': {ADDON_VALUES[k]: float(values[ADDON_VALUES[k]])
-                   for k in enabled if k in ADDON_VALUES and ADDON_VALUES[k] in values},
+        'values': {k: float(values[k]) for k in fields if k in values},
     }
 
 
@@ -85,7 +89,7 @@ def manifest_addons(manifest):
                                             if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
 
-def make_manifest(game, tables, version, addons=None, *, skipped_towns=None):
+def make_manifest(game, tables, version, addons=None, *, skipped_towns=None, buff_scan=None):
     """What this Pack was generated from, stored inside the Pack.
 
     addons: addon_record() of the modules built in; None for a pack that does
@@ -100,6 +104,8 @@ def make_manifest(game, tables, version, addons=None, *, skipped_towns=None):
     }
     if addons is not None:
         manifest['addons'] = addons
+    if buff_scan is not None:
+        manifest['buff_scan'] = buff_scan
     if skipped_towns:
         manifest['skipped_towns'] = skipped_towns
     return json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
@@ -178,7 +184,22 @@ def check(game, pack):
     verify_contents(pack, manifest)
     if manifest is None:
         return Compatibility('unknown')
-    if manifest.get('database_sha256') == database_digest(game):
+    if 'slots' in (manifest_addons(manifest) or {}).get('enabled', ()):
+        from slot_expansion import CAMPAIGNS
+        for key in CAMPAIGNS:
+            path = Path(game) / 'data/campaigns' / key / 'startpos.esf'
+            if not path.is_file() or manifest.get('startpos', {}).get(key) != hashlib.sha256(path.read_bytes()).hexdigest():
+                return Compatibility('stale', manifest, ['战役地图已变化：' + key])
+    same_db = manifest.get('database_sha256') == database_digest(game)
+    if 'buff_scan' in manifest:
+        # A restored optional table is absent from the previous fingerprints.
+        # Even then a database update should offer a fresh scan.
+        if not same_db:
+            return Compatibility('stale', manifest, ['游戏数据库已变化，需重新扫描特殊 Buff'])
+        for key, current in [('game_version', game_version(game)), ('steam_build', steam_build(game))]:
+            if current and manifest.get(key) and manifest[key] != current:
+                return Compatibility('stale', manifest, ['游戏版本已更新，需重新扫描特殊 Buff'])
+    if same_db:
         return Compatibility('current', manifest)
     live = table_fingerprints(game, manifest['tables'])
     changes = []

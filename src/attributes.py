@@ -37,6 +37,31 @@ SCOPE_CORRECTIONS = {
     'health': 'faction_to_character_own',
     'recruitment': 'faction_to_province_own',
 }
+
+# Panel rebuilds must also work when the installer cannot enumerate the
+# individual attribute packs. Checked against the shipped rows in tests.
+PANEL_SCOPES = {
+    **dict.fromkeys((
+        'ward', 'missile_resistance', 'attack', 'defence', 'weapon', 'missile_damage',
+        'ammunition', 'armour', 'range', 'speed', 'mass', 'reload', 'movement', 'upkeep',
+    ), 'faction_to_force_own'),
+    'order': 'faction_to_province_own',
+    'diplomacy': 'faction_to_faction_own_unseen',
+    'agent_player': 'faction_to_character_own',
+    'agent_ai': 'faction_to_character_own',
+    **SCOPE_CORRECTIONS,
+}
+
+
+def panel_agent_ai_rows(value):
+    """The five AI-only difficulty rows from the bundled agent template."""
+    return [
+        dict(campaign_difficulty_handicap=difficulty, human=False, effect=ATTRIBUTES['agent_ai'][1],
+             effect_scope=PANEL_SCOPES['agent_ai'], effect_value=-value, optional_campaign_key=None)
+        for difficulty in (3, 2, -1, 0, 1)
+    ]
+
+
 # Still recognize the supplied old reference pack, which used horde capacity.
 REFERENCE_EFFECT_ALIASES = {'wh_main_effect_force_all_recruitment_points': 'recruitment'}
 

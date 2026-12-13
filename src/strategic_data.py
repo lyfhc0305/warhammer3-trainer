@@ -26,14 +26,18 @@ SOURCE_TABLES = CATALOG_TABLES | set(ROR_JUNCTION_FIELDS) | {
 }
 
 
+def localisation_path(game):
+    path = Path(game) / 'data/local_cn.pack'
+    if path.is_file():
+        return path
+    return min(path.parent.glob('local_*.pack'), default=None)
+
+
 def chinese_labels(game):
     labels = {}
-    path = Path(game) / 'data/local_cn.pack'
-    if not path.is_file():
-        fallbacks = sorted((Path(game) / 'data').glob('local_*.pack'))
-        if not fallbacks:
-            return labels
-        path = fallbacks[0]
+    path = localisation_path(game)
+    if path is None:
+        return labels
     for data in read_pack(path, lambda n: n.endswith('.loc')).values():
         if data[:6] != b'\xff\xfeLOC\x00':
             raise ValueError('Unsupported localisation header')

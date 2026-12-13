@@ -48,6 +48,18 @@ class KitTests(unittest.TestCase):
 class InstallerTests(unittest.TestCase):
     """The installer window against a fake install state; nothing touches the game."""
 
+    def game_folder(self, steam=False):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        game = Path(temp.name) / ('steamapps/common/CustomWH3' if steam else 'Games/WH3')
+        (game / 'data').mkdir(parents=True)
+        (game / 'Warhammer3.exe').touch()
+        (game / 'data/db.pack').touch()
+        if steam:
+            (game.parent.parent / 'appmanifest_1142710.acf').write_text(
+                '"AppState" { "appid" "1142710" "installdir" "CustomWH3" }', encoding='utf-8')
+        return game.resolve()
+
     def window(self, status, settings=None):
         import ingame_installer as inst
         temp = tempfile.TemporaryDirectory()
@@ -62,23 +74,43 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(win.destroy)
         return inst, win, path
 
+    def test_each_addon_toggle_only_updates_selection(self):
+        import ingame_installer as inst
+        status = inst.InstallStatus('ok', '已安装', '', {'enabled': [], 'values': {}})
+        inst, win, _ = self.window(status)
+        win.toggle_addons()
+        with patch.object(inst, 'messagebox') as dialogs, patch.object(inst, 'prepare_payload') as prepare, \
+                patch.object(inst.os, 'startfile', create=True) as launch, patch.object(inst, 'install') as install:
+            for key, cell in zip(inst.ADDON_KEYS, win.addon_grid.winfo_children(), strict=True):
+                switch = next(w for w in cell.winfo_children() if isinstance(w, ui.Switch))
+                switch.toggle()
+                self.assertTrue(win.addons[key].get())
+                self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
+                switch.toggle()
+                self.assertFalse(win.addons[key].get())
+            self.assertEqual(dialogs.mock_calls, [])
+            prepare.assert_not_called()
+            launch.assert_not_called()
+            install.assert_not_called()
+
     def test_switches_follow_the_installed_pack_and_the_button_tracks_changes(self):
         import ingame_installer as inst
         installed = inst.InstallStatus('ok', '已安装 · 含 1 个附加模块', '', {'enabled': ['cap'], 'values': {'cap_value': 50.0}})
-        inst, win, settings = self.window(installed, settings={'game': inst.GAME, 'addons': {'shop': True, 'cap': False}})
+        inst, win, settings = self.window(installed, settings={'game': str(self.game_folder(steam=True)),
+                                                               'addons': {'town_tiers': True, 'cap': False}})
         # The pack in the game directory wins over the remembered selection.
-        self.assertTrue(win.addons['cap'].get()); self.assertFalse(win.addons['shop'].get())
+        self.assertTrue(win.addons['cap'].get()); self.assertFalse(win.addons['town_tiers'].get())
         self.assertEqual(win.values['cap'].get(), '50')
-        self.assertEqual(win.addon_summary.text_value, '已选 1 / 8')
+        self.assertEqual(win.addon_summary.text_value, '已选 1 / 4')
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         self.assertEqual(win.reinstall_cta_btn.text_value, '重新安装 / 更新')
         self.assertFalse(win._addons_open)
         win.toggle_addons(); self.assertTrue(win._addons_open)
-        win.addons['shop'].set(True)
+        win.addons['town_tiers'].set(True)
         self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
         self.assertEqual(win.reinstall_cta_btn.text_value, '启动游戏')
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 8 · 未应用')
-        win.addons['shop'].set(False)
+        self.assertEqual(win.addon_summary.text_value, '已选 2 / 4 · 未应用')
+        win.addons['town_tiers'].set(False)
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         win.values['cap'].set('100')
         self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
@@ -96,9 +128,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(prepare.call_args.args[1], {'cap': True, 'cap_value': 100.0})
         saved = json.loads(settings.read_text(encoding='utf-8'))
         self.assertEqual(set(saved), {'game', 'addons', 'addon_values'})
-        self.assertEqual(saved['addons'], {'building': False, 'cap': True, 'agent_ai': False, 'shop': False, 'ballistic': False,
-                                           'friendly_fire': False, 'siege_supply': False, 'town_tiers': False})
-        self.assertEqual(saved['addon_values'], {'cap_value': '100', 'agent_ai_value': '100', 'siege_supply_value': '5'})
+        self.assertEqual(saved['addons'], {'cap': True, 'agent_ai': False, 'town_tiers': False, 'slots': False})
+        self.assertEqual(saved['addon_values'], {'cap_value': '100', 'agent_ai_value': '100', 'capital_slots': '10', 'minor_slots': '6'})
         self.assertEqual(win.logs[-1][:4], '已安装：')
         win._draw_badge(inst.InstallStatus('error', '游戏目录无效', 'x'))
         self.assertEqual(win.primary_cta_btn.text_value, '一键安装')
@@ -116,21 +147,32 @@ class InstallerTests(unittest.TestCase):
             (Path(temp) / 'bad.json').write_text('[1', encoding='utf-8')
             self.assertEqual(inst.load_settings(Path(temp) / 'bad.json')['game'], None)
         inst, win, settings = self.window(inst.InstallStatus('info', '尚未安装', ''), settings=desktop)
-        self.assertTrue(win.addons['building'].get()); self.assertTrue(win.addons['agent_ai'].get())
+        self.assertEqual(tuple(win.addons), ('cap', 'agent_ai', 'town_tiers', 'slots'))
+        self.assertEqual(set(win.values), {'cap', 'agent_ai', 'capital_slots', 'minor_slots'})
+        self.assertTrue(win.addons['agent_ai'].get())
         self.assertFalse(win.addons['cap'].get())
-        self.assertEqual((win.values['cap'].get(), win.values['agent_ai'].get(), win.values['siege_supply'].get()), ('60', '80', '5'))
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 8')
+        self.assertEqual((win.values['cap'].get(), win.values['agent_ai'].get()), ('60', '80'))
+        self.assertEqual(win.addon_summary.text_value, '已选 1 / 4')
         self.assertEqual(win.primary_cta_btn.text_value, '一键安装')
-        self.assertEqual(win.selected_addons(), {'building': True, 'agent_ai': True, 'agent_ai_value': 80.0})
-        win.addons['siege_supply'].set(True)
-        win.values['siege_supply'].set('8')
-        self.assertEqual(win.selected_addons(), {'building': True, 'agent_ai': True, 'agent_ai_value': 80.0,
-                                                 'siege_supply': True, 'siege_supply_value': 8.0})
-        win.addons['siege_supply'].set(False)
+        self.assertEqual(win.selected_addons(), {'agent_ai': True, 'agent_ai_value': 80.0})
         with patch.object(win, 'destroy') as destroy:
             win.close()
             destroy.assert_called_once()
-        self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['addons']['building'], True)
+        self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['addons'],
+                         {'cap': False, 'agent_ai': True, 'town_tiers': False, 'slots': False})
+
+    def test_retired_settings_and_parameters_are_discarded(self):
+        import ingame_installer as inst
+        old = dict.fromkeys(('building', 'shop', 'ballistic', 'friendly_fire', 'siege_supply'), True)
+        old.update(cap=True, town_tiers=True)
+        values = {'cap_value': '73', 'siege_supply_value': '12'}
+        inst, win, path = self.window(inst.InstallStatus('info', '尚未安装', ''),
+                                      settings={'addons': old, 'addon_values': values})
+        self.assertEqual(win.selected_addons(), {'cap': True, 'cap_value': 73.0, 'town_tiers': True})
+        inst.save_settings(win.path.get(), old, values, path)
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['addons'], {'cap': True, 'agent_ai': False, 'town_tiers': True, 'slots': False})
+        self.assertEqual(saved['addon_values'], {'cap_value': '73'})
 
     def test_startup_risk_blocks_launch_and_keeps_update_settings(self):
         import ingame_installer as inst
@@ -139,17 +181,75 @@ class InstallerTests(unittest.TestCase):
         inst, win, _ = self.window(status, settings={'game': inst.GAME})
         self.assertEqual(win.primary_cta_btn.text_value, '重新适配并安装')
         self.assertEqual(win.selected_addons(), {'cap': True, 'cap_value': 75})
-        with patch.object(inst, 'launch_game_or_dir') as launch, patch.object(inst.messagebox, 'showwarning') as warning:
+        with patch.object(inst.os, 'startfile', create=True) as launch, patch.object(inst.messagebox, 'showwarning') as warning:
             win.open_game()
             launch.assert_not_called()
             self.assertIn('启动退出', warning.call_args.args[1])
+
+    def test_non_steam_actions_only_open_folder(self):
+        import ingame_installer as inst
+        game = self.game_folder()
+        (game / 'steam_appid.txt').write_text('1142710')
+        (game / 'steam_api64.dll').touch()
+        installed = inst.InstallStatus('ok', '已安装', '', {'enabled': [], 'values': {}})
+        inst, win, _ = self.window(installed, settings={'game': str(game)})
+        with patch.object(inst.os, 'startfile', create=True) as start:
+            win._finish_deploy(str(game), target=game / 'data' / inst.PACK_NAME)
+            start.assert_not_called()
+            self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
+            win.primary_cta_btn.invoke()
+            start.assert_called_once_with(game)
+            start.reset_mock()
+            win.addons['cap'].set(True)
+            self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
+            self.assertEqual(win.reinstall_cta_btn.text_value, '打开游戏目录')
+            win.reinstall_cta_btn.invoke()
+            start.assert_called_once_with(game)
+            start.reset_mock()
+            win._draw_badge(inst.InstallStatus('info', '已安装较新版本', '', newer=True))
+            self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
+            win.primary_cta_btn.invoke()
+            start.assert_called_once_with(game)
+
+    def test_steam_launch_rechecks_manifest_and_selected_directory(self):
+        import ingame_installer as inst
+        steam, other = self.game_folder(steam=True), self.game_folder()
+        manifest = steam.parent.parent / 'appmanifest_1142710.acf'
+        installed = inst.InstallStatus('ok', '已安装', '')
+        inst, win, _ = self.window(installed, settings={'game': str(steam)})
+        with patch.object(inst.os, 'startfile', create=True) as start:
+            win.path.set(str(steam / 'data'))
+            win.refresh_status()
+            self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
+            win.primary_cta_btn.invoke()
+            start.assert_called_once_with(steam / 'Warhammer3.exe', cwd=str(steam))
+            start.reset_mock()
+            win.open_game_dir()
+            start.assert_called_once_with(steam)
+            start.reset_mock()
+            win.path.set(str(other))
+            win.primary_cta_btn.invoke()
+            start.assert_called_once_with(other)
+            self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
+            win.path.set(str(steam))
+            win.refresh_status()
+            start.reset_mock()
+            manifest.unlink()
+            win.primary_cta_btn.invoke()
+            start.assert_called_once_with(steam)
+            self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
+            for bad in (b'"appid" "111" "installdir" "CustomWH3"',
+                        b'"appid" "1142710" "installdir" "Other"', b'\xff'):
+                manifest.write_bytes(bad)
+                win.refresh_status()
+                self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
 
     def test_skipped_town_warning_is_visible_after_install_and_reopen(self):
         import ingame_installer as inst
         note = '已跳过小城路线 wh3_main_kho_settlement_minor：缺少相邻等级的升级记录'
         status = inst.InstallStatus('ok', '已安装', '已跳过 1 条不兼容的小城路线，详见「查看日志」。',
                                     {'enabled':['town_tiers'], 'values':{}}, town_warnings=(note,))
-        inst, win, _ = self.window(status)
+        inst, win, _ = self.window(status, settings={'game': str(self.game_folder(steam=True))})
         with patch.object(inst.messagebox, 'showinfo') as show, patch.object(inst.messagebox, 'showerror') as fail:
             win.show_log()
             self.assertIn(note,show.call_args.args[1])
@@ -171,6 +271,77 @@ class InstallerTests(unittest.TestCase):
             win.remove()
             self.assertIn('存档可能依赖新增建筑', confirm.call_args.args[1])
             remove.assert_not_called()
+
+    def test_slot_install_previews_then_adapts_after_install_only(self):
+        import ingame_installer as inst
+        game = self.game_folder()
+        inst, win, _ = self.window(inst.InstallStatus('info', '尚未安装', ''), settings={'game': str(game)})
+        win.addons['slots'].set(True)
+        win.values['capital_slots'].set('12')
+        plan = inst.slot_resume.ResumePlan((), Path('最近战役.save'), ('a', 'b'), ())
+        calls = []
+        with patch.object(inst.slot_resume, 'preview', return_value=plan), \
+                patch.object(inst, 'messagebox') as dialogs, patch.object(inst, 'prepare_payload', return_value=b'pack'), \
+                patch.object(inst, 'install') as install, patch.object(inst.slot_resume, 'resume_after_install') as adapt:
+            self.assertEqual(inst.ADDON_NAMES['slots'], '城镇建筑扩容')
+            install.side_effect = OSError('failed')
+            win.deploy(False)
+            adapt.assert_not_called()
+            dialogs.showerror.assert_called_once()
+            dialogs.reset_mock()
+            install.side_effect = lambda *args: calls.append('install') or 'pack'
+            adapt.side_effect = lambda *args: calls.append('adapt') or ('完成', '原档备份', False)
+            win.deploy(False)
+            self.assertEqual(calls, ['install', 'adapt'])
+            adapt.assert_called_once_with(str(game), plan, 12, 6)
+            self.assertTrue(any('原档备份' in msg for msg in win.logs))
+            self.assertEqual(dialogs.mock_calls, [])
+
+    def test_disabling_slots_reinstalls_without_prompts_or_save_changes(self):
+        import ingame_installer as inst
+        installed = inst.InstallStatus('ok', '已安装', '', {'enabled': ['slots'], 'values': {}})
+        inst, win, _ = self.window(installed, settings={'game': str(self.game_folder())})
+        self.assertTrue(win.addons['slots'].get())
+        win.addons['slots'].set(False)
+        with patch.object(inst, 'messagebox') as dialogs, patch.object(inst, 'prepare_payload', return_value=b'pack'), \
+                patch.object(inst, 'install', return_value='pack') as install, \
+                patch.object(inst.slot_resume, 'preview') as preview, \
+                patch.object(inst.slot_resume, 'resume_after_install') as adapt:
+            win.deploy(False)
+            install.assert_called_once()
+            preview.assert_not_called()
+            adapt.assert_not_called()
+            self.assertEqual(dialogs.mock_calls, [])
+
+    def test_incomplete_slot_adaptation_is_visible_without_a_dialog(self):
+        import ingame_installer as inst
+        inst, win, _ = self.window(inst.InstallStatus('ok', '已安装', ''))
+        with patch.object(inst, 'messagebox') as dialogs:
+            win._finish_deploy(win.path.get(), target='pack', resume=('部分存档未处理，详见日志。', '原档备份校验失败', True))
+            self.assertIn('存档适配未全部完成', win.status.title)
+            self.assertIn('详见日志', win.status.desc)
+            self.assertTrue(any('原档备份校验失败' in msg for msg in win.logs))
+            self.assertEqual(dialogs.mock_calls, [])
+
+    def test_slot_switch_tracks_both_counts_and_requires_applied_settings(self):
+        import ingame_installer as inst
+        inst, win, _ = self.window(inst.InstallStatus('info', '尚未安装', ''))
+        for key in ('capital_slots', 'minor_slots'):
+            self.assertEqual(win.addon_grid.fields[key].entry.cget('state'), 'disabled')
+        win.addons['slots'].set(True)
+        self.assertEqual(win.selected_addons(), {'slots': True, 'capital_slots': 10, 'minor_slots': 6})
+        win.values['minor_slots'].set('6.5')
+        with self.assertRaisesRegex(ValueError, '整数'):
+            win.selected_addons()
+        win.values['minor_slots'].set('7')
+        win.values['capital_slots'].set('13')
+        self.assertEqual(win.selected_addons(), {'slots': True, 'capital_slots': 13, 'minor_slots': 7})
+        with patch.object(inst, 'messagebox') as dialogs, patch.object(inst, 'filedialog') as files:
+            win.copy_campaign()
+            dialogs.showinfo.assert_called_once()
+            files.askopenfilename.assert_not_called()
+        win.addons['slots'].set(False)
+        self.assertEqual(win.selected_addons(), {})
 
     def test_addon_number_fields_follow_their_switches(self):
         import ingame_installer as inst

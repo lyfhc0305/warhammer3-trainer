@@ -18,6 +18,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
     end
     prepare()
     function api.load()
+        if #catalog == 0 then return end
         local input = link.read('wh3pt_buff_in_')
         if not input then return end
         linked, selected = true, input
@@ -202,6 +203,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
         end
     end
     function api.ui(panel, make, normal)
+        if #catalog == 0 then return end
         body = normal
         local function item(id, kind, x, y, w, text)
             local c = make(panel, 'buff_'..id, kind, x, y, w, 26, text, kind == 'label' and 'hint' or 'active', 12)
@@ -221,6 +223,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
         api.tab = make(panel,'buff_tab','button',266,229,88,20,'特殊 Buff','accent',12)
     end
     function api.click(action)
+        if #catalog == 0 then return end
         if action == 'buff_tab' then
             opened = not opened
             for _, c in ipairs(body) do c:SetVisible(not opened) end

@@ -977,6 +977,11 @@ local function create_views(ctx)
                          '机动','隐蔽','魔法','治疗','复活','经济','内政','军务'}
     local function draw_buffs()
         close_list()
+        if #STRATEGIC.buffs == 0 then
+            label(rows_parent, 'buff_unavailable', CX, 100, CW, 32, '特殊 Buff 暂停，已保留原有选择', 'quiet_center')
+            label(rows_parent, 'buff_help', CX, 140, CW, 32, '请查看安装器日志，更新后重新适配。', 'quiet_center')
+            return
+        end
         draw_search(rows_parent)
         local buffs, results = ctx.buffs(), {}
         for i, group in ipairs(buff_groups) do

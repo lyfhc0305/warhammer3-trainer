@@ -140,41 +140,45 @@ def _secondary(data, out, levels, extended, copies, skipped=None):
     for template in sorted(templates):
         out[TEMPLATES].append(dict(slot_template=template, chain_set=FRAGMENT, chain=None,
                                    super_chain=None, remove=False))
+    _clone_secondary(data, out, levels, advanced, extended, copies, SIDE)
+
+
+def _clone_secondary(data, out, levels, advanced, extended, copies, prefix):
     # Faction construction locks are keyed by level, not by slot. A normal
     # capital building must never be the target of a trainer restriction.
     for r in data[CHAINS]:
         if r['key'] in advanced:
-            out[CHAINS].append(dict(r, key=SIDE + r['key'], in_encyclopedia=False))
+            out[CHAINS].append(dict(r, key=prefix + r['key'], in_encyclopedia=False))
     for table in CHAIN_LINKS:
         for r in data[table]:
             if r['building_chain'] in advanced:
-                out[table].append(dict(r, building_chain=SIDE + r['building_chain']))
+                out[table].append(dict(r, building_chain=prefix + r['building_chain']))
     side_levels = set()
     for chain in sorted(advanced):
         for row in levels[chain]:
             source = row['level_name']
             side_levels.add(source)
-            out[LEVELS].append(dict(row, level_name=SIDE + source, chain=SIDE + chain))
-            copies[source].append((SIDE + source, None))
+            out[LEVELS].append(dict(row, level_name=prefix + source, chain=prefix + chain))
+            copies[source].append((prefix + source, None))
     for table in (UP, DOWN):
         for r in data[table]:
             if r['from'] in side_levels:
                 if r['to'] not in side_levels:
                     raise ValueError('小城副建筑存在跨路线升级：' + r['from'])
-                out[table].append({'from': SIDE + r['from'], 'to': SIDE + r['to']})
+                out[table].append({'from': prefix + r['from'], 'to': prefix + r['to']})
     # Cyclical buildings also refer to levels through their lifecycle states.
     states = set()
     for r in data[STATES]:
         if r['shadowed_building_level'] in side_levels:
             states.add(r['state_key'])
-            out[STATES].append(dict(r, state_key=SIDE + r['state_key'],
-                                    shadowed_building_level=SIDE + r['shadowed_building_level']))
+            out[STATES].append(dict(r, state_key=prefix + r['state_key'],
+                                    shadowed_building_level=prefix + r['shadowed_building_level']))
     for r in data[CYCLES]:
         if r['building_level'] in side_levels:
             if r['lifecycle_state'] not in states:
                 raise ValueError('缺少小城建筑周期状态：' + r['lifecycle_state'])
-            out[CYCLES].append(dict(r, building_level=SIDE + r['building_level'],
-                                    lifecycle_state=SIDE + r['lifecycle_state']))
+            out[CYCLES].append(dict(r, building_level=prefix + r['building_level'],
+                                    lifecycle_state=prefix + r['lifecycle_state']))
     allowed = {r['settlement_type'] for r in data[TYPES] if r['building_chain'] in extended and not r['exclude']}
     existing = {(r['building_chain'], r['settlement_type']) for r in data[TYPES]}
     for r in data[TYPES]:
@@ -183,10 +187,10 @@ def _secondary(data, out, levels, extended, copies, skipped=None):
             continue
         for town_type in TOWN_TYPES.get(r['settlement_type'], ()):
             if town_type in allowed and (chain, town_type) not in existing:
-                out[TYPES].append(dict(r, building_chain=SIDE + chain, settlement_type=town_type))
+                out[TYPES].append(dict(r, building_chain=prefix + chain, settlement_type=town_type))
 
 
-def _lock_groups(data, out):
+def _lock_groups(data, out, prefix=SIDE):
     """Use native availability only to avoid issuing irrelevant locks to every AI.
 
     No faction is whitelisted. An unrestricted or ambiguous rule goes in '*'.
@@ -198,7 +202,7 @@ def _lock_groups(data, out):
     for r in data[AVAILABLE]:
         sets[r['building_chain']].update(cultures.get(r['id']) or {'*'})
     for r in out[LEVELS]:
-        scope = sets.get(r['chain'].removeprefix(SIDE)) or {'*'}
+        scope = sets.get(r['chain'].removeprefix(prefix)) or {'*'}
         for culture in ({'*'} if '*' in scope else scope):
             groups[culture].append(r['level_name'])
     return {k: sorted(v) for k, v in groups.items()}
@@ -268,12 +272,12 @@ def _extend(data, out, levels, skipped=None):
     return copies, routes
 
 
-def _copy_links(data, out, copies, labels):
+def _copy_links(data, out, copies, labels, *, prefix_side=SIDE, first_id=2100000000):
     names = []
     for table, field in LINKS.items():
         id_field = {GARRISON: 'id', UNITS: 'key', FACTORIAL: 'key'}.get(table)
         taken = {r[id_field] for r in data[table]} if id_field else set()
-        next_id = 2100000000
+        next_id = first_id
         for original in data[table]:
             source = original[field]
             for key, tier in copies.get(source, ()):
@@ -293,7 +297,7 @@ def _copy_links(data, out, copies, labels):
                     names.append((prefix + key + suffix, f'{name}（{tier}级）' if tier else name, False))
                 out[table].append(row)
     for table in (VARIANTS, GARRISON):
-        required = {r['level_name'] for r in out[LEVELS] if table == VARIANTS or not r['chain'].startswith(SIDE)}
+        required = {r['level_name'] for r in out[LEVELS] if table == VARIANTS or not r['chain'].startswith(prefix_side)}
         if not required <= {r[LINKS[table]] for r in out[table]}:
             raise ValueError('小城建筑缺少必要关联：' + table)
     return names

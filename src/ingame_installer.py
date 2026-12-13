@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 import json
 import math
+import re
 import os
 import shutil
 import sys
@@ -11,30 +12,30 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from attributes import ATTRIBUTES
-from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, SIEGE_SUPPLY_RATE_RANGE
 from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION, Options,
-                          atomic_write, discover_game, install, uninstall, game_path, owned,
+                          atomic_write, discover_game, install, uninstall, game_path, owned, steam_game_dir,
                           pack_target, quarantine_conflict, newer_version, user_data_dir)
 from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, check_startup_tables, manifest_addons, read_manifest, verify_contents
-from pack_io import read_pack, db_header
+from pack_io import read_pack, db_header, write_pack
+from game_compat import MANIFEST
+import install_cache
+import slot_resume
 import ui_kit as ui
-from ui_kit import THEME, px, launch_game_or_dir
+from ui_kit import THEME, px
 
 SETTINGS = user_data_dir() / 'settings.json'
 
 ADDON_SPECS = [
-    ('building', '建筑快捷升级菜单', '复用 cpecific 快捷建造菜单脚本'),
     ('cap', '全局战斗回血上限', '累计回血池为单位最大生命的若干倍，并非无限，也影响敌方'),
     ('agent_ai', '敌方间谍成功率减益', '按百分点降低 AI 事务官的行动成功率'),
-    ('shop', '基斯里夫祈祷神器奖励', '支持军队／行省四神祈祷，启动时获神器；保留原生消耗与效果'),
-    ('ballistic', '旧版全局弹道 / 爆炸覆盖', '兼容移植旧数值，含加强/削弱且影响敌方；旧独有键跳过'),
-    ('friendly_fire', '关闭友军伤害', '弹丸、爆炸和漩涡不再伤自己人，也影响敌方；治疗不受影响，数值不变'),
-    ('siege_supply', '守城补给增长倍速', '按倍数调整守城与次级城镇战实时补给增速，守方同效（攻城时敌方守军同样加速；仅我方生效请在战役 F9 开启「守城防御补给」）'),
     ('town_tiers', '小城升至五级', '仅当前单人玩家，适用所有战役。取消后重新安装，保留已建和在建建筑'),
+    ('slots', '城镇建筑扩容', '原建筑栏 4～16 格，只增不减，含主城和港口。单人玩家可建，新占领自动适用。安装时先备份再原位适配各战役最新自动档和最近本地存档。扩容后请保持启用。'),
 ]
+VALUE_OWNERS = {'capital_slots': 'slots', 'minor_slots': 'slots'}
 ADDON_NAMES = {key: title for key, title, _ in ADDON_SPECS}
 assert tuple(ADDON_NAMES) == ADDON_KEYS
-TOWN_SAVE_WARNING = ('使用过「小城升至五级」的存档可能依赖新增建筑。卸载后可能无法载入。'
+TOWN_SAVE_WARNING = ('扩容存档需要保留「城镇建筑扩容」模块。卸载后请从「打开存档备份」取回原档。\n'
+                     '使用过「小城升至五级」的存档可能依赖新增建筑。卸载后可能无法载入。'
                      '只想停止升级时，在安装器取消勾选「小城升至五级」并重新安装。\n\n')
 
 
@@ -52,11 +53,11 @@ class ValueSpec:
 
 
 ADDON_VALUE_SPECS = {
+    'capital_slots': ValueSpec('capital_slots', '首府', '格', 4, 16, 10, 1),
+    'minor_slots': ValueSpec('minor_slots', '小城', '格', 4, 16, 6, 1),
     'cap': ValueSpec(ADDON_VALUES['cap'], '倍数', '倍', *CAP_VALUE_RANGE, Options.cap_value, 5, width=9),
     'agent_ai': ValueSpec(ADDON_VALUES['agent_ai'], '减益', ATTRIBUTES['agent_ai'][6],
                           0, ATTRIBUTES['agent_ai'][4], ATTRIBUTES['agent_ai'][5], 5),
-    'siege_supply': ValueSpec(ADDON_VALUES['siege_supply'], '倍速', '倍',
-                              *SIEGE_SUPPLY_RATE_RANGE, DEFAULT_SIEGE_SUPPLY_RATE, 1, width=7),
 }
 
 
@@ -68,8 +69,12 @@ def parse_value(key, text):
     except ValueError:
         value = math.nan
     if not math.isfinite(value) or not spec.minimum <= value <= spec.maximum:
-        raise ValueError(f'{ADDON_NAMES[key]}的{spec.label}必须在 '
+        raise ValueError(f'{ADDON_NAMES[VALUE_OWNERS.get(key, key)]}的{spec.label}必须在 '
                          f'{ui.fmt_number(spec.minimum)}～{ui.fmt_number(spec.maximum)} 之间')
+    if key in VALUE_OWNERS:
+        if not value.is_integer():
+            raise ValueError(f'{spec.label}格数必须是整数')
+        return int(value)
     return value
 
 
@@ -98,7 +103,60 @@ def verify_game(game, package=BUNDLE):
     return Path(package).read_bytes()
 
 
+def previous_buff_ids(path):
+    if not path.is_file():
+        return None
+    panel = r'script\campaign\mod\wh3pt_panel.lua'
+    try:
+        files = read_pack(path, lambda n: n in (panel, MANIFEST))
+        scan = json.loads(files.get(MANIFEST, b'{}')).get('buff_scan')
+        if isinstance(scan, dict):
+            ids = scan.get('ids' if scan.get('enabled') else 'previous_ids')
+            return set(ids) if isinstance(ids, list) and all(isinstance(i, str) for i in ids) else None
+        # Older installers embedded the catalog only in the first Lua line.
+        header = files.get(panel, b'').partition(b'\n')[0]
+        catalog = header.partition(b'["buffs"]=')[2].partition(b'["build"]=')[0]
+        return set(i.decode() for i in re.findall(rb'\["id"\]="([acp]_[a-zA-Z0-9_]+)"', catalog)) or None
+    except (ValueError, OSError, AttributeError, KeyError):
+        return None
+
+
 def prepare_payload(game, addons=None, package=BUNDLE):
+    # Old settings and pack manifests can still contain the retired switches.
+    selected = {key: True for key in ADDON_KEYS if (addons or {}).get(key)}
+    for key, spec in ADDON_VALUE_SPECS.items():
+        if VALUE_OWNERS.get(key, key) in selected and spec.key in addons:
+            selected[spec.key] = addons[spec.key]
+    payload = _prepare_payload(game, selected, package)
+    previous = previous_buff_ids(pack_target(game))
+    if previous is None:
+        return payload
+    from build_ingame import _unpack
+    files = _unpack(payload)
+    manifest = json.loads(files[MANIFEST])
+    scan = manifest.get('buff_scan')
+    if not scan:
+        return payload
+    if scan['enabled']:
+        current = set(scan['ids'])
+        scan.update(added=len(current - previous), removed=len(previous - current))
+    else:
+        scan['previous_ids'] = sorted(previous)
+    files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode()
+    return write_pack(files)
+
+
+def buff_notes(scan):
+    if not scan:
+        return ()
+    if not scan.get('enabled'):
+        return ('特殊 Buff 暂停，原有选择已保留。' + scan.get('reason', ''),)
+    diff = f"新增 {scan['added']}，移除 {scan['removed']}" if 'added' in scan else '无旧目录可比较'
+    return (f"特殊 Buff 可用 {len(scan['ids'])}，{diff}，异常跳过 {scan['skipped']}，安全过滤 {scan['filtered']}",
+            *scan.get('examples', []))
+
+
+def _prepare_payload(game, addons=None, package=BUNDLE):
     """The bundled Pack while it matches the game, otherwise one built from the game as installed.
 
     addons: {key: True, ...} for the chosen modules, plus 'cap_value' / 'agent_ai_value'.
@@ -106,13 +164,54 @@ def prepare_payload(game, addons=None, package=BUNDLE):
     if not addons and Path(package).is_file():
         comp = check_compatibility(game_path(game), package)
         recorded = manifest_addons(comp.manifest)
-        if comp.usable and comp.manifest.get('trainer_version') == VERSION and not (recorded and recorded['enabled']):
+        if (comp.usable and comp.manifest.get('trainer_version') == VERSION
+                and comp.manifest.get('buff_scan', {}).get('enabled') is not False
+                and not (recorded and recorded['enabled'])):
             return verify_game(game, package)
     from build_ingame import build_ingame
-    return verify_game(game, build_ingame(game, addons=addons or None, local_dir=REFERENCE)[0])
+    game = game_path(game)
+    key = None
+    if addons:
+        try:
+            cache = install_cache.cache_path('pack', game)
+            key = install_cache.pack_key(game, addons, REFERENCE)
+            cached = install_cache.read(cache, key)
+            if cached:
+                return _verified_cached_pack(game, cached, addons)
+        except Exception:
+            # An unreadable entry or an incompatible pack is a cache miss.
+            # Normal generation and its validation below must still succeed.
+            pass
+    payload, report = build_ingame(game, addons=addons or None, local_dir=REFERENCE)
+    payload = verify_game(game, payload)
+    if key and report.get('buff_scan', {}).get('enabled'):
+        try:
+            if key == install_cache.pack_key(game, addons, REFERENCE):
+                install_cache.write(cache, key, payload)
+        except OSError:
+            pass
+    return payload
 
 
-def smoke_test(path, game_dir=None):
+def _verified_cached_pack(game, payload, addons):
+    expected = dict(addons)
+    for field, spec in ADDON_VALUE_SPECS.items():
+        if VALUE_OWNERS.get(field, field) in addons:
+            expected.setdefault(spec.key, spec.default)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / PACK_NAME
+        path.write_bytes(payload)
+        owned(path)
+        status = check_compatibility(game, path)
+        manifest = status.manifest
+        if (status.state != 'current' or manifest.get('trainer_version') != VERSION
+                or not manifest.get('buff_scan', {}).get('enabled')
+                or manifest_addons(manifest) != addon_record(expected, expected)):
+            raise ValueError('缓存包与当前安装选项或游戏数据不匹配')
+        return verify_game(game, path)
+
+
+def smoke_test(report_path, game_dir=None):
     """Build-time check of a frozen exe: bundled data and a full rebuild, nothing is installed."""
     try:
         from build_ingame import build_ingame
@@ -126,6 +225,11 @@ def smoke_test(path, game_dir=None):
             data.mkdir(parents=True)
             (test_game / 'Warhammer3.exe').touch()
             shutil.copyfile(game / 'data/db.pack', data / 'db.pack')
+            from slot_expansion import CAMPAIGNS
+            for campaign in CAMPAIGNS:
+                map_path = Path('campaigns') / campaign / 'startpos.esf'
+                (data / map_path).parent.mkdir(parents=True)
+                shutil.copyfile(game / 'data' / map_path, data / map_path)
             history = Path(sandbox) / 'history'
             target = install(test_game, verify_game(game), history)
             if detect_installed_mode(test_game).kind != 'ok':
@@ -135,9 +239,17 @@ def smoke_test(path, game_dir=None):
             if not detect_installed_mode(test_game).conflict:
                 raise ValueError('未识别截断的安装包')
             original = quarantine_conflict(test_game)
-            install(test_game, payload, history)
-            recorded = manifest_addons(check_compatibility(test_game, target).manifest)
-            if not recorded or recorded['enabled'] != list(ADDON_KEYS):
+            options = dict.fromkeys(ADDON_KEYS, True)
+            cache = Path(sandbox) / 'pack-cache.bin'
+            key = install_cache.pack_key(game, options, REFERENCE)
+            install_cache.write(cache, key, payload)
+            cached = install_cache.read(cache, install_cache.pack_key(game, options, REFERENCE))
+            if cached != payload or _verified_cached_pack(game, cached, options) != payload:
+                raise ValueError('隔离缓存回读校验失败')
+            install(test_game, cached, history)
+            rebuilt = check_compatibility(test_game, target)
+            recorded = manifest_addons(rebuilt.manifest)
+            if not rebuilt.usable or not recorded or recorded['enabled'] != list(ADDON_KEYS):
                 raise ValueError('成品重建的安装包缺少附加模块')
             if verify_game(test_game, target) != payload or not uninstall(test_game, history):
                 raise ValueError('重新安装或卸载失败')
@@ -152,10 +264,10 @@ def smoke_test(path, game_dir=None):
         result = dict(version=VERSION, bundle=check_compatibility(game, BUNDLE).state,
                       bundle_bytes=len(verify_game(game, BUNDLE)), rebuilt_bytes=len(verify_game(game, payload)),
                       features=len(report['features']), warnings=report['warnings'],
-                      addons=ADDON_KEYS, recovery_verified=True)
+                      addons=ADDON_KEYS, recovery_verified=True, cache_verified=True)
     except Exception as exc:
         result = dict(error=f'{type(exc).__name__}: {exc}')
-    Path(path).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+    Path(report_path).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
 
 
 @dataclass(frozen=True)
@@ -169,16 +281,20 @@ class InstallStatus:
     conflict: bool = False
     newer: bool = False
     town_warnings: tuple = ()
+    buff_notes: tuple = ()
 
 
 def describe_addons(record):
-    """'全局战斗回血上限（50 倍）、基斯里夫祈祷神器奖励' for a manifest record."""
+    """'全局战斗回血上限（50 倍）、小城升至五级' for a manifest record."""
     parts = []
     for key in record['enabled']:
         text = ADDON_NAMES.get(key, key)
         spec = ADDON_VALUE_SPECS.get(key)
         if spec and spec.key in record['values']:
             text += f'（{ui.fmt_number(record["values"][spec.key])} {spec.unit}）'
+        if key == 'slots':
+            values = record['values']
+            text += f"（首府 {values.get('capital_slots', 10):g} 格，小城 {values.get('minor_slots', 6):g} 格）"
         parts.append(text)
     return '、'.join(parts)
 
@@ -201,6 +317,9 @@ def detect_installed_mode(game_dir):
     try:
         status = check_compatibility(g, target)
         addons = manifest_addons(status.manifest)
+        retired = bool(addons and set(addons['enabled']).difference(ADDON_KEYS))
+        if retired:
+            addons = addon_record([key for key in addons['enabled'] if key in ADDON_KEYS], addons['values'])
         entries = read_pack(target, lambda n: n == 'wh3pt_mode.txt' or 'ownership_content_pack' in n.lower())
         try:
             check_startup_tables(entries)
@@ -217,6 +336,9 @@ def detect_installed_mode(game_dir):
         if newer_version(installed, VERSION):
             return InstallStatus('info', f'已安装较新版本 {installed}',
                                  f'本安装器版本为 {VERSION}。请使用较新安装器管理此包。', addons, newer=True)
+        if retired:
+            return InstallStatus('info', '已安装旧版附加模块',
+                                 f'当前安装的是 {installed}。点击「一键安装」更新到 {VERSION}，移除已停用的旧模块，保留其余勾选和参数。', addons)
         if installed != VERSION:
             return InstallStatus('info', f'可更新到 {VERSION}', f'当前安装的是 {installed}。点击「一键安装」更新。', addons)
         ready = '单人战役按 F9，在总览保存配置或一键加载。「小城升至五级」在安装器附加模块中设置。'
@@ -228,11 +350,16 @@ def detect_installed_mode(game_dir):
             detail = f'附加模块：{describe_addons(addons)}。'
         else:
             title, detail = '已安装 · 纯净面板', '一切就绪：'
+        scan = status.manifest.get('buff_scan')
+        summary = buff_notes(scan)
+        notice = ''
+        if scan and (not scan['enabled'] or scan['skipped']):
+            notice = ('特殊 Buff 暂停' if not scan['enabled'] else f"特殊 Buff 跳过 {scan['skipped']} 项") + '，详见日志。'
         if isinstance(skipped, dict) and skipped:
             notes = tuple(f'已跳过小城路线 {chain}：{reason}' for chain, reason in sorted(skipped.items()))
             detail = f'已跳过 {len(notes)} 条不兼容的小城路线，详见「查看日志」。请备份使用过扩建的旧存档。'
-            return InstallStatus('ok', title, detail, addons, town_warnings=notes)
-        return InstallStatus('ok', title, detail + ready, addons)
+            return InstallStatus('ok', title, notice + detail, addons, town_warnings=notes, buff_notes=summary)
+        return InstallStatus('ok', title, notice + detail + ready, addons, buff_notes=summary)
     except Exception as exc:
         return InstallStatus('error', '已安装包校验失败', str(exc))
 
@@ -278,7 +405,7 @@ def load_settings(path=None):
 
 def save_settings(game, addons, addon_values, path=None):
     data = {'game': game, 'addons': {key: setting_enabled(addons.get(key, False)) for key in ADDON_KEYS},
-            'addon_values': dict(addon_values)}
+            'addon_values': {s.key: addon_values[s.key] for s in ADDON_VALUE_SPECS.values() if s.key in addon_values}}
     atomic_write(path or SETTINGS, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
 
 
@@ -292,6 +419,7 @@ class Installer(tk.Tk):
         self.logs = []
         self.status = InstallStatus('info', '正在检查…', '')
         self._synced_path = None
+        self._steam_dir = None
         self._busy = False
         settings = load_settings()
         try:
@@ -355,9 +483,14 @@ class Installer(tk.Tk):
         self.addon_summary.pack(side='left', padx=(px(10), 0))
         self._addon_body = tk.Frame(addon_card, bg=THEME['card'])
         tk.Frame(self._addon_body, bg=THEME['divider'], height=1).pack(fill='x', pady=(px(10), px(4)))
-        self.addon_grid = ui.AddonGrid(self._addon_body, ADDON_SPECS, self.addons,
+        self.addon_grid = ui.AddonGrid(self._addon_body, ADDON_SPECS, self.addons, owners=VALUE_OWNERS,
                                        values={k: (self.values[k], spec) for k, spec in ADDON_VALUE_SPECS.items()})
         self.addon_grid.pack(fill='x')
+        save_actions = tk.Frame(self._addon_body, bg=THEME['card'])
+        save_actions.pack(fill='x')
+        self.slot_copy_btn = ui.Button(save_actions, '手动生成其他存档副本…', self.copy_campaign, variant='ghost', size='sm')
+        self.slot_copy_btn.pack(side='right')
+        ui.Button(save_actions, '打开存档备份', self.open_backups, variant='ghost', size='sm').pack(side='right')
         ui.label(self._addon_body, '勾选或数值与已安装的面板不同时，主按钮会变为「重新安装以应用更改」。', 'sm',
                  anchor='w').pack(fill='x', pady=(px(6), 0))
         for var in list(self.addons.values()) + list(self.values.values()):
@@ -418,7 +551,7 @@ class Installer(tk.Tk):
         """The switches' request in prepare_payload's shape; ValueError names a bad parameter."""
         chosen = {k: True for k, v in self.addons.items() if v.get()}
         for key, spec in ADDON_VALUE_SPECS.items():
-            if key in chosen:
+            if VALUE_OWNERS.get(key, key) in chosen:
                 chosen[spec.key] = parse_value(key, self.values[key].get())
         return chosen
 
@@ -449,7 +582,7 @@ class Installer(tk.Tk):
                 self.addon_grid.fields[key].set_invalid(False)
             except ValueError:
                 # Only a module that is switched on needs a usable number.
-                self.addon_grid.fields[key].set_invalid(self.addons[key].get())
+                self.addon_grid.fields[key].set_invalid(self.addons[VALUE_OWNERS.get(key, key)].get())
         n = sum(v.get() for v in self.addons.values())
         text = f'已选 {n} / {len(ADDON_SPECS)}' if n else '纯净面板'
         if self.status.kind == 'ok' and self.pending_change():
@@ -460,29 +593,31 @@ class Installer(tk.Tk):
     # ---------------------------------------------------------------- state
     def _draw_badge(self, status):
         self.status = status
+        self._steam_dir = steam_game_dir(self.path.get()) if status.kind == 'ok' or status.newer else None
         self.hero.set_state(status.kind, status.title, status.desc)
         self._selection_changed()
 
     def _refresh_actions(self):
         kind = self.status.kind
+        def set_game_action(button):
+            button.set_text('启动游戏' if self._steam_dir else '打开游戏目录')
+            button.set_command(self.open_game if self._steam_dir else self.open_game_dir)
+
         if self.status.conflict:
             self.primary_cta_btn.set_text('隔离并保留冲突文件')
             self.primary_cta_btn.set_command(self.recover)
             self.reinstall_cta_btn.set_text('重新检查')
             self.reinstall_cta_btn.set_command(self.verify_only)
         elif self.status.newer:
-            self.primary_cta_btn.set_text('启动游戏')
-            self.primary_cta_btn.set_command(self.open_game)
+            set_game_action(self.primary_cta_btn)
             self.reinstall_cta_btn.set_text('验证安装')
             self.reinstall_cta_btn.set_command(self.verify_only)
         elif kind == 'ok' and self.pending_change():
             self.primary_cta_btn.set_text('重新安装以应用更改')
             self.primary_cta_btn.set_command(self.deploy)
-            self.reinstall_cta_btn.set_text('启动游戏')
-            self.reinstall_cta_btn.set_command(self.open_game)
+            set_game_action(self.reinstall_cta_btn)
         elif kind == 'ok':
-            self.primary_cta_btn.set_text('启动游戏')
-            self.primary_cta_btn.set_command(self.open_game)
+            set_game_action(self.primary_cta_btn)
             self.reinstall_cta_btn.set_text('重新安装 / 更新')
             self.reinstall_cta_btn.set_command(self.deploy)
         else:
@@ -543,10 +678,69 @@ class Installer(tk.Tk):
 
     def _set_busy(self, busy):
         self._busy = bool(busy)
-        for btn in (self.primary_cta_btn, self.reinstall_cta_btn, self.uninstall_btn):
+        for btn in (self.primary_cta_btn, self.reinstall_cta_btn, self.uninstall_btn, self.slot_copy_btn):
             btn.set_enabled(not self._busy)
 
     # -------------------------------------------------------------- actions
+    def open_backups(self):
+        folder = slot_resume.backups_dir()
+        if not folder.is_dir():
+            messagebox.showinfo('存档备份', '还没有自动备份。安装时只为实际需要扩容的存档创建备份。')
+            return
+        try:
+            os.startfile(folder)
+        except OSError as exc:
+            messagebox.showerror('打开存档备份', str(exc))
+
+    def copy_campaign(self):
+        if self._busy:
+            return
+        status = detect_installed_mode(self.path.get())
+        try:
+            chosen = self.selected_addons()
+        except ValueError as exc:
+            messagebox.showerror('扩容参数', str(exc))
+            return
+        if not chosen.get('slots') or status.kind != 'ok' or status.addons != addon_record(chosen, chosen):
+            messagebox.showinfo('旧档扩容', '请先勾选「城镇建筑扩容」并安装当前设置，再选择旧档。')
+            return
+        folder = Path(os.environ.get('APPDATA', '')) / 'The Creative Assembly/Warhammer3/save_games'
+        path = filedialog.askopenfilename(title='选择单人战役，原档将保留', initialdir=str(folder),
+                                          filetypes=[('单人战役存档', '*.save')])
+        if not path:
+            return
+        self._set_busy(True)
+        self.hero.set_state('info', '正在生成扩容副本…', '正在检查城镇索引和存档完整性，请勿启动游戏。')
+        outcome = {}
+
+        def worker():
+            try:
+                from slot_expansion import expanded_copy
+                outcome['copy'] = expanded_copy(path, chosen['capital_slots'], chosen['minor_slots'])
+            except Exception as exc:
+                outcome['error'] = str(exc)
+
+        def poll():
+            if thread.is_alive():
+                self.after(150, poll)
+                return
+            self._set_busy(False)
+            self.refresh_status()
+            if 'copy' not in outcome:
+                error = outcome.get('error') or '无法识别战役结构'
+                self.log('扩容失败：' + error)
+                messagebox.showerror('未生成副本，原档未改动', error)
+                return
+            target, count = outcome['copy']
+            msg = (f'已扩容 {count} 座城镇。原档已保留，请载入以下副本并保持模块开启。\n{target}'
+                   if count else '所有支持的城镇都已达到或超过目标，没有生成重复副本。')
+            self.log(msg)
+            messagebox.showinfo('旧档扩容', msg)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        self.after(150, poll)
+
     def verify_only(self):
         if self._busy:
             return
@@ -573,7 +767,7 @@ class Installer(tk.Tk):
             self.log('验证未通过：' + str(exc))
             messagebox.showerror('验证失败', str(exc))
 
-    def _finish_deploy(self, game_dir, target=None, error=None, saved=None):
+    def _finish_deploy(self, game_dir, target=None, error=None, saved=None, resume=None):
         self._set_busy(False)
         if error is not None:
             self.refresh_status()
@@ -593,6 +787,12 @@ class Installer(tk.Tk):
         self._synced_path = game_dir
         status = detect_installed_mode(game_dir)
         detail = '已写入并通过回读校验。' if status.kind == 'ok' else ''
+        if resume:
+            summary, notes, failed = resume
+            if failed and status.kind == 'ok':
+                status = replace(status, title='已安装，存档适配未全部完成')
+            detail += summary
+            self.log(summary + ('\n' + notes if notes else ''))
         self._draw_badge(replace(status, desc=detail + status.desc + warning))
         self.log(('已安装：' if status.kind == 'ok' else status.title + '：') + str(target) + warning)
 
@@ -604,33 +804,45 @@ class Installer(tk.Tk):
         except ValueError as exc:
             messagebox.showerror('附加模块参数', str(exc))
             return
+        plan = None
+        if chosen.get('slots'):
+            try:
+                plan = slot_resume.preview()
+            except Exception as exc:
+                plan = slot_resume.ResumePlan((), None, (), (str(exc),))
         game_dir = self.path.get()
         saved_snap = (
             {k: v.get() for k, v in self.addons.items()},
             {spec.key: self.values[key].get() for key, spec in ADDON_VALUE_SPECS.items()},
         )
         use_async = bool(self.winfo_viewable()) if async_mode is None else bool(async_mode)
-        if not use_async:
-            try:
-                target = install(game_dir, prepare_payload(game_dir, chosen), HOME / 'history')
-            except Exception as exc:
-                self._finish_deploy(game_dir, error=exc)
-                return
-            self._finish_deploy(game_dir, target=target, saved=saved_snap)
-            return
-
-        self._set_busy(True)
-        self.hero.set_state('info', '正在编译并安装…', '正在后台校验游戏数据并生成修改器包，请勿关闭窗口或启动游戏…')
         outcome = {}
 
         def worker():
             try:
                 outcome['target'] = install(game_dir, prepare_payload(game_dir, chosen), HOME / 'history')
+                if plan is not None:
+                    try:
+                        outcome['resume'] = slot_resume.resume_after_install(
+                            game_dir, plan, chosen['capital_slots'], chosen['minor_slots'])
+                    except Exception as exc:
+                        outcome['resume'] = ('自动适配未完成，详见日志。', str(exc), True)
             except Exception as exc:
                 outcome['error'] = exc
             finally:
                 outcome['done'] = True
 
+        def finish():
+            self._finish_deploy(game_dir, target=outcome.get('target'), error=outcome.get('error'),
+                                saved=saved_snap, resume=outcome.get('resume'))
+
+        if not use_async:
+            worker()
+            finish()
+            return
+        self._set_busy(True)
+        progress = '正在校验安装包和存档，自动备份需要扩容的存档…' if plan else '正在后台校验游戏数据并生成修改器包…'
+        self.hero.set_state('info', '正在编译并安装…', progress + '请勿关闭窗口或启动游戏。')
         threading.Thread(target=worker, daemon=True).start()
 
         def poll():
@@ -639,7 +851,7 @@ class Installer(tk.Tk):
             if not outcome.get('done'):
                 self.after(50, poll)
                 return
-            self._finish_deploy(game_dir, target=outcome.get('target'), error=outcome.get('error'), saved=saved_snap)
+            finish()
 
         self.after(50, poll)
 
@@ -678,17 +890,33 @@ class Installer(tk.Tk):
             messagebox.showerror('卸载失败', str(exc))
 
     def open_game(self):
+        # The path or library manifest may have changed since this button was drawn.
+        previous = self._steam_dir
         self.refresh_status()
         if self.status.kind in ('stale', 'error'):
             messagebox.showwarning('启动游戏', self.status.title + '。' + self.status.desc)
             return
-        if not launch_game_or_dir(self.path.get()):
-            messagebox.showinfo('启动游戏', '请先确认游戏安装目录有效。')
+        if not self._steam_dir:
+            self.open_game_dir()
+        elif self._steam_dir == previous:
+            try:
+                os.startfile(self._steam_dir / 'Warhammer3.exe', cwd=str(self._steam_dir))
+            except OSError as exc:
+                messagebox.showerror('启动游戏', str(exc))
 
     def open_game_dir(self):
-        p = Path(self.path.get())
-        if p.is_dir():
-            os.startfile(p)
+        path = self.path.get()
+        if not path or not Path(path).is_dir():
+            messagebox.showinfo('打开游戏目录', '请先确认游戏安装目录有效。')
+            return
+        try:
+            folder = game_path(path)
+        except (OSError, ValueError):
+            folder = Path(path)
+        try:
+            os.startfile(folder)
+        except OSError as exc:
+            messagebox.showerror('打开游戏目录', str(exc))
 
     def show_guide(self):
         guide = RESOURCE_DIR / 'docs/使用说明.txt'
@@ -698,7 +926,7 @@ class Installer(tk.Tk):
             messagebox.showinfo('使用说明', '进入单人战役后按 F9 或点击顶栏「◆ 修改器」即可打开面板。')
 
     def show_log(self):
-        lines = [*self.logs, *self.status.town_warnings]
+        lines = [*self.logs, *self.status.town_warnings, *self.status.buff_notes]
         messagebox.showinfo('操作日志', '\n'.join(lines) if lines else '暂无操作记录。')
 
 

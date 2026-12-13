@@ -2,7 +2,9 @@
 from collections import defaultdict
 from hashlib import sha1
 from pathlib import Path
+import math
 import re
+import struct
 
 from database import decode, encode
 from pack_io import read_pack
@@ -80,13 +82,39 @@ def classify(keys):
     return ' '.join(tags)
 
 
-def generate(game, templates, occupied, files):
+def scan(game, templates, occupied, files):
+    """Commit the optional tables together. Core tables are validated separately."""
+    pending, skipped, filtered = {}, {}, set()
+    try:
+        catalog = generate(game, templates, occupied.copy(), pending, skipped, filtered)
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError, struct.error, OSError) as exc:
+        return [], dict(enabled=False, reason=str(exc)[:240], skipped=0, ids=[])
+    files.update(pending)
+    errors = list(skipped.values())
+    return catalog, dict(enabled=True, skipped=len(errors), filtered=len(filtered), examples=errors[:5],
+                         ids=[entry['id'] for entry in catalog])
+
+
+def generate(game, templates, occupied, files, skipped=None, filtered=None):
+    if filtered is None:
+        filtered = set()
+    if skipped is None:
+        skipped = {}
+
+    def reject(key, reason):
+        name = key if isinstance(key, str) else ' / '.join(dict.fromkeys(key))
+        skipped[key] = f'{name[:110]}（{str(reason)[:60]}）'
+
     data, versions = defaultdict(list), {}
     for name, raw in read_pack(Path(game) / 'data/db.pack',
                                lambda k: k.startswith('db\\') and k.split('\\')[1] in SOURCE_TABLES).items():
         table = name.split('\\')[1]
-        versions[table], rows = decode(table, raw)
+        version, rows = decode(table, raw)
+        if versions.setdefault(table, version) != version:
+            raise ValueError('特殊 Buff 表版本不一致 ' + table)
         data[table].extend(rows)
+    if missing := SOURCE_TABLES - versions.keys():
+        raise ValueError('缺少特殊 Buff 数据表 ' + ', '.join(sorted(missing)))
     loc = chinese_labels(game)
 
     def clean(key):
@@ -97,22 +125,37 @@ def generate(game, templates, occupied, files):
         return re.sub(r'\[\[.*?\]\]', '', text).strip().replace('\\n', ' ')
 
     catalog, attributes = [], {}
+    def append_simple(key, mechanics, **fields):
+        try:
+            catalog.append(dict(key=key, tags=classify({mechanics}), **fields))
+        except (KeyError, ValueError, TypeError) as exc:
+            reject(key, exc)
+
     for attr in ATTRIBUTES:
         label, _, hint = clean('unit_attributes_bullet_text_' + attr).partition('||')
         if label:
             attributes[attr] = label
-            catalog.append(dict(id='a_' + attr, key=attr, attr=attr, tags=classify({attr}), label=label, group='属性', hint=hint or label))
+            append_simple(attr, attr, id='a_' + attr, attr=attr, label=label, group='属性', hint=hint or label)
+        else:
+            reject(attr, '无属性名称')
     effects = {r['effect'] for r in data['effects_tables']}
     for suffix, label, scope, value, unit in CAMPAIGN:
         key = 'wh_main_effect_' + suffix
         if key in effects:
-            catalog.append(dict(id='c_' + suffix, key=key, label=label, group='战役', tags=classify({suffix}), effect=key,
-                                scope='faction_to_' + scope, value=value, hint=f'{label} {value:+d}{unit}'))
+            append_simple(key, suffix, id='c_' + suffix, label=label, group='战役', effect=key,
+                          scope='faction_to_' + scope, value=value, hint=f'{label} {value:+d}{unit}')
+        else:
+            reject(key, '战役效果不存在')
 
+    all_phases = {r['id'] for r in data[PHASE]}
     phases = {r['id']: r for r in data[PHASE] if r['effect_type'] == 'positive'}
     skills = {r['key']: r for r in data[UNIT]}
     stats, attrs = defaultdict(list), defaultdict(list)
+    invalid = set()
     for r in data[STAT]:
+        if not math.isfinite(r['value']) or r['how'] not in ('add', 'mult'):
+            invalid.add(r['phase'])
+            continue
         if r['stat'] in STATS and r['value'] > {'add': 0, 'mult': 1}.get(r['how'], float('inf')):
             stats[r['phase']].append(r)
     for r in data[ATTR]:
@@ -121,7 +164,7 @@ def generate(game, templates, occupied, files):
     generated = defaultdict(list)
     # Multiple factions can have different records for the same buff. Keep
     # their real phase keys even when the picker collapses duplicate entries.
-    seen, names = {}, defaultdict(int)
+    seen, names, ids = {}, defaultdict(int), set()
     phase_sources, self_passives = defaultdict(set), defaultdict(set)
     native = {r['key']: r for r in data[SPECIAL]}
     phase_sets = defaultdict(set)
@@ -133,66 +176,98 @@ def generate(game, templates, occupied, files):
             self_passives[phase].add(key)
     for link in sorted(data[LINK], key=lambda r: (r['special_ability'], r['order'], r['phase'])):
         key, phase = link['special_ability'], link['phase']
-        if not (link['target_self'] or link['target_friends']) or phase not in phases or key not in skills:
-            continue
-        title = clean('unit_abilities_onscreen_name_' + key)
-        if not title or not re.search('[一-鿿]', title):
-            continue
-        raw = phases[phase]
-        heal = raw['heal_amount'] if raw['hp_change_frequency'] > 0 and raw['heal_amount'] > 0 else 0
-        hints = []
-        if heal:
-            hints.append(f"每{raw['hp_change_frequency']:.3g}秒恢复{100*heal:.4g}%生命"
-                         + ('并复活' if raw['resurrect'] else ''))
-        if raw['imbue_magical']:
-            hints.append('魔法攻击')
-        hints.extend(attributes[row['attribute']] for row in attrs[phase])
-        for row in stats[phase]:
-            stat = clean('unit_stat_localisations_onscreen_name_' + row['stat']) or row['stat']
-            value = row['value']
-            hints.append(stat + (f'+{(value-1)*100:.4g}%' if row['how'] == 'mult' else f'+{value:.4g}'))
-        signature = title, tuple(sorted(hints))
-        if not hints:
-            continue
-        if signature in seen:
-            seen[signature].add(phase)
-            continue
-        seen[signature] = {phase}
-        names[title] += 1
-        ident = 'p_' + sha1(f'{key}#{phase}'.encode()).hexdigest()[:12]
-        ability = 'wh3pt_buff_' + ident
-        mechanics = {r['stat'] for r in stats[phase]} | {r['attribute'] for r in attrs[phase]}
-        if heal:
-            mechanics.add('heal_amount')
-            if raw['resurrect']:
-                mechanics.add('resurrect')
-        if raw['imbue_magical']:
-            mechanics.add('imbue_magical')
-        catalog.append(dict(id=ident, key=key, tags=classify(mechanics), label=title if names[title] == 1 else f'{title} · {names[title]}',
-                            group='治疗' if heal else '战技', hint='、'.join(hints),
-                            ability=ability, effect=ability + '_effect', native_phases=seen[signature]))
-        # Clone the trainer's isolated self passive, never the original spell, targets or triggers.
-        for (table, version), rows in templates.items():
-            if table not in (UNIT, LINK, PHASE, 'unit_special_abilities_tables', 'effects_tables',
-                             'effect_bonus_value_unit_ability_junctions_tables'):
+        try:
+            if not (link['target_self'] or link['target_friends']):
                 continue
-            versions[table] = version
-            row = {k: ability if v == 'wh3pt_healing_1' else ability + '_effect'
-                   if v == 'wh3pt_healing_1_effect' else v for k, v in rows[0].items()}
-            if table == UNIT:
-                row.update(icon_name=skills[key]['icon_name'], is_hidden_in_ui=True, is_hidden_in_ui_for_enemy=True)
-            elif table == 'unit_special_abilities_tables':
-                row.update(unique_id=allocate_ability_id(occupied, 1950000 + len(catalog)),
-                           can_be_copied_to_transformation_unit=False)
-            elif table == PHASE:
-                row.update(heal_amount=heal, hp_change_frequency=raw['hp_change_frequency'] if heal else 0,
-                           resurrect=bool(heal and raw['resurrect']), imbue_magical=raw['imbue_magical'],
-                           is_hidden_in_ui=True)
-            elif table == 'effects_tables':
-                row.update(is_positive_value_good=True)
-            generated[table].append(row)
-        generated[STAT].extend(dict(r, phase=ability) for r in stats[phase])
-        generated[ATTR].extend(dict(r, phase=ability) for r in attrs[phase])
+            if phase not in phases:
+                if phase not in all_phases:
+                    reject((key, phase), '缺少效果阶段')
+                continue
+            if key not in skills or key not in native or phase in invalid:
+                raise ValueError('无效技能或属性值')
+            title = clean('unit_abilities_onscreen_name_' + key)
+            if not title or not re.search('[一-鿿]', title):
+                reject((key, phase), '无法识别技能名称')
+                continue
+            raw = phases[phase]
+            if not all(math.isfinite(raw[k]) for k in ('hp_change_frequency','heal_amount')):
+                raise ValueError('治疗数值异常')
+            if raw['heal_amount'] > 0 and raw['hp_change_frequency'] <= 0:
+                raise ValueError('治疗间隔异常')
+            heal = raw['heal_amount'] if raw['hp_change_frequency'] > 0 and raw['heal_amount'] > 0 else 0
+            hints = []
+            if heal:
+                hints.append(f"每{raw['hp_change_frequency']:.3g}秒恢复{100*heal:.4g}%生命"
+                             + ('并复活' if raw['resurrect'] else ''))
+            if raw['imbue_magical']:
+                hints.append('魔法攻击')
+            hints.extend(attributes[row['attribute']] for row in attrs[phase])
+            for row in stats[phase]:
+                stat = clean('unit_stat_localisations_onscreen_name_' + row['stat']) or row['stat']
+                value = row['value']
+                hints.append(stat + (f'+{(value-1)*100:.4g}%' if row['how'] == 'mult' else f'+{value:.4g}'))
+            signature = title, tuple(sorted(hints))
+            if not hints:
+                filtered.add((key, phase))
+                continue
+            ident = 'p_' + sha1(f'{key}#{phase}'.encode()).hexdigest()[:12]
+            if signature in seen:
+                existing = seen[signature]
+                existing['native_phases'].add(phase)
+                if ident != existing['id']:
+                    existing.setdefault('aliases', []).append(ident)
+                continue
+            ability = 'wh3pt_buff_' + ident
+            if ident in ids or ability in skills or ability in native or ability in all_phases or ability + '_effect' in effects:
+                raise ValueError('效果编号冲突')
+            index = names[title] + 1
+            mechanics = {r['stat'] for r in stats[phase]} | {r['attribute'] for r in attrs[phase]}
+            if heal:
+                mechanics.add('heal_amount')
+                if raw['resurrect']:
+                    mechanics.add('resurrect')
+            if raw['imbue_magical']:
+                mechanics.add('imbue_magical')
+            entry = dict(id=ident, key=key, tags=classify(mechanics), label=title if index == 1 else f'{title} · {index}',
+                                group='治疗' if heal else '战技', hint='、'.join(hints),
+                                ability=ability, effect=ability + '_effect', native_phases={phase})
+            pending = defaultdict(list)
+            # Clone the trainer's isolated self passive, never the original spell, targets or triggers.
+            for (table, version), rows in templates.items():
+                if table not in (UNIT, LINK, PHASE, 'unit_special_abilities_tables', 'effects_tables',
+                                 'effect_bonus_value_unit_ability_junctions_tables'):
+                    continue
+                versions[table] = version
+                row = {k: ability if v == 'wh3pt_healing_1' else ability + '_effect'
+                       if v == 'wh3pt_healing_1_effect' else v for k, v in rows[0].items()}
+                if table == UNIT:
+                    row.update(icon_name=skills[key]['icon_name'], is_hidden_in_ui=True, is_hidden_in_ui_for_enemy=True)
+                elif table == 'unit_special_abilities_tables':
+                    row.update(unique_id=allocate_ability_id(occupied, 1950001 + len(catalog)),
+                               can_be_copied_to_transformation_unit=False)
+                elif table == PHASE:
+                    row.update(heal_amount=heal, hp_change_frequency=raw['hp_change_frequency'] if heal else 0,
+                               resurrect=bool(heal and raw['resurrect']), imbue_magical=raw['imbue_magical'],
+                               is_hidden_in_ui=True)
+                elif table == 'effects_tables':
+                    row.update(is_positive_value_good=True)
+                pending[table].append(row)
+            pending[STAT].extend(dict(r, phase=ability) for r in stats[phase])
+            pending[ATTR].extend(dict(r, phase=ability) for r in attrs[phase])
+            for table, field in ((STAT, 'stat'), (ATTR, 'attribute')):
+                if len(pending[table]) != len({r[field] for r in pending[table]}):
+                    raise ValueError('同一阶段的属性重复')
+            for table, rows in pending.items():
+                if rows:
+                    encode(table, versions[table], rows)
+            catalog.append(entry)
+            seen[signature] = entry
+            names[title] = index
+            ids.add(ident)
+            for table, rows in pending.items():
+                generated[table].extend(rows)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, struct.error) as exc:
+            reject((key, phase), exc)
     for entry in catalog:
         if not entry.get('ability'):
             continue
@@ -210,4 +285,3 @@ def generate(game, templates, occupied, files):
         if rows:
             files[f'db\\{table}\\wh3pt_buffs'] = encode(table, versions[table], rows)
     return catalog
-

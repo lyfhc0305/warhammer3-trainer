@@ -1334,8 +1334,9 @@ local function restore(snap, title, loading)
         mortarch_actions.toggle(snap.mortarchs)
         switch_changed = switch_changed + 1
     end
-    if snap.buffs and extra.buffs.apply(snap.buffs) then switch_changed = switch_changed + 1 end
+    if snap.buffs and extra.buffs.apply(snap.buffs, loading) then switch_changed = switch_changed + 1 end
     if extra.towns then extra.towns.ensure() end
+    if extra.slots then extra.slots.ensure() end
     if auto_upgrade then
         local want_res = snap.auto_upgrade_reserve or 0
         if want_res ~= auto_upgrade.reserve() then
@@ -1449,6 +1450,7 @@ reset_player_context = function()
     M.status, M.status_error = '已匹配当前玩家阵营', false
     if extra.buffs then guarded(extra.buffs.reset) end
     if extra.towns then guarded(extra.towns.reset) end
+    if extra.slots then guarded(extra.slots.reset) end
     manual_battle.migrate()
     income_actions.migrate()
     if target_actions then target_actions.reset() end
@@ -1500,6 +1502,10 @@ local function start()
     extra.buffs = create_buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
     extra.towns = create_town_tiers({data=STRATEGIC.town_tiers, faction=faction, setting=setting,
         message=message, guard=guarded})
+    if STRATEGIC.slot_locks then
+        extra.slots = create_town_tiers({data={installed=true, locks=STRATEGIC.slot_locks},
+            expansion=true, faction=faction, guard=guarded})
+    end
     reset_player_context()
     extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction)
     manual_battle.start()

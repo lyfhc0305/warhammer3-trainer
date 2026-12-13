@@ -2,6 +2,8 @@
 -- player campaign may have their restrictions removed, never an entire race.
 local function create_town_tiers(env)
     local api, data = {}, env.data
+    local expansion = env.expansion
+    local reason = expansion and 'wh3pt_slots_locked' or 'wh3pt_town_locked'
     local installed = data.installed == true
     local owner, enabled, ready, applied = nil, false, false, {}
     local custom, all, missing = {}, {}, {}
@@ -22,6 +24,7 @@ local function create_town_tiers(env)
     -- rituals (or the separate, explicit mortarch building unlock).
     local function ritual_locks(f)
         local locked = {}
+        if expansion then return locked end
         local config = nag_mortarchs_config
         if not config or f:name() ~= config.faction_key
             or cm:get_saved_value('wh3pt_' .. f:name() .. '_mortarchs_buildings_unlocked') then return locked end
@@ -38,7 +41,7 @@ local function create_town_tiers(env)
     local function restrict(name, culture, allow, locked)
         local failure
         local function add(key)
-            return cm:add_event_restricted_building_record_for_faction(key, name, 'wh3pt_town_locked')
+            return cm:add_event_restricted_building_record_for_faction(key, name, reason)
         end
         -- A partial batch must never be cached as complete. The game normally
         -- returns nil on success. Also handle an explicit rejection.
@@ -134,9 +137,35 @@ local function create_town_tiers(env)
     function api.refresh_rituals()
         if api.enabled() then set_player(env.faction(), true, true) end
     end
+    -- A conquered slot must not continue providing its old owner's bonuses.
+    -- Re-read ownership after the transfer has settled. Never remove a native key.
+    local function clear_ai_region(region)
+        if not region or region:is_null_interface() then return end
+        local f = region:owning_faction()
+        if not f or f:is_null_interface() or f:is_human() then return end
+        local slots = region:slot_list()
+        for i = slots:num_items() - 1, 0, -1 do
+            local slot = slots:item_at(i)
+            if slot and not slot:is_null_interface() and slot:has_building()
+                and custom[slot:building():name()] then
+                cm:region_slot_instantly_dismantle_building(slot)
+            end
+        end
+    end
+    local function check_transfer(c, target, by_region)
+        if by_region then
+            local key = c:region():name()
+            cm:callback(function()
+                env.guard(function() clear_ai_region(cm:get_region(key)) end)
+            end, 0.2)
+        elseif not target:is_human() then
+            local regions = target:region_list()
+            for i = 0, regions:num_items() - 1 do clear_ai_region(regions:item_at(i)) end
+        end
+    end
     -- Catch new and revived AI factions without touching any vanilla keys.
     for _, event in ipairs({'FactionTurnStart', 'RegionFactionChangeEvent'}) do
-        local id = 'wh3pt_towns_' .. event
+        local id = (expansion and 'wh3pt_slots_' or 'wh3pt_towns_') .. event
         local by_region = event == 'RegionFactionChangeEvent'
         core:remove_listener(id)
         core:add_listener(id, event, true, function(c)
@@ -151,10 +180,12 @@ local function create_town_tiers(env)
                     else
                         apply(target, false, by_region)
                     end
+                    if expansion then check_transfer(c, target, by_region) end
                 end
             end)
         end, true)
     end
+    if expansion then return api end
     core:remove_listener('wh3pt_towns_ritual')
     core:add_listener('wh3pt_towns_ritual', 'RitualCompletedEvent', true, function(c)
         env.guard(function()

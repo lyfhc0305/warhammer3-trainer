@@ -21,8 +21,5 @@
 @玩家部队近攻+20.pack
 @玩家部队近防+20.pack
 @玩家部队远程武器伤害+20.pack
-@这回英国人不需要信鸽了.pack
-@锤3神器商店.pack
 workshop/@!!!blood_returning+12.5.pack
-workshop/cpecific_building_quick_upgrade.pack
 workshop/no regen cap.pack

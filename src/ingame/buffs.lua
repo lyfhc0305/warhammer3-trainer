@@ -34,7 +34,7 @@ local function create_buffs(env)
         for _ in pairs(actual) do n = n - 1 end
         return n == 0
     end
-    local function sync(f, want)
+    local function sync(f, want, migrating)
         if matches(read(f), want) then return end
         local bundle
         for _, def in ipairs(catalog) do
@@ -44,32 +44,50 @@ local function create_buffs(env)
                     assert(bundle and not bundle:is_null_interface(), '缺少特殊 Buff 效果包')
                     bundle:set_duration(0)
                 end
-                assert(bundle:add_effect(def.effect, def.scope or 'faction_to_force_own', def.value or 1),
-                    '游戏拒绝添加 ' .. def.label)
+                local ok, added = pcall(function()
+                    return bundle:add_effect(def.effect, def.scope or 'faction_to_force_own', def.value or 1)
+                end)
+                if not ok or not added then
+                    assert(migrating, '游戏拒绝添加 ' .. def.label)
+                    want[def.id] = nil
+                end
             end
         end
+        if migrating and matches(nil, want) then bundle = nil end
         if bundle then cm:apply_custom_effect_bundle_to_faction(bundle, f)
         else cm:remove_effect_bundle(bundle_key, f:name()) end
         assert(matches(read(f), want), '特殊 Buff 回读失败，请重试')
     end
+    local function saved_selection()
+        local want = {}
+        for id in (cm:get_saved_value(env.setting('buffs','selected')) or ''):gmatch('[%w_]+') do want[id] = true end
+        return want
+    end
     function api.snapshot()
+        if #catalog == 0 then return saved_selection() end
         local copy = {}
         for id in pairs(selected) do copy[id] = true end
         return copy
     end
     function api.count() return count end
     function api.has(def) return selected[def.id] == true end
-    function api.apply(want)
+    function api.apply(want, migrating)
         local f, ids, clean = env.faction(), {}, {}
+        if #catalog == 0 then sync(f, {}); return false end
         for _, def in ipairs(catalog) do
-            if want[def.id] then
-                ids[#ids+1], clean[def.id] = def.id, true
+            if want[def.id] then clean[def.id] = true end
+            for _, alias in ipairs(def.aliases or {}) do
+                if want[alias] then clean[def.id] = true end
             end
         end
-        local key, text = env.setting('buffs','selected'), table.concat(ids, ',')
+        local key, text = env.setting('buffs','selected'), nil
         local previous = cm:get_saved_value(key) or ''
         local ok, err = pcall(function()
-            sync(f, clean)
+            sync(f, clean, migrating)
+            for _, def in ipairs(catalog) do
+                if clean[def.id] then ids[#ids+1] = def.id end
+            end
+            text = table.concat(ids, ',')
             if previous ~= text then
                 cm:set_saved_value(key, text)
                 assert(cm:get_saved_value(key) == text, '未能保存特殊 Buff')
@@ -102,11 +120,10 @@ local function create_buffs(env)
             if old and not old:is_null_interface() then sync(old, {}) end
         end
         cm:set_saved_value(owner_key, f:name())
-        local want = {}
-        for id in (cm:get_saved_value(env.setting('buffs','selected')) or ''):gmatch('[%w_]+') do want[id] = true end
-        api.apply(want)
+        api.apply(saved_selection(), true)
     end
     function api.publish()
+        if #catalog == 0 then return end
         api.ensure()
         core:svr_save_bool('wh3pt_buff_changed', false)
         link.write('wh3pt_buff_in_', selected)

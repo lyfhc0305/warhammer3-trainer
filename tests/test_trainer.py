@@ -15,6 +15,15 @@ from tests import requires_game, ROOT, SRC, REFERENCE
 
 
 class TrainerTests(unittest.TestCase):
+    def test_panel_fallback_matches_reference_attributes(self):
+        from attributes import PANEL_SCOPES, panel_agent_ai_rows
+        refs = templates(REFERENCE)
+        self.assertEqual(set(PANEL_SCOPES), set(ATTRIBUTES))
+        for key, scope in PANEL_SCOPES.items():
+            with self.subTest(key=key):
+                self.assertEqual({SCOPE_CORRECTIONS.get(key, r['effect_scope']) for r in refs[key][1]}, {scope})
+        self.assertEqual(panel_agent_ai_rows(100), refs['agent_ai'][1])
+
     @requires_game
     def test_custom_attributes_roundtrip(self):
         from attributes import ATTRIBUTES, NEGATIVE

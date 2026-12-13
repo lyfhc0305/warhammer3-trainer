@@ -2924,6 +2924,33 @@ class InGameTests(unittest.TestCase):
                         self.assertEqual(row['heal_amount'],0); self.assertFalse(row['resurrect'])
                     else: self.assertEqual(row['replenish_ammo'],0)
 
+    def test_addons_rebuild_without_attribute_packs(self):
+        import shutil
+        from attributes import TABLE, templates
+        from game_compat import ADDON_KEYS
+        refs = templates(REFERENCE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            excluded = {path for path, _ in refs.values()}
+            for path in REFERENCE.glob('*.pack'):
+                if path not in excluded:
+                    shutil.copyfile(path, root / path.name)
+            shutil.copytree(REFERENCE / 'workshop', root / 'workshop')
+            # One unreadable template and all others absent, including the AI rows.
+            (root / refs['ward'][0].name).write_bytes(b'PFH5')
+            self.assertEqual(templates(root), {})
+            chosen = dict.fromkeys(ADDON_KEYS, True)
+            chosen['agent_ai_value'] = 65
+            payload, report = build_ingame(addons=chosen, local_dir=root, workshop=root / 'empty')
+            self.assertEqual(verify_game(GAME, payload), payload)
+            self.assertEqual(report['features'], self.report['features'])
+            self.assertTrue(any('已使用内置数据：特保' in w for w in report['warnings']))
+            path = root / 'result.pack'
+            path.write_bytes(payload)
+            self.assertEqual(manifest_addons(read_manifest(path))['enabled'], list(ADDON_KEYS))
+            _, rows = decode(TABLE, read_pack(path)[f'db\\{TABLE}\\wh3pt_agent_ai'])
+            self.assertEqual(rows, [dict(r, effect_value=-65) for r in refs['agent_ai'][1]])
+
     def test_optional_addons_bundle_cleanly(self):
         payload,report=build_ingame(addons={
             'building':True,'cap':True,'cap_value':888,
@@ -3080,6 +3107,72 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(len(self.g.bundles.wh3pt_special.entries),1)
         self.api.buffs().apply(self.lua.table())
         self.assertIsNone(self.g.bundles.wh3pt_special)
+
+    def test_buff_migrate_alias_removed_and_rejected(self):
+        catalog = list(self.api.strategic.buffs.values())
+        keep = next(d for d in catalog if d.aliases)
+        bad = next(d for d in catalog if d.effect and d.id != keep.id)
+        self.g.rejected = bad.effect
+        self.lua.execute("""
+            local create = cm.create_new_custom_effect_bundle
+            function cm:create_new_custom_effect_bundle(key)
+                local b = create(self, key)
+                local add = b.add_effect
+                function b:add_effect(k, ...)
+                    if k == rejected then error('unsupported effect') end
+                    return add(self, k, ...)
+                end
+                return b
+            end
+        """)
+        self.g.saved.wh3pt_player_buffs_selected = ','.join(['obsolete', keep.aliases[1], bad.id])
+        self.api.start()
+        self.assertEqual(self.g.saved.wh3pt_player_buffs_selected, keep.id)
+        self.assertTrue(self.api.buffs().has(keep))
+        self.assertEqual(len(self.g.bundles.wh3pt_special.entries), 1)
+
+    def test_buff_paused_keeps_selection_and_other_features(self):
+        from unittest.mock import patch
+        import special_buffs as b
+        from build_ingame import _unpack
+        def unsupported(table, raw):
+            if table == b.ATTR:
+                raise ValueError('unknown attribute schema')
+            return decode(table, raw)
+        with patch.object(b, 'decode', unsupported):
+            payload, report = build_ingame(addons={'cap': True})
+        self.assertFalse(report['buff_scan']['enabled'])
+        self.assertEqual(verify_game(GAME, payload), payload)
+        self.files = _unpack(payload)
+        self.assertFalse(any(n.endswith('wh3pt_buffs') for n in self.files))
+        self.new_campaign()
+        self.g.saved.wh3pt_player_buffs_selected = 'a_unbreakable'
+        self.api.start()
+        self.api.click('open')
+        self.api.click('tab_特殊Buff')
+        self.assertIn('暂停', self.g.widgets.wh3pt_buff_unavailable.text)
+        self.assertEqual(self.api.buffs().count(), 0)
+        self.assertTrue(self.api.buffs().snapshot().a_unbreakable)
+        self.assertEqual(self.g.saved.wh3pt_player_buffs_selected, 'a_unbreakable')
+        self.api.apply('attack', True, '20')
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_buff_isolate_failed_row(self):
+        from unittest.mock import patch
+        import special_buffs as b
+        from build_ingame import _unpack
+        encode = b.encode
+        failed = next(d.ability for d in self.api.strategic.buffs.values() if d.ability)
+        def reject(table, version, rows):
+            if table == b.PHASE and any(row['id'] == failed for row in rows):
+                raise ValueError('bad phase')
+            return encode(table, version, rows)
+        with patch.object(b, 'encode', reject):
+            payload, report = build_ingame()
+        self.assertTrue(report['buff_scan']['enabled'])
+        self.assertGreater(report['buff_scan']['skipped'], self.report['buff_scan']['skipped'])
+        self.assertNotIn(failed.encode(), b''.join(_unpack(payload).values()))
+        self.assertEqual(verify_game(GAME, payload), payload)
 
     def test_buff_readback_rejection_and_multiplayer(self):
         b = self.api.buffs()

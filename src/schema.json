@@ -11336,6 +11336,34 @@
       }
     ]
   },
+  "slot_templates_tables": {
+    "1": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "resource",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "resource",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
   "special_ability_phase_attribute_effects_tables": {
     "0": [
       {

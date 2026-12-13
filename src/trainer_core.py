@@ -17,7 +17,7 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.34.2'
+VERSION = '2.35.3'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
 ROOT = Path(__file__).parent
@@ -243,14 +243,29 @@ def parse_library_folders(vdf_text):
     return folders
 
 
-def _installdir_from_acf(acf_path):
+def _steam_manifest_fields(acf_path):
     try:
-        text = Path(acf_path).read_text(encoding='utf-8', errors='ignore')
-    except OSError:
+        text = Path(acf_path).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError):
+        return {}
+    return {key.lower(): val.replace('\\\\', '\\').strip()
+            for key, val in _VDF_KV_PATTERN.findall(text)}
+
+
+def steam_game_dir(path):
+    """Only allow direct launch for the selected Steam library's own WH3 install."""
+    if not path:
         return None
-    for key, val in _VDF_KV_PATTERN.findall(text):
-        if key == 'installdir' and val.strip():
-            return val.replace('\\\\', '\\').strip()
+    try:
+        game = game_path(path)
+    except (OSError, ValueError):
+        return None
+    common = game.parent
+    if common.name.lower() != 'common' or common.parent.name.lower() != 'steamapps':
+        return None
+    fields = _steam_manifest_fields(common.parent / f'appmanifest_{STEAM_APP_ID}.acf')
+    if fields.get('appid') == STEAM_APP_ID and fields.get('installdir', '').casefold() == game.name.casefold():
+        return game
     return None
 
 
@@ -357,7 +372,7 @@ def discover_game(default='', roots=None):
             except OSError:
                 pass
         acf = steamapps / f'appmanifest_{STEAM_APP_ID}.acf'
-        custom_dir = _installdir_from_acf(acf) if acf.is_file() else None
+        custom_dir = _steam_manifest_fields(acf).get('installdir') if acf.is_file() else None
         folder_names = ([custom_dir] if custom_dir and custom_dir != STEAM_FOLDER_NAME else []) + [STEAM_FOLDER_NAME]
         for folder in folder_names:
             for base in (steamapps / 'common' / folder, lib / 'common' / folder, lib / folder):

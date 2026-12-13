@@ -131,9 +131,15 @@ class TownTierTests(unittest.TestCase):
                         db[name] = encode(town.UP, version, kept)
             (data/'db.pack').write_bytes(write_pack(db))
             del db
+            from slot_expansion import CAMPAIGNS
+            for campaign in CAMPAIGNS:
+                path = Path('campaigns') / campaign / 'startpos.esf'
+                (data/path).parent.mkdir(parents=True)
+                shutil.copyfile(Path(GAME)/'data'/path, data/path)
             for addons in ({},dict.fromkeys(ADDON_KEYS, True)):
                 with self.subTest(addons=bool(addons)), patch('trainer_core.running', return_value=False):
-                    payload = prepare_payload(game, addons, package=game/'missing.pack')
+                    with patch('install_cache.user_data_dir', return_value=game/'profile'):
+                        payload = prepare_payload(game, addons, package=game/'missing.pack')
                     target = install(game, payload, history)
                     self.assertEqual(verify_game(game,target),payload)
                     status = detect_installed_mode(game)

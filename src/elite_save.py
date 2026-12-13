@@ -68,7 +68,7 @@ WIDTH = {1:1, 2:1, 3:2, 4:4, 5:8, 6:1, 7:2, 8:4, 9:8, 10:4, 11:8,
 
 
 class CampaignESF:
-    def __init__(self, data):
+    def __init__(self, data, root_name='CAMPAIGN_SAVE_GAME'):
         self.data = memoryview(data)
         check(len(data) >= 20 and data[:4] in (b'\xcb\xab\0\0', b'\xca\xab\0\0'), '不支持的战役存档格式')
         self.size_fmt = '<I' if data[0] == 0xcb else '<H'
@@ -91,6 +91,7 @@ class CampaignESF:
 
         self.names = [string(integer('<H'), 'utf-8') for _ in range(integer('<H'))]
         self.tables = {}
+        self.next_string_id = {}
         for tag, encoding, width in ((14, 'utf-16-le', 2), (15, 'utf-8', 1)):
             start = pos
             count = integer('<I')
@@ -104,7 +105,7 @@ class CampaignESF:
             self.tables[tag] = (start, pos, ids, {v:k for k,v in ids.items()}, [])
         self.tail = pos
         self.root = self._node(16, self.strings_start, None)
-        check(self.root.end == self.strings_start and self.root.name == 'CAMPAIGN_SAVE_GAME',
+        check(self.root.end == self.strings_start and self.root.name == root_name,
               '请选择单人战役存档')
         self.changed = {}
         self.branches = defaultdict(dict)
@@ -164,7 +165,11 @@ class CampaignESF:
     def string_field(self, text, tag=15):
         start, end, ids, reverse, added = self.tables[tag]
         if text not in reverse:
-            index = max(ids, default=-1) + 1
+            # New IDs are append-only. A large expansion can add thousands.
+            if tag not in self.next_string_id:
+                self.next_string_id[tag] = max(ids, default=-1) + 1
+            index = self.next_string_id[tag]
+            self.next_string_id[tag] += 1
             ids[index] = text
             reverse[text] = index
             raw = text.encode('utf-16-le' if tag == 14 else 'utf-8')
@@ -281,8 +286,8 @@ def seed_pool(doc, faction, keys):
     return len(missing)
 
 
-def unpack_campaign(blob):
-    outer = CampaignESF(blob)
+def unpack_campaign(blob, root_name='CAMPAIGN_SAVE_GAME'):
+    outer = CampaignESF(blob, root_name)
     compressed = outer.child(outer.root, 'COMPRESSED_DATA')
     stream, info = list(outer.children(compressed))
     size_node, props = list(outer.children(info))
@@ -302,7 +307,7 @@ def unpack_campaign(blob):
     if len(inner) == size + 1 and not decoder.eof and decoder.needs_input:
         inner = memoryview(inner)[:size]
     check(len(inner) == size, '存档解压长度不匹配')
-    return outer, CampaignESF(inner), stream, size_node, filters
+    return outer, CampaignESF(inner, root_name), stream, size_node, filters
 
 
 def compatible_save_copy(source, keys):

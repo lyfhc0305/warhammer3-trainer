@@ -59,6 +59,30 @@ class CompatibilityTests(unittest.TestCase):
         self.game.write(dict(self.TABLES, **updates))
         return check(self.game.path, self.pack)
 
+    def test_buff_recheck_on_patch_and_restored_optional_table(self):
+        scan = dict(enabled=False, reason='unsupported', ids=[], skipped=0)
+        manifest = make_manifest(self.game.path, self.TRACKED, trainer_core.VERSION, buff_scan=scan)
+        self.pack.write_bytes(write_pack({**MARKER, MANIFEST: manifest}))
+        self.assertTrue(check(self.game.path, self.pack).usable)
+        with patch('game_compat.steam_build', return_value='124'):
+            self.assertFalse(check(self.game.path, self.pack).usable)
+        self.assertFalse(self.changed(restored_tables=table(1)).usable)
+
+    def test_buff_history_from_legacy_through_pause_and_resume(self):
+        from ingame_installer import previous_buff_ids, buff_notes
+        self.game.pack(self.TRACKED, {r'script\campaign\mod\wh3pt_panel.lua':
+            b'["buffs"]={{["id"]="a_keep"},{["id"]="a_old"}},["build"]={},["id"]="a_ignore"'})
+        for enabled in (False, True):
+            scan = dict(enabled=enabled, ids=['a_keep', 'a_new'] if enabled else [], skipped=2, filtered=0)
+            manifest = make_manifest(self.game.path, self.TRACKED, trainer_core.VERSION, buff_scan=scan)
+            with patch('ingame_installer._prepare_payload', return_value=write_pack({**MARKER, MANIFEST: manifest})):
+                self.pack.write_bytes(prepare_payload(self.game.path))
+            self.assertTrue(check(self.game.path, self.pack).usable)
+            if not enabled:
+                self.assertEqual(previous_buff_ids(self.pack), {'a_keep', 'a_old'})
+        notes = buff_notes(read_manifest(self.pack)['buff_scan'])
+        self.assertIn('新增 1，移除 1，异常跳过 2', notes[0])
+
     def test_unchanged_game_is_current(self):
         status = check(self.game.path, self.pack)
         self.assertEqual(status.state, 'current')
@@ -111,9 +135,19 @@ class CompatibilityTests(unittest.TestCase):
         self.game.pack(self.TRACKED, version='1.0.0', addons=addon_record(['building']))
         status = detect_installed_mode(self.game.path)
         self.assertEqual(status.kind, 'info')
-        self.assertIn(trainer_core.VERSION, status.title)
+        self.assertIn(trainer_core.VERSION, status.desc)
         self.assertIn('1.0.0', status.desc)
-        self.assertEqual(status.addons['enabled'], ['building'])  # an update keeps the modules
+        self.assertEqual(status.addons['enabled'], [])
+
+    def test_installer_retains_only_supported_switches_from_mixed_pack(self):
+        record = addon_record(['building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply', 'town_tiers'],
+                              {'cap_value': 62, 'agent_ai_value': 80, 'siege_supply_value': 13})
+        self.game.pack(self.TRACKED, version='2.34.3', addons=record)
+        status = detect_installed_mode(self.game.path)
+        self.assertEqual(status.kind, 'info')
+        self.assertIn('移除', status.desc)
+        self.assertEqual(status.addons, {'enabled': ['cap', 'agent_ai', 'town_tiers'],
+                                        'values': {'cap_value': 62.0, 'agent_ai_value': 80.0}})
 
     def test_installer_flags_packs_from_before_manifests(self):
         self.pack.write_bytes(write_pack(MARKER))
@@ -153,12 +187,12 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIsNone(manifest_addons({'addons': 'cap'}))
 
     def test_installer_names_the_installed_modules(self):
-        self.game.pack(self.TRACKED, addons=addon_record(['shop', 'cap'], {'cap_value': 50}))
+        self.game.pack(self.TRACKED, addons=addon_record(['town_tiers', 'cap'], {'cap_value': 50}))
         status = detect_installed_mode(self.game.path)
         self.assertEqual((status.kind, status.title), ('ok', '已安装 · 含 2 个附加模块'))
         self.assertIn('全局战斗回血上限（50 倍）', status.desc)
-        self.assertIn('基斯里夫祈祷神器奖励', status.desc)
-        self.assertEqual(status.addons, {'enabled': ['cap', 'shop'], 'values': {'cap_value': 50.0}})
+        self.assertIn('小城升至五级', status.desc)
+        self.assertEqual(status.addons, {'enabled': ['cap', 'town_tiers'], 'values': {'cap_value': 50.0}})
         self.game.pack(self.TRACKED, addons=addon_record([]))
         status = detect_installed_mode(self.game.path)
         self.assertEqual((status.kind, status.title), ('ok', '已安装 · 纯净面板'))
@@ -213,7 +247,14 @@ class PreparePayloadTests(unittest.TestCase):
         self.assertEqual(rebuild.call_args.args[0], self.game.path)
         verify.assert_called_once_with(self.game.path, b'rebuilt')
 
-    def test_addons_always_rebuild(self):
+    def test_retired_addons_cannot_reach_the_installer_build(self):
+        retired = dict.fromkeys(('building', 'shop', 'ballistic', 'friendly_fire', 'siege_supply'), True)
+        retired['siege_supply_value'] = 9
+        self.assertEqual(self.run_prepare(retired)[0], self.pack)
+        _, rebuild, _ = self.run_prepare(dict(retired, agent_ai=True, agent_ai_value=42, cap=False, cap_value=55))
+        self.assertEqual(rebuild.call_args.kwargs['addons'], {'agent_ai': True, 'agent_ai_value': 42})
+
+    def test_addons_rebuild_without_a_verified_cache(self):
         self.assertEqual(self.run_prepare({'cap': True})[0], b'rebuilt')
 
     def test_version_mismatched_or_addon_tainted_bundle_rebuilds_and_data_subdir_normalizes(self):

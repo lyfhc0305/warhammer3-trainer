@@ -13,7 +13,6 @@ import math
 import os
 import struct
 import zlib
-from pathlib import Path
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -744,17 +743,18 @@ class AddonGrid(tk.Frame):
     label, unit, step, minimum, maximum and width. The field follows its switch.
     """
 
-    def __init__(self, parent, specs, variables, columns=2, values=None):
+    def __init__(self, parent, specs, variables, columns=2, values=None, owners=None):
         super().__init__(parent, bg=bg_of(parent))
         self.fields = {}
         values = values or {}
         for idx, (key, title, desc) in enumerate(specs):
             r, c = divmod(idx, columns)
             cell = tk.Frame(self, bg=bg_of(parent), padx=px(4), pady=px(8))
-            cell.grid(row=r, column=c, sticky='nsew', padx=(0 if c == 0 else px(18), 0))
+            span = columns if c == 0 and idx == len(specs) - 1 else 1
+            cell.grid(row=r, column=c, columnspan=span, sticky='nsew', padx=(0 if c == 0 else px(18), 0))
             Switch(cell, variables[key]).pack(side='left', anchor='n', pady=(px(1), 0))
             text = tk.Frame(cell, bg=bg_of(parent))
-            text.pack(side='left', fill='x', expand=True, padx=(px(12), 0))
+            text.pack(side='left', anchor='n', fill='x', expand=True, padx=(px(12), 0))
             title_lbl = tk.Label(text, text=title, font=font(self, 'body_b'), bg=bg_of(parent), fg=THEME['ink'], anchor='w', cursor='hand2')
             title_lbl.pack(anchor='w')
             title_lbl.bind('<Button-1>', lambda _e, v=variables[key]: v.set(not v.get()))
@@ -762,8 +762,9 @@ class AddonGrid(tk.Frame):
                                 anchor='w', justify='left', wraplength=px(260))
             desc_lbl.pack(anchor='w', fill='x', pady=(px(2), 0))
             text.bind('<Configure>', lambda e, l=desc_lbl: l.configure(wraplength=max(px(120), e.width - px(4))))
-            if key in values:
-                var, spec = values[key]
+            for field_key, (var, spec) in values.items():
+                if (owners or {}).get(field_key, field_key) != key:
+                    continue
                 row = tk.Frame(text, bg=bg_of(parent))
                 row.pack(anchor='w', pady=(px(6), 0))
                 tk.Label(row, text=spec.label, font=font(self, 'sm'), bg=bg_of(parent), fg=THEME['muted']).pack(
@@ -771,25 +772,12 @@ class AddonGrid(tk.Frame):
                 field = NumberField(row, var, unit=spec.unit, width=spec.width, step=spec.step,
                                     minimum=spec.minimum, maximum=spec.maximum)
                 field.pack(side='left')
-                self.fields[key] = field
+                self.fields[field_key] = field
                 switch = variables[key]
                 switch.trace_add('write', lambda *_, f=field, v=switch: f.set_enabled(bool(v.get())))
                 field.set_enabled(bool(switch.get()))
         for c in range(columns):
             self.columnconfigure(c, weight=1, uniform='addons')
-
-
-def launch_game_or_dir(game_dir):
-    """Launch Warhammer3.exe if available, or open the game directory."""
-    p = Path(game_dir)
-    exe = p / 'Warhammer3.exe'
-    if exe.is_file() and os.name == 'nt':
-        os.startfile(exe.resolve(), cwd=str(p.resolve()))
-        return True
-    if p.is_dir() and os.name == 'nt':
-        os.startfile(p)
-        return True
-    return False
 
 
 def center_window(win, width, height):

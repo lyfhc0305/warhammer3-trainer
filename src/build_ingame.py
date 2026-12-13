@@ -8,7 +8,7 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 import zlib
-from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, validate_value
+from attributes import ATTRIBUTES, NEGATIVE, PANEL_SCOPES, SCOPE_CORRECTIONS, panel_agent_ai_rows, templates, validate_value
 from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, build, sha, atomic_write, PACK_NAME
 from trainer_core import MARKER, MARKER_FILE, allocate_ability_id, native_ability_ids
 from database import encode, decode, table_version
@@ -516,14 +516,18 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     local_dir = Path(local_dir) if local_dir else REFERENCE
     files, catalog, warnings, enabled_addons, addon_values = {}, [], [], [], {}
     refs = templates(local_dir, warnings)
+    missing = [spec[0] for key, spec in ATTRIBUTES.items()
+               if key not in refs and (spec[2] or (addons and addons.get(key)))]
+    if missing:
+        warnings.append('属性参考包缺失或无法读取，已使用内置数据：' + '、'.join(missing))
     for key, spec in ATTRIBUTES.items():
         label, effect, human, category, maximum, default, unit = spec
         # AI faction-wide changes require separate targeting; never apply them to the player.
         if not human:
             continue
-        rows = refs[key][1]
+        scope = refs[key][1][0]['effect_scope'] if key in refs else PANEL_SCOPES[key]
         catalog.append(dict(
-            id=key, label=label, effect=effect, scope=SCOPE_CORRECTIONS.get(key, rows[0]['effect_scope']),
+            id=key, label=label, effect=effect, scope=SCOPE_CORRECTIONS.get(key, scope),
             group='部队' if category == '部队属性' else '战役', max=maximum,
             default=default, step=1 if key == 'recruitment' else 5,
             integer=key == 'recruitment', sign=-1 if key in NEGATIVE else 1, unit=unit,
@@ -727,10 +731,10 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
             val = float(addons.get('agent_ai_value', ATTRIBUTES['agent_ai'][5]))
             validate_value('agent_ai', val)
             addon_values['agent_ai_value'] = val
-            if 'agent_ai' not in refs:
-                raise ValueError('缺少敌方间谍减益参考包')
-            _, ai_rows = refs['agent_ai']
-            edited = [dict(r, effect_value=-val) for r in ai_rows if not r['human']]
+            if 'agent_ai' in refs:
+                edited = [dict(r, effect_value=-val) for r in refs['agent_ai'][1] if not r['human']]
+            else:
+                edited = panel_agent_ai_rows(val)
             files['db\\campaign_difficulty_handicap_effects_tables\\wh3pt_agent_ai'] = encode(
                 'campaign_difficulty_handicap_effects_tables',
                 table_version(game, 'campaign_difficulty_handicap_effects_tables'), edited
@@ -748,15 +752,32 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
     import special_buffs
     strategic = strategic_catalog(game)
-    strategic['buffs'] = special_buffs.generate(game, ability_tables, occupied_ids, files)
+    strategic['buffs'], buff_scan = special_buffs.scan(game, ability_tables, occupied_ids, files)
+    if not buff_scan['enabled']:
+        warnings.append('特殊 Buff 暂停，原有选择已保留。' + buff_scan['reason'])
+    elif buff_scan['skipped']:
+        warnings.append(f"特殊 Buff 跳过 {buff_scan['skipped']} 项异常记录")
     from town_tiers_addon import SOURCE_TABLES as TOWN_TABLES, town_tier_entries
     town_files, strategic['town_tiers'] = town_tier_entries(game)
     skipped_towns = strategic['town_tiers']['skipped']
     warnings.extend(f'已跳过小城路线 {chain}：{reason}' for chain, reason in sorted(skipped_towns.items()))
     # Keep supported records for old saves even when new construction is disabled.
+    startpos = None
+    if addons and addons.get('slots'):
+        from slot_buildings import building_files
+        from slot_expansion import targets, start_positions
+        capital, minor = targets(addons.get('capital_slots', 10), addons.get('minor_slots', 6))
+        slot_files, locks = building_files(game, capital, minor, strategic['town_tiers']['routes'], town_files)
+        maps, startpos = start_positions(game, capital, minor)
+        files.update(maps)
+        files.update(slot_files)
+        strategic['slot_locks'] = locks
+        addon_values.update(capital_slots=capital, minor_slots=minor)
     files.update(town_files)
     if addons and addons.get('town_tiers') and strategic['town_tiers']['locks']:
         enabled_addons.append('town_tiers')
+    if startpos:
+        enabled_addons.append('slots')
     from ancillary_data import SOURCE_TABLES as ANCILLARY_TABLES, ancillary_catalog, native_ancillary_files
     strategic['ancillaries'] = ancillary_catalog(game)
     from income_data import SOURCE_TABLES as INCOME_TABLES, native_income_files
@@ -774,16 +795,22 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     files['wh3pt_mode.txt'] = b'ingame-v2'
     check_startup_tables(files)
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
+    if buff_scan["enabled"]:
+        shipped.update(special_buffs.SOURCE_TABLES)
     files[MANIFEST] = make_manifest(
-        game, shipped | special_buffs.SOURCE_TABLES | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
-        VERSION, addon_record(enabled_addons, addon_values), skipped_towns=skipped_towns,
+        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
+        VERSION, addon_record(enabled_addons, addon_values), skipped_towns=skipped_towns, buff_scan=buff_scan,
     )
+    if startpos:
+        manifest = json.loads(files[MANIFEST])
+        manifest['startpos'] = startpos
+        files[MANIFEST] = json.dumps(manifest).encode()
     seal_manifest(files)
     payload = write_pack(files)
     report = dict(
         mode='ingame-v2', features=catalog, addons=enabled_addons, addon_values=addon_values, sha256=sha(payload),
         strategic_counts={k: len(v) for k, v in strategic.items()},
-        warnings=warnings, validation='Offline only; native UI and game effects require in-game verification',
+        warnings=warnings, buff_scan=buff_scan, validation='Offline only; native UI and game effects require in-game verification',
     )
     return payload, report
 
@@ -802,7 +829,7 @@ def rebuild_ui_only(pack_path):
     battle_path = 'script\\battle\\mod\\wh3pt_battle.lua'
     prefix = b'local BUFF_DATA = '
     buff_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(prefix)), None)
-    if not buff_line or b'["native_phases"]' not in buff_line or '["buffs"]' not in catalog_line:
+    if not buff_line or (b'["native_phases"]' not in buff_line and buff_line != prefix + b'{}') or '["buffs"]' not in catalog_line:
         raise ValueError('旧包没有特殊 Buff 去重数据，请完整重建 Pack')
     for name in [n for n in files if n.startswith('ui\\wh3pt\\')]:
         del files[name]

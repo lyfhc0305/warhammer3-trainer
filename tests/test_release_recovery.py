@@ -125,9 +125,9 @@ class RecoveryTests(unittest.TestCase):
 
     def test_settings_failure_finishes_deploy_and_strings_parse_as_booleans(self):
         file = self.root / 'settings.json'
-        file.write_text('{"addons":{"shop":"false","cap":"true","building":"0","ballistic":1}}')
+        file.write_text('{"addons":{"agent_ai":"false","cap":"true","building":"0","ballistic":1,"town_tiers":1}}')
         selected = ui.load_settings(file)['addons']
-        self.assertEqual({k for k, v in selected.items() if v}, {'cap', 'ballistic'})
+        self.assertEqual(selected, {'cap': True, 'agent_ai': False, 'town_tiers': True, 'slots': False})
         view = self.view()
         with patch.object(ui, 'save_settings', side_effect=PermissionError('read-only')):
             ui.Installer._finish_deploy(view, str(self.game.path), self.target, saved=({}, {}))
