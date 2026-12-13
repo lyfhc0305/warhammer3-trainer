@@ -23,6 +23,8 @@ local function new_battle_trainer(manager)
     -- player's own choice wins once made, and is kept like the hotkey.
     local FREE_FIRE_SETTING = 'wh3pt_general_free_fire'
     local free_fire = GENERAL_DATA.friendly_fire_off == true
+    -- Receiver-side attribute only. Never set invulnerable or the enemy flag.
+    local shield = {key='invulnerable_to_effects_ally', on=false, changed={}}
     local controllers = {}
     local tracked, panel, launcher, status_ui, mode_ui = {}, nil, nil, nil, nil
     local ui = {tips={}, meta={}}
@@ -209,9 +211,62 @@ local function new_battle_trainer(manager)
         if ui.sec_ai then ui.sec_ai:SetState(lit and 'accent_sm' or 'section') end
     end
     local function sync_magic_card()
-        local lit = magic_on or cooldown_on or silence_on or free_fire
+        if ui.shield then
+            local pending = not shield.on and next(shield.changed) ~= nil
+            local state = pending and '待恢复' or (shield.on and '开' or '关')
+            fit_text(ui.shield, (pending and '友伤防护：' or '友伤防护（试验）：') .. state, pending and 'danger' or (shield.on and 'enabled' or 'active'))
+        end
+        local lit = magic_on or cooldown_on or silence_on or free_fire or shield.on
         if ui.card_magic then ui.card_magic:SetState(lit and 'enabled' or 'active') end
         if ui.sec_magic then ui.sec_magic:SetState(lit and 'accent_sm' or 'section') end
+    end
+    -- Reacquire handles each pass. Keep only changes made by this battle.
+    function shield.sync()
+        local found, count, failed = {}, 0, 0
+        local armies = manager:get_player_alliance():armies()
+        for a = 1, armies:count() do
+            local list = armies:item(a):units()
+            for i = 1, list:count() do
+                local u = list:item(i)
+                local id = u:unique_ui_id()
+                found[id] = true
+                local protect = shield.on and (u:is_player_controlled() or (general.owns(u) and general.managed(id)))
+                if protect or shield.changed[id] then
+                    local ok = pcall(function()
+                        local prior = u:has_attribute(shield.key)
+                        assert(type(prior) == 'boolean')
+                        if prior ~= protect then
+                            if protect then shield.changed[id] = true end
+                            u:set_stat_attribute(shield.key, protect)
+                            assert(u:has_attribute(shield.key) == protect)
+                        end
+                        if not protect then shield.changed[id] = nil end
+                    end)
+                    if not ok then failed = failed + 1
+                    elseif protect then count = count + 1 end
+                end
+            end
+        end
+        for id in pairs(shield.changed) do
+            if not found[id] then shield.changed[id] = nil end
+        end
+        return count, failed
+    end
+    function shield.update(clicked)
+        if clicked then shield.on = not shield.on and not next(shield.changed) end
+        local ok, count, failed = pcall(shield.sync)
+        if not ok or failed > 0 or (clicked and shield.on and count == 0) then
+            shield.on = false
+            pcall(shield.sync)
+            report(next(shield.changed) and '友伤防护恢复失败，请再点一次重试' or '友伤防护未通过回读，已停用', 'danger')
+        elseif clicked then
+            if GENERAL_DATA.friendly_fire_off then
+                report((shield.on and '防护开' or '防护关') .. '，全局弹道或友伤模块仍影响双方', 'busy')
+            else
+                report(shield.on and ('我方 ' .. count .. ' 队属性已确认，防护范围待实测') or '本场友伤防护已关闭')
+            end
+        end
+        sync_magic_card()
     end
     local function player_supplies()
         local total, found = 0, false
@@ -702,6 +757,7 @@ local function new_battle_trainer(manager)
             return
         end
         if action == 'general_pick' then return toggle_selected() end
+        if action == 'shield' then return shield.update(true) end
         if action == 'general_fire' then
             free_fire = not free_fire
             pcall(function() core:svr_save_registry_string(FREE_FIRE_SETTING, free_fire and 'on' or 'off') end)
@@ -967,7 +1023,9 @@ local function new_battle_trainer(manager)
 
         -- Section 2: Magic & Suppression
         ui.card_magic = make(panel, 'card_magic', 'card', 8, 136, 352, 86, '', 'active')
-        ui.sec_magic = make(panel, 'sec_magic', 'label', 14, 140, 340, 18, '法术与压制', 'section', 12)
+        ui.sec_magic = make(panel, 'sec_magic', 'label', 14, 140, 166, 18, '法术与防护', 'section', 12)
+        ui.shield = make(panel, 'shield', 'button', 188, 138, 166, 20, '', 'active', 12)
+        set_help(ui.shield, '仅本场为玩家部队设置友方效果伤害免疫属性，含后加入的玩家部队。弹丸、爆炸和漩涡的覆盖待实测。不会保护 AI 盟军或敌军。安装器全局友伤及旧弹道模块仍独立生效。')
         magic_ui = make(panel, 'magic', 'button', 14, 160, 166, 26, '', 'active', 12)
         cooldown_ui = make(panel, 'cooldown', 'button', 188, 160, 166, 26, '', 'active', 12)
         silence_ui = make(panel, 'silence', 'button', 14, 190, 166, 26, '', 'active', 12)
@@ -1043,6 +1101,7 @@ local function new_battle_trainer(manager)
                 or c.string == 'wh3pt_battle_mode' or c.string == 'wh3pt_battle_revive'
                 or c.string == 'wh3pt_battle_heal' or c.string == 'wh3pt_battle_ammo'
                 or c.string == 'wh3pt_battle_magic' or c.string == 'wh3pt_battle_cooldown'
+                or c.string == 'wh3pt_battle_shield'
                 or c.string == 'wh3pt_battle_silence' or c.string == 'wh3pt_battle_general'
                 or c.string == 'wh3pt_battle_doctrine' or c.string == 'wh3pt_battle_general_pick'
                 or c.string == 'wh3pt_battle_general_key' or c.string == 'wh3pt_battle_general_fire'
@@ -1090,6 +1149,7 @@ local function new_battle_trainer(manager)
             guard(function() api.tick(final_phase) end)
             guard(api.fatigue_tick)
             guard(api.silence_tick)
+            if shield.on and allowed() then guard(shield.update) end
         end, 1000, 'wh3pt_battle_revival')
         manager:repeat_callback(function() guard(api.magic_tick) end, 100, 'wh3pt_battle_magic')
         manager:repeat_callback(function() guard(api.general_tick) end, GENERAL_TUNE.tick, 'wh3pt_battle_general')
@@ -1104,6 +1164,8 @@ local function new_battle_trainer(manager)
             guard(function() api.tick(true) end)
         end)
         manager:register_phase_change_callback('Complete', function()
+            shield.on = false
+            if next(shield.changed) then guard(shield.sync) end
             stopped = true
             manager:remove_process('wh3pt_battle_revival')
             manager:remove_process('wh3pt_battle_magic')

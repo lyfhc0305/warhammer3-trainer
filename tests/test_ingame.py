@@ -29,8 +29,13 @@ class InGameTests(unittest.TestCase):
                 raise AssertionError('生成的面板包回读不一致')
 
     def setUp(self):
+        self.new_campaign()
+
+    def new_campaign(self, registry=None):
         self.lua=LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute((ROOT/'tests/runtime_mock.lua').read_text(encoding='utf-8'))
+        if registry is not None:
+            self.lua.globals().registry = self.lua.table_from(registry)
         self.lua.execute("""common = {get_context_value = function(kind, key, property)
             if kind == 'CcoMainUnitRecord' and property == 'IsOwned' then return true end
         end}""")
@@ -109,6 +114,278 @@ class InGameTests(unittest.TestCase):
 
     def native_flush(self):
         self.g.flush(); self.g.flush()
+
+    def test_profile_new_campaign_switches_battle_drafts_undo_and_no_commands(self):
+        def enter(key, value):
+            widget = self.g.widgets['wh3pt_' + key]
+            widget.SetStateText(widget, value)
+
+        self.strategic_fixture()
+        self.api.click('open')
+        self.assertEqual(self.g.widgets.wh3pt_profile_save.text, '保存配置')
+        self.assertEqual(self.g.widgets.wh3pt_profile_load.text, '一键加载')
+        enter('home_resource_value', '77123')
+        self.api.click('tab_内政')
+        enter('cinput_treasury', '88123')
+        enter('cinput_auto_upgrade', '12500')
+        self.api.click('cmd_auto_upgrade')
+        self.api.apply('income', True, '275')
+        self.drain_income()
+        self.api.click('tab_军队')
+        enter('cinput_xp_all', '99123')
+        self.api.click('cmd_auto_skills')
+        self.api.click('tab_战斗')
+        self.api.apply('attack', True, '44.5')
+        self.api.apply('healing', True, '2')
+        self.api.apply('battle_general', True, '1')
+        enter('input_attack', '55')
+        enter('input_ward', '67')
+        self.api.click('tab_总览')
+        self.api.click('profile_save')
+        self.assertIn('已保存配置', self.api.model.status)
+        saved = dict(self.g.registry.items())
+        record = ''.join(saved.values())
+        for excluded in ('77123', '88123', '99123', 'treasury', 'xp_all', 'resource', 'skill_points', 'fav.'):
+            self.assertNotIn(excluded, record)
+        self.assertFalse(list(self.g.stale_ui_calls.values()))
+
+        # Only the persistent game registry crosses the Lua session boundary.
+        self.new_campaign(saved)
+        self.strategic_fixture()
+        self.assertIsNone(self.api.snapshot().features.attack)
+        self.api.click('open')
+        enter('home_resource_value', '555')
+        self.api.click('tab_内政')
+        enter('cinput_treasury', '65432')
+        self.api.click('tab_军队')
+        enter('cinput_xp_all', '4231')
+        self.api.click('tab_战斗')
+        self.api.apply('revive', True, '4')
+        enter('input_ward', '26')
+        self.api.click('tab_总览')
+        self.api.click('profile_load')
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error, self.api.model.status)
+        snap = self.api.snapshot()
+        self.assertEqual((snap.features.attack, snap.features.healing, snap.features.revive,
+                          snap.features.battle_general, snap.features.ward, snap.features.income),
+                         (44.5, 2, None, 1, None, 275))
+        self.assertFalse(snap.town_tiers)
+        self.assertTrue(snap.auto_skills and snap.auto_upgrade)
+        self.assertEqual(snap.auto_upgrade_reserve, 12500)
+        self.assertEqual(self.g.widgets.wh3pt_home_resource_value.text, '555')
+        self.assertEqual((self.g.resource_value, self.g.treasury_balance), (20, 5000))
+        self.assertFalse(list(self.g.character_xp.items()))
+        self.api.click('tab_内政')
+        self.assertEqual(self.g.widgets.wh3pt_cinput_treasury.text, '65432')
+        self.api.click('tab_军队')
+        self.assertEqual(self.g.widgets.wh3pt_cinput_xp_all.text, '4231')
+        self.api.click('tab_战斗')
+        self.assertEqual(self.g.widgets.wh3pt_input_attack.text, '55')
+        self.assertEqual(self.g.widgets.wh3pt_input_ward.text, '67')
+        self.api.click('undo')
+        self.drain_income()
+        self.assertEqual(self.api.snapshot().features.revive, 4)
+        self.assertIsNone(self.api.snapshot().features.attack)
+        self.assertFalse(self.api.snapshot().auto_upgrade)
+        self.assertEqual(self.g.widgets.wh3pt_input_ward.text, '26')
+        self.assertEqual(dict(self.g.registry.items()), saved)
+
+    def test_profile_elite_custom_selection_follows_units_across_cultures(self):
+        self.strategic_fixture()
+        faction = self.g.cm.get_faction(self.g.cm, 'player')
+        own = next(i for i, d in self.api.strategic.units.items() if self.api.regiment_belongs(d, faction))
+        cross = next(i for i, d in self.api.strategic.units.items() if '_tmb_' in d.id)
+        self.api.native_select(own)
+        self.native_flush()
+        self.api.native_select(cross)
+        self.native_flush()
+        self.api.click('open')
+        self.api.click('profile_save')
+        expected = {self.api.strategic.units[i].native_key for i in (own, cross)}
+        self.new_campaign(dict(self.g.registry.items()))
+        self.lua.execute("local f=cm:get_faction('player'); function f:subculture() return 'wh_main_sc_dwf_dwarfs' end")
+        self.api.click('open')
+        self.api.click('profile_load')
+        self.native_flush()
+        self.assertTrue(self.api.model.native_enabled)
+        self.assertEqual({k for k, v in self.g.native_pool.items() if v.count == 20}, expected)
+        self.api.click('undo')
+        self.native_flush()
+        self.assertFalse(self.api.model.native_enabled)
+        self.assertFalse(any(v.count for v in self.g.native_pool.values()))
+
+    def test_profile_replacement_reload_and_rejected_game_effect(self):
+        self.api.click('open')
+        self.api.click('profile_save')
+        self.api.apply('order', True, '80')
+        self.g.flush()
+        self.api.apply('attack', True, '55')
+        self.api.click('tab_战斗')
+        self.api.click('plus_attack')
+        self.api.click('tab_总览')
+        self.api.click('profile_save')
+        self.assertTrue(self.g.registry.wh3pt_profile_v1.startswith('b:'))
+        self.new_campaign(dict(self.g.registry.items()))
+        self.api.click('open')
+        self.g.ignore_apply = True
+        self.api.click('profile_load')
+        self.g.flush()
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('回读不一致', self.api.model.status)
+        self.assertFalse(self.api.model.busy)
+        self.api.click('undo')
+        self.g.flush()
+        self.assertIsNone(self.api.snapshot().features.attack)
+        self.g.ignore_apply = False
+        self.api.click('profile_load')
+        self.g.flush()
+        self.api.start()
+        self.api.click('tab_战斗')
+        self.assertEqual(self.api.snapshot().features.order, 80)
+        self.assertEqual(self.api.snapshot().features.attack, 55)
+        self.assertEqual(self.g.widgets.wh3pt_input_attack.text, '60')
+        self.api.click('apply_attack')
+        self.api.start()
+        self.assertEqual(self.api.snapshot().features.attack, 60)
+        self.assertIsNone(self.g.saved.wh3pt_player_attack_profile_input)
+
+    def test_profile_revert_and_apply_clear_drafts_across_reinitialisation(self):
+        click = self.api.click
+        click('open')
+        self.api.apply('attack', True, '55')
+        click('tab_战斗')
+        click('plus_attack')
+        click('tab_内政')
+        click('cmd_auto_upgrade')
+        click('cplus_auto_upgrade')
+        click('tab_总览')
+        click('profile_save')
+        for apply in (False, True):
+            click('profile_load')
+            self.drain_income()
+            self.assertEqual(self.g.saved.wh3pt_player_attack_profile_input, '60')
+            self.assertEqual(self.g.saved.wh3pt_player_auto_upgrade_profile_input, '1000')
+            click('tab_战斗')
+            if apply:
+                click('plus_attack')
+            click('apply_attack' if apply else 'revert_attack')
+            click('tab_内政')
+            if apply:
+                click('cplus_auto_upgrade')
+            click('capply_auto_upgrade' if apply else 'crevert_auto_upgrade')
+            self.assertIsNone(self.g.saved.wh3pt_player_attack_profile_input)
+            self.assertIsNone(self.g.saved.wh3pt_player_auto_upgrade_profile_input)
+            self.api.start()
+            click('tab_战斗')
+            self.assertEqual(self.g.widgets.wh3pt_input_attack.text, '65' if apply else '55')
+            click('tab_内政')
+            self.assertEqual(self.g.widgets.wh3pt_cinput_auto_upgrade.text, '2000' if apply else '0')
+            click('tab_总览')
+
+    def test_profile_income_disable_failure_is_visible_and_retryable(self):
+        click = self.api.click
+        click('open')
+        click('profile_save')
+        self.api.apply('income', True, '275')
+        self.drain_income()
+        self.g.ignore_remove = True
+        click('profile_load')
+        self.drain_income()
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('收入效果未移除', self.api.model.status)
+        self.assertEqual(self.api.snapshot().features.income, 275)
+        self.assertIsNotNone(self.g.bundles.wh3pt_income)
+        self.g.ignore_remove = False
+        click('profile_load')
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertIsNone(self.api.snapshot().features.income)
+        self.assertIsNone(self.g.bundles.wh3pt_income)
+
+    def test_unreadable_residual_income_does_not_hide_the_clear_button(self):
+        self.api.click('open')
+        self.api.apply('income', True, '100')
+        self.drain_income()
+        self.g.ignore_remove = True
+        self.api.apply('income', False, None)
+        self.g.bundles.wh3pt_income.entries = self.lua.table()
+        self.drain_income()
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('待核实', self.g.widgets.wh3pt_income_open.text)
+        self.g.ignore_remove = False
+        self.api.clear()
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertIsNone(self.g.bundles.wh3pt_income)
+
+    def test_undo_income_failure_and_reload_honour_off_preference(self):
+        self.api.click('open')
+        self.api.apply('income', True, '275')
+        self.drain_income()
+        self.api.click('profile_save')
+        self.api.apply('income', False, None)
+        self.drain_income()
+        self.api.click('profile_load')
+        self.drain_income()
+        self.g.ignore_remove = True
+        self.api.click('undo')
+        self.drain_income()
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('收入效果未移除', self.api.model.status)
+        self.assertFalse(self.g.saved.wh3pt_player_income_enabled)
+        self.assertIsNotNone(self.g.bundles.wh3pt_income)
+        self.g.ignore_remove = False
+        self.api.start()
+        self.drain_income()
+        self.assertIsNone(self.g.bundles.wh3pt_income)
+        self.assertEqual(self.api.income.read(), (False, None))
+
+    def test_profile_all_elites_follow_new_faction_and_respect_ownership(self):
+        self.strategic_fixture()
+        self.api.native_toggle(True)
+        self.native_flush()
+        self.api.click('open')
+        self.api.click('profile_save')
+        self.new_campaign(dict(self.g.registry.items()))
+        self.lua.execute("local f=cm:get_faction('player'); function f:subculture() return 'wh_main_sc_dwf_dwarfs' end")
+        faction = self.g.cm.get_faction(self.g.cm, 'player')
+        own = [d for d in self.api.strategic.units.values() if self.api.regiment_belongs(d, faction)]
+        self.assertGreater(len(own), 1)
+        self.g.unowned = own[0].id
+        self.lua.execute("function common.get_context_value(kind, id, prop) return id ~= unowned end")
+        self.api.click('open')
+        self.api.click('profile_load')
+        self.native_flush()
+        self.assertEqual({k for k, v in self.g.native_pool.items() if v.count == 20},
+                         {d.native_key for d in own[1:]})
+
+    def test_profile_invalid_and_failed_writes_preserve_last_good_settings(self):
+        self.api.click('open')
+        self.api.click('profile_load')
+        self.assertIn('未找到配置', self.api.model.status)
+        self.api.apply('attack', True, '55')
+        self.api.click('profile_save')
+        header = self.g.registry.wh3pt_profile_v1
+        self.assertTrue(header)
+        self.api.click('tab_战斗')
+        self.g.widgets.wh3pt_input_attack.SetStateText(self.g.widgets.wh3pt_input_attack, '99999')
+        self.api.click('tab_总览')
+        self.api.click('profile_save')
+        self.assertTrue(self.api.model.status_error)
+        self.assertEqual(self.g.registry.wh3pt_profile_v1, header)
+        self.api.apply('attack', True, '88')
+        self.lua.execute("function core:svr_save_registry_string(k,v) registry[k]=v:sub(1,16) end")
+        self.api.click('profile_save')
+        self.assertIn('写入失败', self.api.model.status)
+        self.api.click('profile_load')
+        self.g.flush()
+        self.assertEqual(self.api.snapshot().features.attack, 55)
+        self.api.apply('attack', True, '42')
+        self.g.registry.wh3pt_profile_v1a1 = 'truncated'
+        self.api.click('profile_load')
+        self.assertTrue(self.api.model.status_error)
+        self.assertEqual(self.api.snapshot().features.attack, 42)
 
     def test_native_pool_toggle_refill_cross_faction_and_disable(self):
         self.strategic_fixture()
@@ -1574,6 +1851,264 @@ class InGameTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, '无法识别'):
             self.api.read(self.feature('recruit_time'))
 
+    def test_installer_town_pack_applies_across_campaigns_and_profile_load(self):
+        from build_ingame import rebuild_ui_only
+        self.api.click('open')
+        self.api.click('profile_save')
+        registry = dict(self.g.registry.items())
+        payload, report = build_ingame(addons={'town_tiers': True})
+        self.assertEqual(report['addons'], ['town_tiers'])
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / 'town.pack'
+            for _ in range(2):
+                pack.write_bytes(payload)
+                self.assertEqual(verify_game(GAME, pack), payload)
+                self.assertEqual(manifest_addons(read_manifest(pack))['enabled'], ['town_tiers'])
+                self.files = read_pack(pack)
+                self.new_campaign(registry)
+                self.assertTrue(self.api.snapshot().town_tiers)
+                self.api.click('open')
+                self.api.click('profile_load')
+                self.drain_income()
+                self.assertFalse(self.api.model.status_error)
+                self.assertTrue(self.api.snapshot().town_tiers)
+                self.api.click('tab_内政')
+                self.assertIsNone(self.g.widgets.wh3pt_cmd_town_tiers)
+                payload = rebuild_ui_only(pack)
+
+    def test_installed_town_locks_same_culture_ai_and_survives_reload_clear_undo(self):
+        self.lua.execute("""
+            local player = cm:get_faction('player')
+            function player:culture() return 'wh_main_emp_empire' end
+            function ai_town_owner(key, culture)
+                return {name=function() return key end, is_null_interface=function() return false end,
+                    is_human=function() return false end, culture=function() return culture end}
+            end
+            world_factions = {player, ai_town_owner('same', player:culture()),
+                ai_town_owner('other', 'wh_dlc05_wef_wood_elves')}
+            building_locks={player={wh_main_emp_wizards_1='native'},same={wh_main_emp_wizards_1='native'}}
+            local unlock=cm.remove_event_restricted_building_record_for_faction
+            function cm:remove_event_restricted_building_record_for_faction(k,n)
+                assert(n=='player' and string.sub(k,1,6)=='wh3pt_')
+                unlock(self,k,n)
+            end
+        """)
+        self.api.start()
+        self.api.click('open')
+        self.api.click('tab_内政')
+        primary = self.api.strategic.town_tiers.routes['wh_main_EMPIRE_settlement_minor'][4]
+        side = 'wh3pt_m_wh_main_emp_wizards_1'
+        wood = self.api.strategic.town_tiers.routes['wh_dlc05_settlement_wef_outpost'][2]
+        locks = self.g.building_locks
+        for key in (primary, side):
+            self.assertTrue(locks.player[key])
+            self.assertTrue(locks.same[key])
+        self.assertTrue(locks.other[wood])
+        self.assertIsNone(self.g.widgets.wh3pt_cmd_town_tiers)
+        self.g.saved.wh3pt_town_tiers_enabled = False
+        self.api.strategic.town_tiers.installed = True
+        self.api.start()
+        snap = self.api.snapshot()
+        self.assertTrue(snap.town_tiers)
+        for key in (primary, side):
+            self.assertIsNone(locks.player[key])
+            self.assertTrue(locks.same[key])
+        self.lua.execute("""
+            core:trigger_event('FactionTurnStart',{faction=function()
+                return ai_town_owner('new_ai','wh_main_emp_empire') end})
+            core:trigger_event('RegionFactionChangeEvent',{region=function()
+                return {owning_faction=function() return ai_town_owner('revived','wh_dlc05_wef_wood_elves') end} end})
+        """)
+        self.assertTrue(locks.new_ai[primary])
+        self.assertTrue(locks.revived[wood])
+        self.api.clear()
+        self.g.flush()
+        self.assertTrue(self.api.snapshot().town_tiers)
+        self.assertIsNone(locks.player[side])
+        snap.town_tiers = False
+        self.api.restore(snap, '全关')
+        self.g.flush()
+        self.assertTrue(self.api.snapshot().town_tiers)
+        self.assertIsNone(locks.player[primary])
+        self.api.strategic.town_tiers.installed = False
+        self.g.saved.wh3pt_town_tiers_enabled = True
+        self.api.start()
+        self.assertFalse(self.api.snapshot().town_tiers)
+        self.assertTrue(locks.player[primary])
+        self.assertEqual(locks.player.wh_main_emp_wizards_1, 'native')
+        self.assertEqual(locks.same.wh_main_emp_wizards_1, 'native')
+        self.assertEqual(len(self.g.logs), 0, list(self.g.logs.values()))
+
+    def test_installed_town_follows_human_control_not_faction_identity(self):
+        self.lua.execute("""
+            local first = cm:get_faction('player')
+            local second = setmetatable({}, {__index=first})
+            function second:name() return 'other' end
+            active_human = 'player'
+            function first:is_human() return self:name() == active_human end
+            function cm:get_local_faction_name() return active_human end
+            function cm:get_faction(name) return name=='player' and first or second end
+            function cm:remove_effect_bundle(key,name) assert(name==active_human); bundles[key]=nil end
+            world_factions={first,second}
+        """)
+        self.api.strategic.town_tiers.installed = True
+        self.api.start()
+        self.assertTrue(self.api.snapshot().town_tiers)
+        k = 'wh3pt_m_wh_main_emp_wizards_1'
+        self.assertIsNone(self.g.building_locks.player[k])
+        self.assertTrue(self.g.building_locks.other[k])
+        self.g.active_human = 'other'
+        self.api.click('tab_内政')
+        self.assertTrue(self.api.snapshot().town_tiers)
+        self.assertTrue(self.g.building_locks.player[k])
+        self.assertIsNone(self.g.building_locks.other[k])
+        self.g.active_human = 'player'
+        self.api.click('tab_总览')
+        self.assertTrue(self.api.snapshot().town_tiers)
+        self.assertTrue(self.g.building_locks.other[k])
+        self.assertIsNone(self.g.building_locks.player[k])
+        self.g.multiplayer = True
+        with self.assertRaisesRegex(Exception, '单人战役'):
+            self.api.snapshot()
+
+    def town_lock_fixture(self, failure):
+        self.g.town_failure = failure
+        self.lua.execute("""
+            local player=cm:get_faction('player')
+            function player:culture() return 'wh_main_emp_empire' end
+            local ai=setmetatable({}, {__index=player})
+            function ai:name() return 'ai' end
+            function ai:is_human() return false end
+            world_factions={player,ai}
+            building_locks={}
+            town_calls,unlocks=0,0
+            local add=cm.add_event_restricted_building_record_for_faction
+            local remove=cm.remove_event_restricted_building_record_for_faction
+            function cm:add_event_restricted_building_record_for_faction(k,n,r)
+                town_calls=town_calls+1
+                if town_failure=='first' and town_calls==1 then error('transient failure') end
+                if town_failure==n and k=='wh3pt_m_wh_main_emp_wizards_1' then return false end
+                add(self,k,n,r)
+            end
+            function cm:remove_event_restricted_building_record_for_faction(k,n)
+                unlocks=unlocks+1
+                remove(self,k,n)
+            end
+        """)
+        self.api.start()
+
+    def test_initial_town_lock_retry_covers_player_and_ai(self):
+        self.town_lock_fixture('first')
+        self.api.clear()
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        groups = self.api.strategic.town_tiers.locks
+        for group in (groups['*'], groups.wh_main_emp_empire):
+            for key in group.values():
+                self.assertTrue(self.g.building_locks.player[key])
+                self.assertTrue(self.g.building_locks.ai[key])
+        self.assertEqual(self.g.unlocks, 0)
+
+    def test_persistent_town_failure_does_not_block_other_factions_or_fake_clear(self):
+        self.g.saved.wh3pt_town_tiers_enabled = True
+        self.town_lock_fixture('player')
+        key = 'wh3pt_m_wh_main_emp_wizards_1'
+        self.assertTrue(self.g.building_locks.ai[key])
+        self.assertIsNone(self.g.building_locks.player[key])
+        self.api.click('tab_内政')
+        self.assertIsNone(self.g.widgets.wh3pt_cmd_town_tiers)
+        self.api.apply('attack', True, '43')
+        self.api.clear()
+        self.drain_income()
+        self.assertIsNone(self.api.snapshot().features.attack)
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('小城建筑限制未完成', self.api.model.status)
+        self.assertFalse(self.api.snapshot().town_tiers)
+        self.g.town_failure = None
+        self.api.clear()
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertTrue(self.g.building_locks.player[key])
+        self.assertEqual(self.g.unlocks, 0)
+
+    def test_town_unlock_waits_for_ai_lock_and_recovers(self):
+        self.api.strategic.town_tiers.installed = True
+        self.town_lock_fixture('ai')
+        key = 'wh3pt_m_wh_main_emp_wizards_1'
+        self.assertTrue(self.g.building_locks.player[key])
+        self.assertFalse(self.api.snapshot().town_tiers)
+        self.api.clear()
+        self.drain_income()
+        self.assertTrue(self.api.model.status_error)
+        self.assertEqual(self.g.unlocks, 0)
+        self.g.town_failure = None
+        self.api.clear()
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertTrue(self.api.snapshot().town_tiers)
+        self.assertTrue(self.g.building_locks.ai[key])
+        self.assertIsNone(self.g.building_locks.player[key])
+
+    def test_clear_retries_new_ai_missing_from_world_list(self):
+        self.town_lock_fixture('revived')
+        self.lua.execute("""
+            local other=setmetatable({}, {__index=world_factions[2]})
+            function other:name() return 'revived' end
+            core:trigger_event('FactionTurnStart', {faction=function() return other end})
+        """)
+        self.api.clear()
+        self.drain_income()
+        self.assertTrue(self.api.model.status_error)
+        self.assertIn('revived', self.api.model.status)
+        self.g.town_failure = None
+        self.api.clear()
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertTrue(self.g.building_locks.revived.wh3pt_m_wh_main_emp_wizards_1)
+
+    def test_town_unlock_failure_restricts_all_player_buildings_again(self):
+        self.lua.execute("""
+            local unlock = cm.remove_event_restricted_building_record_for_faction
+            local calls = 0
+            function cm:remove_event_restricted_building_record_for_faction(key,name)
+                calls = calls + 1
+                if calls == 3 then error('unlock rejected') end
+                unlock(self,key,name)
+            end
+        """)
+        self.api.strategic.town_tiers.installed = True
+        self.api.start()
+        self.assertTrue(any('unlock rejected' in str(s) for s in self.g.logs.values()))
+        self.assertFalse(self.api.snapshot().town_tiers)
+        for group in self.api.strategic.town_tiers.locks.values():
+            for key in group.values():
+                self.assertTrue(self.g.building_locks.player[key], key)
+
+    def test_town_copies_keep_ritual_gates_and_ignore_other_performers(self):
+        self.lua.execute("""
+            nag_mortarchs_config={faction_key='player',locked_buildings_ritual={
+                neferata='wh3_dlc29_nag_necropolis_military_melee_5'}}
+            function give_ritual(human)
+                core:trigger_event('RitualCompletedEvent',{
+                    performing_faction=function()
+                        if human then return cm:get_faction('player') end
+                        return {is_null_interface=function() return false end, is_human=function() return false end}
+                    end,
+                    ritual=function() return {ritual_key=function() return 'neferata' end} end})
+            end
+        """)
+        k = 'wh3pt_m_wh3_dlc29_nag_necropolis_military_melee_5'
+        self.api.strategic.town_tiers.installed = True
+        self.api.start()
+        self.assertTrue(self.g.building_locks.player[k])
+        self.g.give_ritual(False)
+        self.assertTrue(self.g.building_locks.player[k])
+        self.g.give_ritual(True)
+        self.assertIsNone(self.g.building_locks.player[k])
+        self.api.start()
+        self.assertIsNone(self.g.building_locks.player[k])
+        self.assertEqual(len(self.g.logs), 0, list(self.g.logs.values()))
+
     def test_mortarch_building_command_is_player_scoped_and_dispatches_native_unlock(self):
         self.api.click('tab_军队')
         self.assertIsNone(self.g.widgets['wh3pt_cmd_mortarch_buildings'])
@@ -2215,7 +2750,7 @@ class InGameTests(unittest.TestCase):
 
     def test_status_line_keeps_the_longest_failure_message_whole(self):
         status=self.g.widgets['wh3pt_status']
-        for text in ('失败：请先选中我方在役领主或英雄，再恢复行动力','全部修改已关闭；既有建筑、科技和伤亡不会回滚'):
+        for text in ('失败：请先选中我方在役领主或英雄，再恢复行动力','面板修改已关闭，安装器模块保持不变'):
             self.assertLessEqual(self.g.measure_text(text,self.g.font_px_of(status)),status.w,text)
 
     def test_launcher_stays_left_of_the_native_tab_strip(self):
@@ -2362,6 +2897,8 @@ class InGameTests(unittest.TestCase):
 
     def test_pack_has_no_always_on_handicaps_or_global_cap_and_unique_abilities(self):
         self.assertFalse(any('campaign_difficulty_handicap' in n or '_kv_' in n for n in self.files))
+        self.assertTrue(any('wh3pt_town_tiers' in n for n in self.files))
+        self.assertFalse(self.api.snapshot().town_tiers)
         self.assertEqual(len(self.report['features']),40)
         self.assertIn('chainsword',[f['id'] for f in self.report['features']])
         self.assertIn('siege_supplies',[f['id'] for f in self.report['features']])

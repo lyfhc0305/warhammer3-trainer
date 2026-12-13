@@ -13,7 +13,7 @@ from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, bui
 from trainer_core import MARKER, MARKER_FILE, allocate_ability_id, native_ability_ids
 from database import encode, decode, table_version
 from friendly_fire_addon import friendly_fire_entries
-from game_compat import MANIFEST, addon_record, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest
+from game_compat import MANIFEST, addon_record, check_startup_tables, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest
 from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, SOURCE_TABLES as GENERAL_TABLES, general_data
 from pack_io import read_pack, write_pack
 from shop_addon import SHOP_FILENAME
@@ -464,23 +464,26 @@ def trait_tables(game):
 FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
 
-def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None):
+def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None, town_tiers=False):
     """Everything in the pack that defines the look of the panel."""
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
         'local CATALOG = ' + lua(catalog) + '; local STRATEGIC = '
         + lua(dict(strategic or {'resources': [], 'units': [], 'ancillaries': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
+        + ('STRATEGIC.town_tiers.installed = true\n' if town_tiers else '')
         + 'local UI_FONTS = ' + lua(ui_font_table()) + '\n'
         + 'local SKILL_DATA = ' + lua(skill_tables(game, warnings)) + '\n'
         + 'local TRAIT_DATA = ' + lua(trait_tables(game)) + '\n'
         + (ROOT / 'ingame/manual_battle.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/mortarchs.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/town_tiers.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/auto_upgrade.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/auto_skills.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/teleport.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/ancillaries.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/campaign_ops.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/income.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/profile.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/elite_tabs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/kit.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/views.lua').read_text(encoding='utf-8') + '\n'
@@ -737,6 +740,12 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
 
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
     strategic = strategic_catalog(game)
+    from town_tiers_addon import SOURCE_TABLES as TOWN_TABLES, town_tier_entries
+    town_files, strategic['town_tiers'] = town_tier_entries(game)
+    # Keep old saves loadable even when new construction is disabled.
+    files.update(town_files)
+    if addons and addons.get('town_tiers'):
+        enabled_addons.append('town_tiers')
     from ancillary_data import SOURCE_TABLES as ANCILLARY_TABLES, ancillary_catalog, native_ancillary_files
     strategic['ancillaries'] = ancillary_catalog(game)
     from income_data import SOURCE_TABLES as INCOME_TABLES, native_income_files
@@ -745,15 +754,17 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     files.update(native_ancillary_files(game, strategic['ancillaries']))
     files.update(ui_files(
         catalog, strategic, game,
+        town_tiers='town_tiers' in enabled_addons,
         friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & set(enabled_addons)),
         siege_supply_rate=addon_values.get('siege_supply_value'),
         warnings=warnings,
     ))
     files[MARKER_FILE] = MARKER
     files['wh3pt_mode.txt'] = b'ingame-v2'
+    check_startup_tables(files)
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     files[MANIFEST] = make_manifest(
-        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES,
+        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
         VERSION, addon_record(enabled_addons, addon_values),
     )
     seal_manifest(files)
@@ -769,13 +780,14 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
 def rebuild_ui_only(pack_path):
     """Swap the UI into an existing pack; keeps its catalog and tables."""
     files = read_pack(pack_path)
-    if any(n.startswith('db\\main_unit_ownership_content_pack_junctions_tables\\') for n in files):
-        raise ValueError('旧包包含会导致启动退出的兵种归属表，请完整重建 Pack')
+    check_startup_tables(files)
     current = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
     head = 'local CATALOG = '
     if not current.startswith(head):
         raise ValueError('现有 Pack 中找不到功能目录')
     catalog_line = current[:current.index('\n')]
+    if 'db\\building_chains_tables\\wh3pt_town_tiers' not in files or '["town_tiers"]' not in catalog_line:
+        raise ValueError('旧包没有玩家专用小城建筑，请完整重建 Pack')
     for name in [n for n in files if n.startswith('ui\\wh3pt\\')]:
         del files[name]
     addons = manifest_addons(json.loads(files[MANIFEST])) if MANIFEST in files else None
@@ -783,6 +795,7 @@ def rebuild_ui_only(pack_path):
     values = (addons or {}).get('values', {})
     files.update(ui_files(
         [],
+        town_tiers='town_tiers' in enabled,
         friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & enabled),
         siege_supply_rate=values.get('siege_supply_value') if 'siege_supply' in enabled else None,
     ))

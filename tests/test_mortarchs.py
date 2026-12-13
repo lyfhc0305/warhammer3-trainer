@@ -43,7 +43,8 @@ class MortarchTests(unittest.TestCase):
                 building_calls[#building_calls+1]=b; building_locks[b]=nil
             end
             function cm:get_saved_value(k) return saved[k] end
-            function cm:set_saved_value(k,v) saved[k]=v end
+            function cm:set_saved_value(k,v) assert(v~=nil); saved[k]=v end
+            function cm:clear_saved_value(k) saved[k]=nil end
             function cm:unlock_ritual(f,k,d) if not reject_unlock then locks[k]=false end end
             function cm:lock_ritual(f,k) locks[k]=true end
             function cm:create_new_custom_effect_bundle(k)
@@ -99,6 +100,29 @@ class MortarchTests(unittest.TestCase):
         self.assertFalse(self.g.locks['wh3_dlc29_nag_mortarchs_nameless'])
         self.api.toggle(False)
         self.assertFalse(self.g.locks['wh3_dlc29_nag_mortarchs_nameless'])
+
+    def test_repeated_clear_does_not_relock_mission_completed_while_off(self):
+        key = 'wh3_dlc29_nag_mortarchs_arkhan'
+        self.api.toggle(True)
+        self.api.toggle(False)
+        self.assertTrue(self.g.locks[key])
+        self.assertFalse(any('_restore_' in k for k in self.g.saved))
+        self.g.locks[key] = False
+        self.api.toggle(False)
+        self.assertFalse(self.g.locks[key])
+
+    def test_pre_2322_disabled_save_discards_expired_ritual_snapshot(self):
+        key = 'wh3_dlc29_nag_mortarchs_arkhan'
+        old = 'wh3pt_' + self.g.owner + '_mortarchs_restore_arkhan'
+        self.g.locks[key] = False
+        for enable_first in (False, True):
+            self.g.saved[old] = True
+            if enable_first:
+                self.api.toggle(True)
+                self.assertFalse(self.g.saved[old])
+            self.api.toggle(False)
+            self.assertFalse(self.g.locks[key])
+            self.assertIsNone(self.g.saved[old])
 
     def test_other_faction_cannot_activate_and_reload_restores_enabled(self):
         self.g.player='other'

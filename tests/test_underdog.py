@@ -70,7 +70,7 @@ class OpeningTests(unittest.TestCase):
     def test_weak_force_forms_distinct_slots_once(self):
         self.start()
         orders=[self.m.order(u) for u in self.ours]
-        self.assertTrue(all(o and o.kind=='move' and o.z<0 for o in orders))
+        self.assertTrue(all(o and o.kind=='move' and o.z>=0 for o in orders))
         self.assertEqual(len({round(o.x) for o in orders}),4)
         self.m.run_ticks(18,walk=False)
         self.assertEqual(len(self.logs()),1)
@@ -138,17 +138,27 @@ class OpeningTests(unittest.TestCase):
         self.start(foes=6)
         # Four out of six makes the cut for both headcount and price.
         self.assertIn('short_line',self.logs()[0])
-        self.assertTrue(all(self.m.order(u).z < -300 for u in self.ours))
+        positions=[self.m.order(u) for u in self.ours]
+        self.assertTrue(all(o.z>=0 for o in positions))
+        self.assertLessEqual(max(o.z for o in positions),35)
+        self.assertLess(max(o.x for o in positions)-min(o.x for o in positions),40)
+        self.assertEqual(len({o.z for o in positions}),2)
 
-    def test_small_gap_preserves_the_shorter_opening(self):
+    def test_small_gap_preserves_the_wider_front(self):
         self.start(foes=5,enemy='plate')
         self.assertNotIn('short_line',self.logs()[0])
-        self.assertTrue(all(-200 <= self.m.order(u).z < 0 for u in self.ours))
+        self.assert_wide_front()
 
-    def test_numerical_gap_alone_preserves_the_shorter_opening(self):
+    def test_numerical_gap_alone_preserves_the_wider_front(self):
         self.start(foes=15,enemy='rabble')
         self.assertNotIn('short_line',self.logs()[0])
-        self.assertTrue(all(-200 <= self.m.order(u).z < 0 for u in self.ours))
+        self.assert_wide_front()
+
+    def assert_wide_front(self):
+        positions=[self.m.order(u) for u in self.ours]
+        self.assertTrue(all(o.z>=0 for o in positions))
+        self.assertGreater(max(o.x for o in positions)-min(o.x for o in positions),70)
+        self.assertEqual(len({o.z for o in positions}),1)
 
     def test_retarget_a_wavering_unit_in_contact(self):
         self.start()
@@ -203,9 +213,13 @@ class OpeningTests(unittest.TestCase):
         bow=self.m.shooter('archers',x=42,z=0)
         self.start(foes=12)
         a,b=self.m.order(gun),self.m.order(bow)
-        self.assertEqual((a.kind,b.kind),('move','move'))
-        self.assertGreater(abs(a.x-b.x),40)
-        self.assertLess(b.z,a.z-20)
+        self.assertEqual(a.kind,'move')
+        if b:
+            self.assertEqual(b.kind,'move')
+        rear=b or bow
+        self.assertGreater(abs(a.x-rear.x),40)
+        self.assertGreaterEqual(rear.z,bow.z)
+        self.assertLess(rear.z,a.z-20)
         self.assertLess(a.z,min(self.m.order(u).z for u in self.ours))
 
     def test_ranged_spellcaster_does_not_use_short_line_reinforcement(self):

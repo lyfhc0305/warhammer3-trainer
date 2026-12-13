@@ -92,8 +92,15 @@ function make_region(rname, pname, owner_name, level, capital, corruption, aband
             region = function() return r end,
             primary_slot = function()
                 return {
+                    region = function() return r end,
                     has_building = function() return not r.abandoned end,
-                    building = function() return {building_level = function() return r.level end} end,
+                    building = function()
+                        return {
+                            building_level = function() return r.level end,
+                            chain = function() return r.chain end,
+                            name = function() return r.key or ('town_' .. r.level) end,
+                        }
+                    end,
                 }
             end,
         }
@@ -157,8 +164,14 @@ cm = {
     instantly_set_settlement_primary_slot_level = function(_, st, lv)
         if reject_ops then return end
         local r = st:region()
-        local cap = r.capital and 5 or 3
+        local cap = r.cap or (r.capital and 5 or 3)
         r.level = math.min(lv, cap)
+    end,
+    instantly_upgrade_building_in_region = function(_, slot, key)
+        local r = slot:region()
+        assert(key == 'town_' .. (r.level + 1))
+        r.steps = (r.steps or 0) + 1
+        if not reject_upgrade then r.level = r.level + 1 end
     end,
     add_development_points_to_region = function(_, rname, pts)
         if reject_ops then return end
@@ -307,6 +320,88 @@ class CampaignOpsTests(unittest.TestCase):
         self.assertEqual(self.g.regions['reg_grunburg'].level, 3)
         self.assertEqual(len(self.g.errors), 0)
         self.assertIn('上限 3 级', self.g.messages[2])
+        self.assertIn('小城升至五级', self.g.messages[2])
+
+    def start_town_upgrade(self, cap, goal=5):
+        self.lua.execute("env.town_tiers = {minor={'town_1','town_2','town_3','town_4','town_5'}}")
+        self.g.select_settlement('reg_grunburg')
+        r = self.g.regions['reg_grunburg']
+        r.cap, r.chain = cap, 'minor'
+        self.ops.settlement_level(goal)
+        return r
+
+    def test_extended_town_reacquires_slots_till_requested_tier(self):
+        r = self.start_town_upgrade(1)
+        self.g.select_settlement('reg_altdorf')
+        for expected in range(2, 6):
+            self.g.flush()
+            self.assertEqual(r.level, expected)
+            self.assertTrue(self.g.busy)
+            self.assertEqual(len(self.g.messages), 0)
+        self.g.flush()
+        self.assertFalse(self.g.busy)
+        self.assertEqual(r.steps, 4)
+        self.assertIn('格伦堡 主城设为 5 级', self.g.messages[1])
+        self.assertEqual(self.g.regions['reg_altdorf'].level, 2)
+        self.assertEqual(len(self.g.errors), 0)
+        self.g.select_settlement('reg_grunburg')
+        self.ops.settlement_level(1)
+        self.g.flush()
+        self.assertEqual((r.level, r.steps), (1, 4))
+
+    def test_extended_town_stops_at_four_and_never_retries_a_rejected_step(self):
+        r = self.start_town_upgrade(3, 4)
+        self.g.flush()
+        self.g.flush()
+        self.assertEqual((r.level, r.steps), (4, 1))
+        self.g.reject_upgrade = True
+        r.level = 3
+        self.ops.settlement_level(5)
+        self.g.flush()
+        self.g.flush()
+        self.assertFalse(self.g.busy)
+        self.assertEqual((r.level, r.steps), (3, 2))
+        self.assertIn('当前 3 级', self.g.errors[1])
+        self.assertEqual((len(self.g.queue), len(self.g.messages)), (0, 1))
+
+    def test_extended_town_stops_on_ownership_key_or_turn_change(self):
+        for change in ('owner', 'key', 'turn'):
+            with self.subTest(change=change):
+                r = self.start_town_upgrade(3)
+                if change == 'turn':
+                    self.g.players_turn = False
+                else:
+                    r[change] = 'wh_main_emp_middenland'
+                self.g.flush()
+                self.assertFalse(self.g.busy)
+                self.assertIsNone(r.steps)
+                self.assertEqual(len(self.g.messages), 0)
+                self.g.players_turn, r.owner, r.key = True, self.g.player, None
+        self.assertEqual(len(self.g.errors), 3)
+
+    def test_town_toggle_blocks_direct_setting_and_delayed_fallback_but_not_capital(self):
+        self.lua.execute("env.permits = function(k) return k == 'town_1' or k == 'town_2' or k == 'town_3' end")
+        with self.assertRaisesRegex(Exception, '小城升至五级'):
+            self.start_town_upgrade(3)
+        self.assertEqual(self.g.regions['reg_grunburg'].level, 1)
+        self.g.select_settlement('reg_altdorf')
+        self.ops.settlement_level(5)
+        self.g.flush()
+        self.assertEqual(self.g.regions['reg_altdorf'].level, 5)
+        self.lua.execute("env.permits = function() return true end")
+        r = self.start_town_upgrade(3)
+        self.lua.execute("env.permits = function() return false end")
+        self.g.flush()
+        self.assertEqual(r.level, 3)
+        self.assertIsNone(r.steps)
+        self.assertIn('已关闭', self.g.errors[1])
+
+    def test_native_setter_reaching_tier_five_needs_no_fallback(self):
+        r = self.start_town_upgrade(5)
+        self.g.flush()
+        self.assertIsNone(r.steps)
+        self.assertIn('5 级', self.g.messages[1])
+        self.assertFalse(self.g.busy)
 
     def test_province_growth_purify_and_region_transfer_including_ruins(self):
         self.g.select_settlement('reg_altdorf')

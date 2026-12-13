@@ -1,7 +1,7 @@
 """Frozen budget and deployment invariants for mirrors and stronger armies."""
 import unittest
 from collections import Counter
-from itertools import permutations
+from itertools import combinations, permutations
 
 from tests import GAME, requires_game
 from tests import test_general as g
@@ -188,9 +188,9 @@ class FullLineTests(unittest.TestCase):
         self.deploy()
         self.assertEqual(self.logs()[0]['formation'], 'compact')
         orders = [self.m.order(r) for r in self.ours]
-        self.assertTrue(all(o and o.kind == 'move' and o.z < 0 for o in orders))
+        self.assertTrue(all(o and o.kind == 'move' and o.z > 0 for o in orders))
         self.assertEqual(len({(round(o.x), round(o.z)) for o in orders}), len(orders))
-        self.advance(16)  # a stationary opponent cannot trigger repeat retreats
+        self.advance(16)  # a stationary opponent cannot trigger repeat assembly
         state = self.logs('field')[-1]
         self.assertNotIn('regroup', state)
         self.assertNotIn('underdog', state)
@@ -202,9 +202,69 @@ class FullLineTests(unittest.TestCase):
         self.deploy('swords ' * 4 + 'archers ' * 4)
         self.assertEqual(self.logs()[0]['formation'], 'compact')
         orders = [self.m.order(u) for u in self.ours]
-        self.assertLess(max(o.z for o in orders[4:]), min(o.z for o in orders[:4]))
+        rear = [o.z if o else u.z for o, u in zip(orders[4:], self.ours[4:])]
+        self.assertGreaterEqual(min(rear), 0)
+        self.assertLess(max(rear), min(o.z for o in orders[:4]))
 
-    def test_direct_regiments_take_the_sides_with_mobile_battery_behind(self):
+    def test_twenty_units_resume_march_together_after_opening(self):
+        self.deploy('swords ' * 20, distance=360)
+        self.m.run_ticks(12, walk=True)
+        moving = [u for u in self.ours if self.m.order(u) and self.m.order(u).kind == 'move']
+        # The foremost rank can already be at the next waypoint.
+        self.assertGreaterEqual(len(moving), 18)
+        self.assertTrue(all(self.m.order(u).z > u.z for u in moving))
+        self.assertFalse(any(o.get('urgent') and o['kind'] == 'move' for o in self.logs('order')))
+        self.advance(5)  # allow for the journal's five-second sampling interval
+        self.assertNotIn('regroup', self.logs('field')[-1])
+
+    def check_mixed_positions(self, foot, boundary=None):
+        def constrain():
+            if boundary is not None:
+                for unit in self.ours:
+                    unit.can_reach_position = self.m.lua.eval(
+                        'function(self,p) return p:get_z() <= ' + str(boundary) + ' end')
+
+        self.deploy('lord ' + 'swords ' * foot + 'archers ' * (19 - foot),
+                    distance=360, before=constrain)
+        self.assertTrue(self.logs())
+        positions = []
+        for u in self.ours:
+            order = self.m.order(u)
+            if order:
+                self.assertEqual(order.kind, 'move')
+                self.assertGreaterEqual(order.z, u.z)
+                if boundary is not None:
+                    self.assertLessEqual(order.z, boundary)
+            positions.append((order.x, order.z) if order else (u.x, u.z))
+        self.assertTrue(any(z > 0 for x, z in positions))
+        for (x, z), (x2, z2) in combinations(positions, 2):
+            self.assertGreaterEqual((x-x2)**2 + (z-z2)**2, 18**2 - .001)
+
+    def test_sword_and_archer_ranks_do_not_share_clamped_positions(self):
+        self.check_mixed_positions(9)
+
+    def test_archer_heavy_opening_spreads_across_the_rear(self):
+        self.check_mixed_positions(5)
+
+    def test_shortened_opening_positions_are_spaced_after_projection(self):
+        self.check_mixed_positions(13, boundary=31)
+
+    def test_existing_depth_keeps_front_compact_and_support_centred(self):
+        def separate():
+            for u in self.ours[10:]:
+                u.z = -60
+            for u in self.foes[10:]:
+                u.z = 420
+        self.deploy('lord ' + 'swords ' * 9 + 'archers ' * 10, distance=360, before=separate)
+        orders = [self.m.order(u) or u for u in self.ours]
+        front, rear = orders[:10], orders[10:]
+        self.assertGreaterEqual(len({round(o.z) for o in front}), 3)
+        self.assertLess(max(o.z for o in rear), min(o.z for o in front))
+        self.assertLess(abs(sum(o.x for o in front) - sum(o.x for o in rear)) / 10, 18)
+        for a, b in combinations(orders, 2):
+            self.assertGreaterEqual((a.x-b.x)**2 + (a.z-b.z)**2, 18**2 - .001)
+
+    def test_direct_regiments_take_the_sides_while_battery_opens_fire(self):
         def different_ranges():
             for side in (self.ours, self.foes):
                 side[4].reach = 145
@@ -212,7 +272,10 @@ class FullLineTests(unittest.TestCase):
         self.deploy('swords ' * 4 + 'guns ' * 3 + 'mortar', before=different_ranges)
         self.assertEqual(self.logs()[0]['formation'], 'crossfire')
         orders = [self.m.order(u) for u in self.ours]
-        self.assertLess(orders[-1].z, min(o.z for o in orders[4:-1]))
+        self.assertEqual(orders[-1].kind, 'attack')
+        self.assertFalse(orders[-1].melee_mode)
+        self.assertTrue(all(o.z >= self.ours[-1].z for o in orders[4:-1]))
+        self.assertLess(max(o.z for o in orders[4:-1]), min(o.z for o in orders[:4]))
         self.assertGreater(max(o.x for o in orders[4:-1]), max(o.x for o in orders[:4]))
         self.assertLess(min(o.x for o in orders[4:-1]), min(o.x for o in orders[:4]))
 
@@ -229,7 +292,7 @@ class FullLineTests(unittest.TestCase):
         self.deploy('swords ' * 4 + 'guns ' * 3 + 'mortar')
         self.assertEqual(self.logs()[0]['formation'], 'pivot')
 
-    def test_pivot_is_bounded_and_requires_a_closing_opponent(self):
+    def test_pivot_does_not_order_another_lateral_sweep_or_withdrawal(self):
         self.deploy('swords ' * 4 + 'guns ' * 4, 'swords ' * 8, distance=340)
         self.assertEqual(self.logs()[0]['formation'], 'pivot')
         for foe in self.foes:
@@ -237,8 +300,9 @@ class FullLineTests(unittest.TestCase):
         self.advance(46)
         moves = [o.order for o in self.m.g.order_log.values()
                  if o.order.kind == 'move' and o.unit == self.ours[0].id]
-        self.assertEqual(len(moves), 2)
-        self.assertGreater(abs(moves[1].x - moves[0].x), 50)
+        self.assertTrue(moves)
+        self.assertTrue(all(o.z >= self.ours[0].z for o in moves))
+        self.assertTrue(all(abs(o.x - moves[0].x) <= 50 for o in moves))
         self.advance(55)
         self.assertNotIn('regroup', self.logs('field')[-1])
         self.assertEqual(len(self.logs()), 1)
@@ -393,7 +457,9 @@ class FullLineTests(unittest.TestCase):
         self.assertTrue(all(self.m.order(r).kind == 'attack' for r in self.ours[4:]))
         self.assertIn('range_edge', self.logs('field')[-1])
         self.assertEqual(self.logs()[0]['formation'], 'compact')
-        self.assertLessEqual(float(self.logs()[0]['depth']), 90)
+        self.assertEqual(int(self.logs()[0]['firing']), 4)
+        self.assertTrue(0 < float(self.logs()[0]['advance']) <= 50)
+        self.assertTrue(all(self.m.order(r).z > r.z for r in self.ours[:4]))
 
     def test_boosted_guns_keep_clear_when_friendly_fire_is_possible(self):
         self.m.g.DATA.units.guns[21] = 160
@@ -416,12 +482,15 @@ class FullLineTests(unittest.TestCase):
         self.advance(4)
         self.assertNotEqual(self.m.order(gun).kind, 'attack')
 
-    def test_single_extended_shooter_does_not_abandon_the_column(self):
+    def test_single_extended_shooter_opens_fire_from_deployment(self):
         self.m.g.DATA.units.archers[21] = 160
         self.deploy('swords ' * 7 + 'archers', distance=260,
                     before=lambda: setattr(self.ours[-1], 'reach', 320))
-        self.assertEqual(self.m.order(self.ours[-1]).kind, 'move')
-        self.assertLess(self.m.order(self.ours[-1]).z, self.m.order(self.ours[0]).z)
+        shot = self.m.order(self.ours[-1])
+        self.assertEqual(shot.kind, 'attack')
+        self.assertFalse(shot.melee_mode)
+        self.assertFalse(shot.run)
+        self.assertGreater(self.m.order(self.ours[0]).z, self.ours[-1].z)
 
     def test_heavy_mobile_platforms_use_a_battery_screen(self):
         self.m.g.DATA.units.guns[1] += g.FLAGS['large']
@@ -438,7 +507,7 @@ class FullLineTests(unittest.TestCase):
     def test_a_larger_force_opens_clear_lanes_for_both_wings(self):
         self.deploy('swords ' * 4 + 'guns ' * 4, 'swords ' * 5, distance=220)
         self.assertEqual(self.logs()[0]['formation'], 'crossfire')
-        sides = [self.m.order(u).x for u in self.ours[4:]]
+        sides = [self.m.order(u).x if self.m.order(u) else u.x for u in self.ours[4:]]
         screen = [self.m.order(u).x for u in self.ours[:4]]
         self.assertTrue(all(x < min(screen) - 20 for x in sides[:2]))
         self.assertTrue(all(x > max(screen) + 20 for x in sides[2:]))

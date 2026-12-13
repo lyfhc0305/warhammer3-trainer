@@ -208,8 +208,25 @@ function cm:is_multiplayer() return multiplayer end
 function cm:is_local_players_turn(force) return true end
 function cm:get_local_faction_name(force) return 'player' end
 function cm:get_faction(name) assert(name=='player'); return f end
+world_factions, building_locks = {f}, {}
+function cm:model()
+    return {world=function() return {faction_list=function() return list(world_factions) end} end,
+        pending_battle=function() return {is_active=function() return false end} end}
+end
+function cm:add_event_restricted_building_record_for_faction(key, name, reason)
+    building_locks[name] = building_locks[name] or {}
+    building_locks[name][key] = reason
+end
+function cm:remove_event_restricted_building_record_for_faction(key, name)
+    if building_locks[name] then building_locks[name][key] = nil end
+end
 function cm:get_saved_value(key) return saved[key] end
-function cm:set_saved_value(key,value) assert(type(value)~='table'); saved[key]=value end
+function cm:set_saved_value(key,value)
+    assert(type(value)=='boolean' or type(value)=='number' or type(value)=='string',
+        'Expected a scalar saved value. Use clear_saved_value for removal.')
+    saved[key]=value
+end
+function cm:clear_saved_value(key) saved[key]=nil end
 function cm:add_first_tick_callback(fn) first_tick=fn end
 function cm:callback(fn,delay) queue[#queue+1]=fn end
 campaign_timers={}

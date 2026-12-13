@@ -181,34 +181,65 @@ local function create_campaign_ops(env)
     -- -----------------------------------------------------------------------
     -- Town & Province Toolbox
     -- -----------------------------------------------------------------------
+    local function primary_building(reg)
+        local st = reg.settlement and reg:settlement()
+        assert(st and (not st.is_null_interface or not st:is_null_interface()), '无法读取当前城镇建筑槽接口')
+        local slot = st.primary_slot and st:primary_slot()
+        assert(slot and (not slot.is_null_interface or not slot:is_null_interface())
+            and slot:has_building(), '无法读取城镇主建筑')
+        return st, slot, slot:building()
+    end
+
     function api.settlement_level(level)
         assert(type(level) == 'number' and level >= 1 and level <= 5 and level % 1 == 0, '主城等级须为 1～5 的整数')
         local _, fname = require_turn()
         local reg = require_own_region(fname)
         assert(cm.instantly_set_settlement_primary_slot_level, '当前战役环境不支持城镇主槽秒升接口')
-        local st = reg.settlement and reg:settlement()
-        assert(st and (not st.is_null_interface or not st:is_null_interface()), '无法读取当前城镇建筑槽接口')
-        local slot = st.primary_slot and st:primary_slot()
-        local before = (slot and slot.has_building and slot:has_building() and slot:building():building_level()) or 0
+        local st, _, building = primary_building(reg)
+        local before = building:building_level()
+        local route = env.town_tiers and building.chain and env.town_tiers[building:chain()]
+        if route then
+            assert(route[before] == building:name(), '当前主建筑与游戏数据不匹配')
+            assert(not env.permits or env.permits(route[level]), '请先在安装器勾选并安装「小城升至五级」')
+        end
         local rkey = reg:name()
         local rname = region_label(rkey)
         note('settlement_level ' .. rkey .. ': ' .. tostring(before) .. ' -> ' .. tostring(level))
-        cm:instantly_set_settlement_primary_slot_level(st, level)
-        defer_readback(function()
+        -- Some campaigns clamp the level setter. Only walk verified, adjacent
+        -- upgrades of the original chain, re-acquiring the slot after each step.
+        local function check_level(expected)
             local reg_now = cm:get_region(rkey)
-            local st_now = reg_now and reg_now:settlement()
-            local slot_now = st_now and st_now.primary_slot and st_now:primary_slot()
-            local after = (slot_now and slot_now.has_building and slot_now:has_building() and slot_now:building():building_level()) or 0
+            local owner = reg_now and not reg_now:is_null_interface() and not reg_now:is_abandoned()
+                and reg_now:owning_faction()
+            assert(owner and not owner:is_null_interface() and owner:name() == fname, '目标城镇归属已改变，升级中止')
+            local st_now, slot, current = primary_building(reg_now)
+            local after = current:building_level()
             note('settlement_level readback ' .. rkey .. ': ' .. tostring(after))
-            local minor_capped = st_now and st_now.is_province_capital and (not st_now:is_province_capital()) and level > 3 and after >= 3
+            if route then
+                assert(route[after] == current:name(), '城镇主建筑已改变，升级中止')
+                if after >= expected and after < level and cm.instantly_upgrade_building_in_region then
+                    assert(cm:is_local_players_turn(true), '己方回合已结束，升级中止')
+                    local key = route[after + 1]
+                    assert(not env.permits or env.permits(key), '小城五级已关闭，升级中止')
+                    note('settlement_level upgrade ' .. rkey .. ' -> ' .. key)
+                    cm:instantly_upgrade_building_in_region(slot, key)
+                    defer_readback(function() check_level(after + 1) end)
+                    return
+                end
+            end
             if after == level then
                 env.message('已将 ' .. rname .. ' 主城设为 ' .. tostring(after) .. ' 级')
-            elseif (level > before and after > before and after < level) or minor_capped then
-                env.message('已将 ' .. rname .. ' 主城升至该城上限 ' .. tostring(after) .. ' 级')
+            elseif not env.town_tiers and after < level and after >= before
+                and ((reg_now.is_province_capital and not reg_now:is_province_capital())
+                    or (st_now.is_province_capital and not st_now:is_province_capital())) then
+                local result = after > before and ' 主城升至当前上限 ' or ' 主城仍为 '
+                env.message(rname .. result .. tostring(after) .. ' 级，可在安装器勾选并安装「小城升至五级」')
             else
                 error('城镇主城等级未生效（当前 ' .. tostring(after) .. ' 级，目标 ' .. tostring(level) .. ' 级）')
             end
-        end)
+        end
+        cm:instantly_set_settlement_primary_slot_level(st, level)
+        defer_readback(function() check_level(before) end)
     end
 
     function api.province_growth_add(pts)

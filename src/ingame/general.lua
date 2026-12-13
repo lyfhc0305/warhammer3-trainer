@@ -210,10 +210,12 @@ local function new_general(manager, env)
     -- still report it for minutes on end.
     local function pace_of(id, x, z)
         local time, last = now(), tracks[id]
-        if last and time <= last.at then return last.pace end
-        local pace = last and general_dist({x=x, z=z}, last) * 1000 / (time - last.at) or 0
-        tracks[id] = {x=x, z=z, at=time, pace=pace}
-        return pace
+        if last and time <= last.at then return last.pace, last.vx, last.vz end
+        local scale = last and 1000 / (time - last.at) or 0
+        local vx, vz = last and (x-last.x)*scale or 0, last and (z-last.z)*scale or 0
+        local pace = math.sqrt(vx*vx + vz*vz)
+        tracks[id] = {x=x, z=z, at=time, pace=pace, vx=vx, vz=vz}
+        return pace, vx, vz
     end
     local function read_unit(u, friend)
         local id = u:unique_ui_id()
@@ -230,11 +232,12 @@ local function new_general(manager, env)
         s.mobile_shooter = s.shooter and s.mobile_fire
         local p = u:position()
         local x, z = p:get_x(), p:get_z()
+        local pace, vx, vz = pace_of(id, x, z)
         local strength = math.min(1, u:unary_hitpoints())
         return {id=id, u=u, s=s, x=x, z=z, men=u:number_of_men_alive(), strength=strength,
             facing=u:bearing(), worth=s.value * (.35 + .65 * strength), routing=u:is_routing(),
             fighting=u:is_in_melee(), flying=u:is_currently_flying(), shot_at=u:is_under_missile_attack(),
-            wavering=u:is_wavering(), shattered=u:is_shattered(), pace=pace_of(id, x, z),
+            wavering=u:is_wavering(), shattered=u:is_shattered(), pace=pace, vx=vx, vz=vz,
             near=9999, friend=friend}
     end
     -- Everything that is standing, on both sides, read once per tick.
@@ -391,7 +394,8 @@ local function new_general(manager, env)
         local idle = rec.u:is_idle()
         if same_order(old, plan) and not (idle and time - old.at >= T.order_gap) then return false end
         -- Something urgent may cut in once, not on every tick of a running retreat.
-        local cut_in = plan.urgent and not (old and old.urgent)
+        local cut_in = (plan.urgent and not (old and old.urgent))
+            or (old and old.regroup and not plan.regroup)
         if old and time - old.at < T.order_gap and not cut_in and not idle then return false end
         if field.orders >= field.order_limit then return false end
         field.orders = field.orders + 1

@@ -35,7 +35,8 @@ local COMMANDS = {
     {id='mortarchs', label='死亡统帅无条件收服', short='死亡统帅无条件收服', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='免前置和费用，原生页面收服'},
     {id='mortarch_buildings', label='收服关联建筑解锁', short='收服关联建筑解锁', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='解锁', hint='莱弥亚/血骑士，仍需正常建造'},
     {id='auto_upgrade', label='建筑自动升级', short='建筑自动升级', unit='金', min=0, default=0, step=1000, max=10000000, integer=true, switch_input=true, btn='开关', hint='留存底线，单线建筑自动升级'},
-    {id='settlement_level', label='城镇主城等级', short='城镇主城等级', unit='级', min=1, default=5, step=1, max=5, integer=true, btn='设置', hint='设置选中我方城镇的主槽等级，低于当前等级时会降级'},
+
+    {id='settlement_level', label='城镇主城等级', short='城镇主城等级', unit='级', min=1, default=5, step=1, max=5, integer=true, btn='设置', hint='设置选中我方城镇，填低值会降级'},
     {id='province_growth_add', label='行省发展点数注入', short='行省发展点', unit='点', min=1, default=5, step=1, max=50, integer=true, btn='注入', hint='为选中城镇行省加人口点'},
     {id='province_purify', label='行省腐蚀清零', short='行省腐蚀清零', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='净化', hint='清除选中我方城镇所在行省全部腐蚀'},
     {id='region_transfer', label='无损接管城镇或废墟', short='接管城镇/废墟', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='接管', hint='将选中的他国城镇或废墟归入我方'},
@@ -126,6 +127,7 @@ end
 -- render's capture writes the old text back over them.
 local function set_draft(id, value)
     draft[id] = tostring(value)
+    cm:clear_saved_value(setting(id, 'profile_input'))
     if views then views.sync_input(id) end
 end
 
@@ -459,6 +461,7 @@ local function clear_all()
     if set_native_recruitment then set_native_recruitment(false, true) end
     if mortarch_actions then mortarch_actions.toggle(false) end
     if auto_upgrade then auto_upgrade.toggle(false) end
+    local town_ok, town_error = pcall(extra.towns.ensure)
     if auto_skills then auto_skills.toggle(false) end
     if extra.teleport then extra.teleport.toggle(false) end
     for _, def in ipairs(CATALOG) do disable_feature(def) end
@@ -467,11 +470,13 @@ local function clear_all()
         if income_actions.pending() then player_callback(finish_clear, 0.2); return end
         M.busy = false
         guarded(function()
+            if not town_ok then error(town_error) end
+            assert(extra.towns.ready(), '小城建筑限制未完成，请重试')
             if income_actions.failure() then error(income_actions.failure()) end
             for _, def in ipairs(CATALOG) do
                 if read(def) then error('仍有加成未移除：' .. def.label) end
             end
-            message('全部修改已关闭；既有建筑、科技和伤亡不会回滚')
+            message('面板修改已关闭，安装器模块保持不变')
         end)
         if render then guarded(render) end
     end
@@ -1137,6 +1142,7 @@ local function run_command_action(id, raw)
         mortarch_actions.toggle()
     elseif id == 'mortarch_buildings' then
         mortarch_actions.unlock_buildings()
+        extra.towns.refresh_rituals()
     elseif id == 'auto_upgrade' then
         if not auto_upgrade.enabled() and raw ~= nil then
             local res = validate(def, raw)
@@ -1226,18 +1232,29 @@ end
 -- ===========================================================================
 -- Snapshots: what is in effect right now, so a preset or a clear can be undone.
 -- ===========================================================================
-local function snapshot()
+local function snapshot(with_inputs)
+    if with_inputs then
+        if M.busy or income_actions.pending() then error('请等待上一次操作回读完成') end
+        faction()
+        views.capture()
+    end
     local sel_copy, excl_copy = {}, {}
     for k, v in pairs(M.native_selected or {}) do if v then sel_copy[k] = true end end
     for k, v in pairs(M.native_excluded or {}) do if v then excl_copy[k] = true end end
     local snap = {features = {}, native = M.native_enabled,
         native_selected = sel_copy, native_excluded = excl_copy,
         mortarchs = mortarch_actions and mortarch_actions.enabled() or false,
+        town_tiers = extra.towns and extra.towns.enabled() or false,
         auto_upgrade = auto_upgrade and auto_upgrade.enabled() or false,
         auto_upgrade_reserve = auto_upgrade and auto_upgrade.reserve() or 0,
         auto_skills = auto_skills and auto_skills.enabled() or false}
+    if with_inputs then snap.inputs = {auto_upgrade = cmd_draft.auto_upgrade} end
     for _, def in ipairs(CATALOG) do
         local ok, active, actual = pcall(read, def)
+        if with_inputs then
+            if not ok then error(def.label .. '：无法读取当前开关') end
+            if not def.toggle then snap.inputs[def.id] = draft[def.id] end
+        end
         if ok and active then snap.features[def.id] = actual end
     end
     return snap
@@ -1253,17 +1270,28 @@ local function when_settled(fn)
     player_callback(poll, 0.1)
 end
 
-local function restore(snap, title)
+local function restore(snap, title, loading)
     if M.busy then error('请等待上一次操作回读完成') end
     local f, changed, switch_changed = faction(), {}, 0
+    local action = loading and '加载配置' or ('撤销' .. title)
+    local skipped = {}
+    if loading and snap.mortarchs and not mortarch_actions.supported() then
+        skipped[#skipped + 1] = '死亡统帅'
+    end
+    if loading and snap.auto_skills and not auto_skills.available() then
+        skipped[#skipped + 1] = '自动加点'
+        snap.auto_skills = false
+    end
     for _, def in ipairs(CATALOG) do
         local want = snap.features[def.id]
         local ok, active, actual = pcall(read, def)
+        if not ok and snap.inputs then error(def.label .. '：无法读取当前开关') end
         if ok then
-            if want ~= nil and (not active or math.abs((actual or 0) - want) > 0.001) then
+            local retry = def.income and income_actions.failure()
+            if want ~= nil and (retry or not active or math.abs((actual or 0) - want) > 0.001) then
                 apply_single_bundle(f, def, want)
                 changed[#changed + 1] = {def = def, val = want}
-            elseif want == nil and active then
+            elseif want == nil and (active or retry) then
                 disable_feature(def)
                 changed[#changed + 1] = {def = def}
             end
@@ -1301,6 +1329,7 @@ local function restore(snap, title)
         mortarch_actions.toggle(snap.mortarchs)
         switch_changed = switch_changed + 1
     end
+    if extra.towns then extra.towns.ensure() end
     if auto_upgrade then
         local want_res = snap.auto_upgrade_reserve or 0
         if want_res ~= auto_upgrade.reserve() then
@@ -1317,29 +1346,63 @@ local function restore(snap, title)
         auto_skills.toggle(snap.auto_skills)
         switch_changed = switch_changed + 1
     end
-    if extra.teleport and extra.teleport.enabled() then
+    if not snap.inputs and extra.teleport and extra.teleport.enabled() then
         extra.teleport.toggle(false)
         switch_changed = switch_changed + 1
     end
     M.busy = true
-    note_wait('正在撤销' .. title .. '……')
+    note_wait('正在' .. action .. '……')
     when_settled(function()
         M.busy = false
         guarded(function()
             for _, c in ipairs(changed) do
+                if c.def.income and income_actions.failure() then error(income_actions.failure()) end
                 local active, actual = read(c.def)
                 if c.val then
-                    if not active or math.abs(actual - c.val) > 0.001 then error(c.def.label .. '：撤销回读不一致') end
+                    if not active or math.abs(actual - c.val) > 0.001 then error(c.def.label .. '：' .. action .. '回读不一致') end
                     set_draft(c.def.id, c.val)
                     cm:set_saved_value(setting(c.def.id, 'value'), c.val)
                 elseif active then
-                    error(c.def.label .. '：撤销后仍在生效')
+                    error(c.def.label .. '：' .. action .. '后仍在生效')
                 end
             end
-            message('已撤销' .. title .. '，恢复 ' .. tostring(#changed + switch_changed) .. ' 项')
+            -- Never write an unapplied draft into the active manual battle
+            -- setting. Keep the two values separate across campaign reloads.
+            if snap.inputs then
+                for id, value in pairs(snap.inputs) do
+                    if id == 'auto_upgrade' then
+                        cmd_draft.auto_upgrade = tostring(value)
+                        views.sync_cmd_input(id)
+                    else
+                        draft[id] = tostring(value)
+                        views.sync_input(id)
+                    end
+                    cm:set_saved_value(setting(id, 'profile_input'), tostring(value))
+                end
+            end
+            if #skipped > 0 then
+                message('已加载配置，跳过不支持的' .. table.concat(skipped, '、'))
+            elseif loading then
+                message(native_dirty and '已加载配置，精英招募池将在窗口关闭后同步' or '已加载配置，可在下方撤销')
+            else
+                message('已' .. action .. '，恢复 ' .. tostring(#changed + switch_changed) .. ' 项')
+            end
         end)
         if render then guarded(render) end
     end)
+end
+
+local function profile_action(save, offer_undo)
+    local before = snapshot(true)
+    local f = faction()
+    if save then
+        extra.profile.save(before, f)
+        message('已保存配置，新战役可在总览一键加载')
+        return
+    end
+    local snap = extra.profile.load(f)
+    offer_undo('加载配置', before)
+    restore(snap, '加载配置', true)
 end
 
 -- ===========================================================================
@@ -1363,7 +1426,7 @@ views = create_views({
     resource_interface = function(def) return resource_interface(def) end,
     regiment_belongs = regiment_belongs_to_faction, regiment_owned = regiment_owned, strategic_name = strategic_name,
     collect_characters = collect_characters, setting = setting, validate = validate,
-    message = message, guarded = guarded, snapshot = snapshot, restore = restore,
+    message = message, guarded = guarded, snapshot = snapshot, restore = restore, profile = profile_action,
 })
 render, create_ui = views.render, views.create_ui
 
@@ -1376,6 +1439,8 @@ end
 
 reset_player_context = function()
     player_epoch = player_epoch + 1
+    M.status, M.status_error = '已匹配当前玩家阵营', false
+    if extra.towns then guarded(extra.towns.reset) end
     manual_battle.migrate()
     income_actions.migrate()
     if target_actions then target_actions.reset() end
@@ -1392,7 +1457,7 @@ reset_player_context = function()
     elite.revision = elite.revision + 1
     for _, def in ipairs(CATALOG) do
         definitions[def.id] = def
-        local saved = cm:get_saved_value(setting(def.id, 'value'))
+        local saved = cm:get_saved_value(setting(def.id, 'profile_input')) or cm:get_saved_value(setting(def.id, 'value'))
         local ok, value = pcall(validate, def, saved)
         draft[def.id] = tostring(ok and value or def.default)
         favourites[def.id] = cm:get_saved_value(setting(def.id, 'favourite')) == true
@@ -1400,7 +1465,7 @@ reset_player_context = function()
     for _, cmd in ipairs(COMMANDS) do
         command_defs[cmd.id] = cmd
         if cmd.id == 'auto_upgrade' then
-            local saved_res = cm:get_saved_value(setting('auto_upgrade', 'reserve'))
+            local saved_res = cm:get_saved_value(setting('auto_upgrade', 'profile_input')) or cm:get_saved_value(setting('auto_upgrade', 'reserve'))
             local ok_r, res_val = pcall(validate, cmd, saved_res)
             cmd_draft[cmd.id] = tostring(ok_r and res_val or cmd.default)
         else
@@ -1415,7 +1480,6 @@ reset_player_context = function()
         M.native_selected[def.id] = cm:get_saved_value(setting('native_ror', def.id)) == true
         M.native_excluded[def.id] = cm:get_saved_value(setting('native_ror_excl', def.id)) == true
     end
-    M.status, M.status_error = '已匹配当前玩家阵营', false
     views.reset()
     if cm:get_saved_value(setting('native_ror', 'enabled')) ~= nil then schedule_native_sync(false) end
     maybe_start_preseed()
@@ -1425,7 +1489,10 @@ local function start()
     if cm:is_multiplayer() then out('[WH3PT] Disabled in multiplayer'); return end
     faction_name = cm:get_local_faction_name(true)
     faction()
+    extra.towns = create_town_tiers({data=STRATEGIC.town_tiers, faction=faction, setting=setting,
+        message=message, guard=guarded})
     reset_player_context()
+    extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction)
     manual_battle.start()
     income_actions.start()
     local function current_char() return M.selected_cqi and cm:get_character_by_cqi(M.selected_cqi) or nil end
@@ -1464,6 +1531,7 @@ local function start()
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     mortarch_actions = create_mortarch_actions({faction=faction, message=message, callback=player_callback, guard=guarded})
     auto_upgrade = create_auto_upgrade({faction=faction, setting=setting, message=message, journal=file_journal,
+        permits=extra.towns.permits,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     auto_skills = create_auto_skills({faction=faction, setting=setting, message=message, data=SKILL_DATA,
         journal=file_journal, callback=player_callback, guard=guarded, render=function() views.refresh() end})
@@ -1473,7 +1541,8 @@ local function start()
     extra.ancillaries = create_ancillaries({items=STRATEGIC.ancillaries or {}, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    extra.ops = create_campaign_ops({traits=TRAIT_DATA, faction=faction, message=message,
+    extra.ops = create_campaign_ops({traits=TRAIT_DATA, town_tiers=STRATEGIC.town_tiers.routes,
+        permits=extra.towns.permits, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     core:remove_listener('wh3pt_unit_card_select')

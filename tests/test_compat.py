@@ -122,6 +122,22 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIn('需要更新', status.title)
         self.assertIsNone(status.addons)
 
+    def test_installer_prioritises_unsafe_tables_but_preserves_addons(self):
+        record = addon_record(['cap'], {'cap_value': 75})
+        for version, table_name in [('2.31.0', 'building_level'), ('2.32.0', 'building_chain'),
+                                    (trainer_core.VERSION, 'MAIN_UNIT')]:
+            with self.subTest(version=version):
+                name = f'DB/{table_name}_ownership_content_pack_junctions_tables/old'
+                self.game.pack(self.TRACKED, {name: table(1)}, version=version, addons=record)
+                self.assertTrue(check(self.game.path, self.pack).usable)
+                status = detect_installed_mode(self.game.path)
+                self.assertEqual(status.kind, 'stale')
+                self.assertIn('启动退出', status.title)
+                self.assertIn(version, status.desc)
+                self.assertIn('更新或卸载', status.desc)
+                self.assertEqual(status.addons, record)
+                self.assertFalse(status.conflict or status.newer)
+
     def test_manifest_records_optional_modules_and_their_parameters(self):
         record = addon_record(['shop', 'cap', 'bogus'], {'cap_value': 75, 'agent_ai_value': 40})
         self.assertEqual(record, {'enabled': ['cap', 'shop'], 'values': {'cap_value': 75.0}})

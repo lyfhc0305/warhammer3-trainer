@@ -104,7 +104,8 @@ function cm:add_building_to_settlement_queue(slot,key)
     if not reject_commands then pending[#pending+1]=slot.s end
 end
 function cm:get_saved_value(k) return saved[k] end
-function cm:set_saved_value(k,v) saved[k]=v end
+function cm:set_saved_value(k,v) assert(v~=nil); saved[k]=v end
+function cm:clear_saved_value(k) saved[k]=nil end
 function cm:is_local_players_turn(force) assert(force==true); return players_turn end
 core={}
 function core:remove_listener(k) listeners[k]=nil end
@@ -176,6 +177,16 @@ class AutoUpgradeTests(unittest.TestCase):
         self.assertEqual(self.messages()[-1], '建筑自动升级：已开始 1 项，花费 300 金')
         self.assertEqual(self.g.renders, 1)
         self.assertEqual(list(self.g.notices.values()), [])
+
+    def test_town_permission_is_rechecked_before_each_queued_order(self):
+        self.place("""allow=true
+            env.permits=function(key) return allow or key=='normal' end
+            place(1,{slot('first',{cost=10}),slot('town_upgrade',{cost=10}),slot('normal',{cost=10})})""")
+        self.enable()
+        self.api.check()
+        self.g.allow = False
+        self.settle()
+        self.assertEqual(self.commands(), ['first', 'normal'])
 
     def test_every_slot_of_every_settlement_is_visited(self):
         self.place("place(1,{slot('a_2',{cost=10}),slot('b_2',{cost=10})}); place(2,{slot('c_2',{cost=10})})")

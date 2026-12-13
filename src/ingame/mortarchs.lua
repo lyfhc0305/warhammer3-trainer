@@ -85,20 +85,29 @@ local function create_mortarch_actions(env)
     function api.toggle(value)
         if value == false and not api.supported() then return end
         assert(api.supported(), '当前阵营没有死亡统帅收服机制')
-        local enabled = value == nil and not api.enabled() or value == true
-        cm:set_saved_value(setting('enabled'), enabled)
+        local was_enabled = api.enabled()
+        local enabled = value == nil and not was_enabled or value == true
+        -- Older builds could leave snapshots behind after switching off.
+        -- Never replay those over mission progress or reuse them on re-enable.
+        if not was_enabled then
+            for _, name in ipairs(names) do
+                cm:clear_saved_value(setting('restore_' .. name))
+            end
+        end
         if enabled then
+            cm:set_saved_value(setting('enabled'), true)
             sync()
         else
             local f = env.faction()
             cm:remove_effect_bundle(bundle_key, owner)
             for _, name in ipairs(names) do
                 local restore = cm:get_saved_value(setting('restore_' .. name))
-                if restore ~= nil then
+                if was_enabled and restore ~= nil then
                     if restore then cm:lock_ritual(f, key(name)) else cm:unlock_ritual(f, key(name), 0) end
-                    cm:set_saved_value(setting('restore_' .. name), nil)
+                    cm:clear_saved_value(setting('restore_' .. name))
                 end
             end
+            cm:set_saved_value(setting('enabled'), false)
         end
         env.message(enabled and '无条件收服已开：重新打开死亡统帅页面，选择人物后点击收服' or '无条件收服已关；已收服人物保留')
     end

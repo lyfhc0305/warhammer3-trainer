@@ -15,7 +15,7 @@ from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, SIEGE_SUPPLY_RATE_RANG
 from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION, Options,
                           atomic_write, discover_game, install, uninstall, game_path, owned,
                           pack_target, quarantine_conflict, newer_version, user_data_dir)
-from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, manifest_addons, read_manifest, verify_contents
+from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, check_startup_tables, manifest_addons, read_manifest, verify_contents
 from pack_io import read_pack, db_header
 import ui_kit as ui
 from ui_kit import THEME, px, launch_game_or_dir
@@ -30,9 +30,12 @@ ADDON_SPECS = [
     ('ballistic', '旧版全局弹道 / 爆炸覆盖', '兼容移植旧数值，含加强/削弱且影响敌方；旧独有键跳过'),
     ('friendly_fire', '关闭友军伤害', '弹丸、爆炸和漩涡不再伤自己人，也影响敌方；治疗不受影响，数值不变'),
     ('siege_supply', '守城补给增长倍速', '按倍数调整守城与次级城镇战实时补给增速，守方同效（攻城时敌方守军同样加速；仅我方生效请在战役 F9 开启「守城防御补给」）'),
+    ('town_tiers', '小城升至五级', '仅当前单人玩家，适用所有战役。取消后重新安装，保留已建和在建建筑'),
 ]
 ADDON_NAMES = {key: title for key, title, _ in ADDON_SPECS}
 assert tuple(ADDON_NAMES) == ADDON_KEYS
+TOWN_SAVE_WARNING = ('使用过「小城升至五级」的存档可能依赖新增建筑。卸载后可能无法载入。'
+                     '只想停止升级时，在 F9 内政页关闭即可。\n\n')
 
 
 @dataclass(frozen=True)
@@ -81,9 +84,8 @@ def verify_game(game, package=BUNDLE):
     if files.get('wh3pt_mode.txt') != b'ingame-v2':
         raise ValueError('缺少游戏内面板安装包，请重新构建')
     verify_contents(package, read_manifest(package), files)
+    check_startup_tables(files)
     versions = {n.split('\\')[1]: db_header(b)[0] for n, b in files.items() if n.startswith('db\\')}
-    if 'main_unit_ownership_content_pack_junctions_tables' in versions:
-        raise ValueError('此包包含会导致游戏启动退出的兵种归属表，请完整重建修改器包')
     base = read_pack(game / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in versions)
     found = set()
     for name, data in base.items():
@@ -198,10 +200,16 @@ def detect_installed_mode(game_dir):
     try:
         status = check_compatibility(g, target)
         addons = manifest_addons(status.manifest)
+        entries = read_pack(target, lambda n: n == 'wh3pt_mode.txt' or 'ownership_content_pack' in n.lower())
+        try:
+            check_startup_tables(entries)
+        except ValueError:
+            installed = status.manifest.get('trainer_version') or '未知版本'
+            return InstallStatus('stale', '旧包可能导致游戏启动退出',
+                                 f'已安装的 {installed} 含有内容归属表。请先更新或卸载，再启动游戏。', addons)
         if not status.usable:
             title = '修改器包需要更新' if status.state == 'unknown' else '游戏已更新，需要重新适配'
             return InstallStatus('stale', title, status.describe() + '请重新适配并安装；暂时无法适配时先卸载，保证游戏能启动。', addons)
-        entries = read_pack(target, lambda n: n == 'wh3pt_mode.txt')
         if entries.get('wh3pt_mode.txt') != b'ingame-v2':
             return InstallStatus('info', '已安装旧版静态配置包', '当前安装的是旧版战前静态配置包；重新安装即可切换为游戏内实时面板。')
         installed = status.manifest.get('trainer_version')
@@ -210,7 +218,7 @@ def detect_installed_mode(game_dir):
                                  f'本安装器版本为 {VERSION}。请使用较新安装器管理此包。', addons, newer=True)
         if installed != VERSION:
             return InstallStatus('info', f'可更新到 {VERSION}', f'当前安装的是 {installed}。点击「一键安装」更新。', addons)
-        ready = '进入单人战役后按 F9，或点击顶栏「◆ 修改器」呼出面板。'
+        ready = '单人战役按 F9，在总览保存配置或一键加载。「小城升至五级」在安装器附加模块中设置。'
         if addons is None:
             return InstallStatus('ok', '已安装游戏内面板', '这个安装包没有记录附加模块，重新安装后会记录。' + ready)
         if addons['enabled']:
@@ -649,7 +657,7 @@ class Installer(tk.Tk):
             return
         if not messagebox.askyesno(
             '卸载修改器',
-            '建议先在游戏面板内点击「全关」并保存战役，再退出游戏执行卸载。\n'
+            TOWN_SAVE_WARNING + '建议先在游戏面板内点击「全关」并保存战役，再退出游戏执行卸载。\n'
             '直接卸载文件不会清除已有存档中的效果包。是否现在卸载？',
         ):
             return

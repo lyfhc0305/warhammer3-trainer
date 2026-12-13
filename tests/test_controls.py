@@ -69,7 +69,7 @@ class InstallerTests(unittest.TestCase):
         # The pack in the game directory wins over the remembered selection.
         self.assertTrue(win.addons['cap'].get()); self.assertFalse(win.addons['shop'].get())
         self.assertEqual(win.values['cap'].get(), '50')
-        self.assertEqual(win.addon_summary.text_value, '已选 1 / 7')
+        self.assertEqual(win.addon_summary.text_value, '已选 1 / 8')
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         self.assertEqual(win.reinstall_cta_btn.text_value, '重新安装 / 更新')
         self.assertFalse(win._addons_open)
@@ -77,7 +77,7 @@ class InstallerTests(unittest.TestCase):
         win.addons['shop'].set(True)
         self.assertEqual(win.primary_cta_btn.text_value, '重新安装以应用更改')
         self.assertEqual(win.reinstall_cta_btn.text_value, '启动游戏')
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 7 · 未应用')
+        self.assertEqual(win.addon_summary.text_value, '已选 2 / 8 · 未应用')
         win.addons['shop'].set(False)
         self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
         win.values['cap'].set('100')
@@ -97,7 +97,7 @@ class InstallerTests(unittest.TestCase):
         saved = json.loads(settings.read_text(encoding='utf-8'))
         self.assertEqual(set(saved), {'game', 'addons', 'addon_values'})
         self.assertEqual(saved['addons'], {'building': False, 'cap': True, 'agent_ai': False, 'shop': False, 'ballistic': False,
-                                           'friendly_fire': False, 'siege_supply': False})
+                                           'friendly_fire': False, 'siege_supply': False, 'town_tiers': False})
         self.assertEqual(saved['addon_values'], {'cap_value': '100', 'agent_ai_value': '100', 'siege_supply_value': '5'})
         self.assertEqual(win.logs[-1][:4], '已安装：')
         win._draw_badge(inst.InstallStatus('error', '游戏目录无效', 'x'))
@@ -119,7 +119,7 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(win.addons['building'].get()); self.assertTrue(win.addons['agent_ai'].get())
         self.assertFalse(win.addons['cap'].get())
         self.assertEqual((win.values['cap'].get(), win.values['agent_ai'].get(), win.values['siege_supply'].get()), ('60', '80', '5'))
-        self.assertEqual(win.addon_summary.text_value, '已选 2 / 7')
+        self.assertEqual(win.addon_summary.text_value, '已选 2 / 8')
         self.assertEqual(win.primary_cta_btn.text_value, '一键安装')
         self.assertEqual(win.selected_addons(), {'building': True, 'agent_ai': True, 'agent_ai_value': 80.0})
         win.addons['siege_supply'].set(True)
@@ -131,6 +131,30 @@ class InstallerTests(unittest.TestCase):
             win.close()
             destroy.assert_called_once()
         self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['addons']['building'], True)
+
+    def test_startup_risk_blocks_launch_and_keeps_update_settings(self):
+        import ingame_installer as inst
+        status = inst.InstallStatus('stale', '旧包可能导致游戏启动退出', '请先更新或卸载',
+                                    {'enabled': ['cap'], 'values': {'cap_value': 75}})
+        inst, win, _ = self.window(status, settings={'game': inst.GAME})
+        self.assertEqual(win.primary_cta_btn.text_value, '重新适配并安装')
+        self.assertEqual(win.selected_addons(), {'cap': True, 'cap_value': 75})
+        with patch.object(inst, 'launch_game_or_dir') as launch, patch.object(inst.messagebox, 'showwarning') as warning:
+            win.open_game()
+            launch.assert_not_called()
+            self.assertIn('启动退出', warning.call_args.args[1])
+
+    def test_installer_town_switch_and_save_warning(self):
+        import ingame_installer as inst
+        installed = inst.InstallStatus('ok', '已安装', '')
+        inst, win, _ = self.window(installed, settings={'game': inst.GAME, 'addons': {'town_tiers': True}})
+        self.assertTrue(win.addons['town_tiers'].get())
+        self.assertTrue(win.selected_addons()['town_tiers'])
+        with patch.object(inst.messagebox, 'askyesno', return_value=False) as confirm, \
+                patch.object(inst, 'uninstall') as remove:
+            win.remove()
+            self.assertIn('存档可能依赖新增建筑', confirm.call_args.args[1])
+            remove.assert_not_called()
 
     def test_addon_number_fields_follow_their_switches(self):
         import ingame_installer as inst

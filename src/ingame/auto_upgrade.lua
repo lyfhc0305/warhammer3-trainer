@@ -124,6 +124,7 @@ local function create_auto_upgrade(env)
     -- and may have used up a province's building cap. Names the first condition that
     -- fails, the same ones the building browser shows.
     local function blocker(item)
+        if env.permits and not env.permits(item.key) then return 'TownTiersOff' end
         local cqi, argument, level = item.cqi, '(' .. item.slot .. ')', item.level .. '.'
         if not settlement_open(cqi) then return 'settlement' end
         if not slot_free(cqi, item.slot) then return 'slot' end
@@ -239,6 +240,7 @@ local function create_auto_upgrade(env)
             '保留存款须为 0～10000000 的整数')
         reserve = value
         cm:set_saved_value(env.setting('auto_upgrade', 'reserve'), reserve)
+        cm:clear_saved_value(env.setting('auto_upgrade', 'profile_input'))
         if not quiet then
             env.message(reserve > 0
                 and ('建筑自动升级：保留存款底线已设为 ' .. tostring(reserve) .. ' 金')

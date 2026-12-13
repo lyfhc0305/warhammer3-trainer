@@ -491,7 +491,7 @@ local function create_views(ctx)
         return result
     end
 
-    local function draw_gold_block(holder, y)
+    local function draw_gold_block(holder, y, income_text, income_on)
         section(holder, 'gold', y, '国库资金', nil, ROW_W)
         local ok_f, f = pcall(ctx.faction)
         local gold = (ok_f and f.treasury) and (group_digits(f:treasury()) .. ' 金') or '—'
@@ -500,9 +500,8 @@ local function create_views(ctx)
             local b = button(holder, 'gold_' .. tostring(item[1]), CX + ROW_W - (4 - idx) * 64 - (3 - idx) * 8, y + 30, 64, 36, item[2], 'active')
             b:SetDisabled(M.busy)
         end
-        local income_on, income_value = ctx.income.read()
         button(holder, 'income_open', CX + ROW_W - 180, y, 180, 24,
-            '收入增幅  ' .. (income_on and ('+' .. tostring(income_value) .. '%') or '未开启') .. '  ›',
+            '收入增幅  ' .. income_text .. '  ›',
             income_on and 'enabled' or 'ghost_page')
     end
 
@@ -552,14 +551,25 @@ local function create_views(ctx)
         local function block(id, h, signature, draw) blocks[#blocks + 1] = {id = id, h = h, signature = signature, draw = draw} end
         local ok_f, f = pcall(ctx.faction)
         local treasury = ok_f and f.treasury and f:treasury() or 0
-        local income_on, income_value = ctx.income.read()
-        block('home_gold', 78, table.concat({tostring(treasury), tostring(income_on), tostring(income_value), tostring(M.busy)}, '|'), draw_gold_block)
+        local ok_income, income_on, income_value = pcall(ctx.income.read)
+        local income_text = not ok_income and '待核实' or income_on and ('+' .. tostring(income_value) .. '%') or '未开启'
+        block('home_gold', 78, table.concat({tostring(treasury), income_text, tostring(M.busy)}, '|'),
+            function(holder, y) return draw_gold_block(holder, y, income_text, ok_income and income_on) end)
         if #resources > 0 then
             local item = resources[ui.home_resource_page]
             block('home_res', 72, table.concat({tostring(ui.home_resource_page), tostring(#resources), tostring(item.value),
                 tostring(strategic_draft['resource_' .. item.index]), tostring(M.busy)}, '|'),
                 function(holder, y) return draw_resource_block(holder, y, resources) end)
         end
+        block('home_profile', 46, tostring(M.busy), function(holder, y)
+            label(holder, 'profile_title', CX, y, ROW_W - 224, 34, '跨存档配置', 'body')
+            local save = button(holder, 'profile_save', CX + ROW_W - 216, y, 104, 34, '保存配置', 'active')
+            local load = button(holder, 'profile_load', CX + ROW_W - 104, y, 104, 34, '一键加载', 'accent')
+            save:SetTooltipText('覆盖本机配置，保存持续开关、配套数值和精英招募选择。', true)
+            load:SetTooltipText('按保存的配置替换当前设置，可撤销。不会执行加钱、加经验或设置资源等指令。', true)
+            save:SetDisabled(M.busy)
+            load:SetDisabled(M.busy)
+        end)
         block('sec_fav', SECTION_H, '常用|' .. #favs, function(holder, y) section(holder, 'fav', y, '常用', #favs > 0 and (#favs .. ' 项') or '点 ☆ 收藏', ROW_W) end)
         if #favs == 0 then
             block('home_fav_empty', 52, 'empty', function(holder, y)
@@ -1299,6 +1309,10 @@ local function create_views(ctx)
             if ui.query == '' and ui.search_text == '' then ui.search_open = false end
             ui.query, ui.search_text = '', ''
             if search then search:SetStateText('') end
+        elseif id == 'profile_save' or id == 'profile_load' then
+            local ok = ctx.guarded(function() ctx.profile(id == 'profile_save', offer_undo) end)
+            if not ok or M.busy then render() end
+            return
         elseif id == 'clear' then
             if ui.armed then
                 ui.armed = nil
@@ -1375,7 +1389,11 @@ local function create_views(ctx)
         elseif id == 'crevert_auto_upgrade' then
             V.capture()
             local up = ctx.auto_upgrade()
-            if up then cmd_draft.auto_upgrade = tostring(up.reserve()); V.sync_cmd_input('auto_upgrade') end
+            if up then
+                cmd_draft.auto_upgrade = tostring(up.reserve())
+                cm:clear_saved_value(ctx.setting('auto_upgrade', 'profile_input'))
+                V.sync_cmd_input('auto_upgrade')
+            end
         elseif id == 'skill_template' then
             V.capture()
             local e, err = ctx.auto_skills().editor(M.selected_cqi)
@@ -1501,7 +1519,11 @@ local function create_views(ctx)
             elseif action == 'revert' then
                 V.capture()
                 local on, actual = ctx.read(def)
-                if on then draft[key] = tostring(actual); V.sync_input(key) end
+                if on then
+                    draft[key] = tostring(actual)
+                    cm:clear_saved_value(ctx.setting(key, 'profile_input'))
+                    V.sync_input(key)
+                end
             end
         end
         render(substring(id, 1, 4) == 'tab_' or id == 'favourites_only' or id == 'sheet_close')

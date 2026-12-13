@@ -5,6 +5,7 @@
 local FAR = 1e9
 local TACTICS_TUNE = {
     hold_limit=150000, march_seconds=18, march_interval=5500, march_run_interval=3200,
+    superior_gap=155, superior_ratio=1.5,
     march_run_gap=220, march_fire_gap=380, contact=110, commit_gap=175, short_step=8,
     stall_limit=14000, detour_limit=14000, rescue_range=130, evade_turn=8000, evade_limit=16000,
     screen_setup=7000, screen_duration=25000, screen_rearm=20000,
@@ -1188,6 +1189,7 @@ new_general_tactics = function(ctx)
         -- Keep short-range skirmishers close to the main fight even
         -- if a range modifier allows an isolated shot much earlier.
         if f.formation and s.extended and s.harasser and s.flanker and s.nominal<110 and not r.fighting
+            and not (r.nearest and r.u:unit_in_range(r.nearest.u))
             and s.speed>=7 and not r.flying and r.nearest and r.nearest_dist>110 and r.threat_dist>100
             and r.strength>.5 and not r.wavering and not s.fixed and not exhausted(r) then
             local d=math.min(70,r.nearest_dist-100)/r.nearest_dist
@@ -1735,9 +1737,9 @@ new_general_tactics = function(ctx)
         if r.stand and d>f.release_range and not rescue then return false end
         -- With a very thin front, a long pursuit can leave the whole wing exposed.
         if f.focus_close and d>130 and r.nearest_dist<105 and not e.fighting and not rescue then return false end
-        if r.covering and d>85 and not rescue then return false end
+        if r.covering and d>math.max(85,f.intercept) and not rescue then return false end
         if phase=='hold' and d>C.engage and not rescue then return false end
-        if r.group.mode=='volley' and d>65 and not rescue then return false end
+        if r.group.mode=='volley' and d>f.intercept and not rescue then return false end
         if not rescue and r.nearest_dist<260 and d>r.nearest_dist*1.65+55 and role=='line'
             and catchable(r,r.nearest) then return false end
         if #f.managed>=5 and phase=='battle' and d<125 and (e.fighting or e.s.shooter or e.isolated)
@@ -2227,7 +2229,8 @@ new_general_tactics = function(ctx)
                 end
             end
             if best then
-                local x,z=best.x+32*f.ax,best.z+32*f.az
+                local guard=math.max(32,r.along-best.along)
+                local x,z=best.x+guard*f.ax,best.z+guard*f.az
                 if (r.x-x)^2+(r.z-z)^2>25^2 and r.u:can_reach_position(ground(x,z)) then return move(x,z,true) end
                 return stop_running(r)
             end
@@ -2238,14 +2241,13 @@ new_general_tactics = function(ctx)
             local offset=lateral(f,r)-(r.guard_wing or (f.compact and (f.wall and 15 or 40) or 0))
             if math.abs(offset)>(f.compact and 22 or 45) then
                 local shift=offset*(f.wall and .55 or f.compact and .82 or .64)
-                local back=f.compact and (f.wall and 6 or 22) or 0
+                local step=0
                 -- With enough foot to cover both wings, put the other
                 -- spear formations in front of the ranged line.
-                if r.guard_wing then back=0
-                elseif f.screen_ranged and r.s.spear then
-                    back=math.max(-20,math.min(0,r.along-f.line_anchor-55))
+                if not r.guard_wing and f.screen_ranged and r.s.spear then
+                    step=math.min(20,math.max(0,f.line_anchor+55-r.along))
                 end
-                local x,z=r.x-shift*f.az-back*f.ax,r.z+shift*f.ax-back*f.az
+                local x,z=r.x-shift*f.az+step*f.ax,r.z+shift*f.ax+step*f.az
                 if r.u:can_reach_position(ground(x,z)) then return move(x,z,true) end
             end
         end
@@ -2265,13 +2267,10 @@ new_general_tactics = function(ctx)
 
     local function submit(f,queue,r,plan)
         local old=plans[r.id]
-        -- The per-tick order budget can expire before every obsolete
-        -- slot has been cancelled. Preserve cancellation on the old order.
-        if old and old.regroup and not r.fighting and (not plan or plan==KEEP)
-            and (old.cancelled or f.end_regroup or ctx.doctrine()~='auto') then
-            old.cancelled=true
-            plan={kind='halt',urgent=true}
-        end
+        -- A slot expires with the assembly. Retry until the new order
+        -- is actually issued, even if this tick runs out of orders.
+        if old and old.regroup and not f.regroup and not r.fighting
+            and (not plan or plan==KEEP) then plan={kind='halt',urgent=true} end
         if not plan or plan==KEEP then return end
         local priority=plan.urgent and 1 or plan.ranged and 2 or plan.kind=='attack' and 3 or 4
         queue[#queue+1]={rec=r,plan=plan,priority=priority,last=old and old.at or -1}
@@ -2288,9 +2287,8 @@ new_general_tactics = function(ctx)
         end
     end
 
-    -- The opening is selected once, before contact. A narrow front
-    -- keeps the first ranks within supporting distance. Against a
-    -- dissimilar force allow a single lateral shift as it approaches.
+    -- Choose the opening once, before contact. Keep mutual support
+    -- without sending units back through their own deployment.
     local rally,opening_done,rallied,thin,short_line,formation
     local heavy_guns,lanes
     local function opening_shape(f,ready)
@@ -2331,8 +2329,13 @@ new_general_tactics = function(ctx)
         if volley>=3 or long>=2 then return 'pivot' end
         return 'crossfire'
     end
-    local function rally_slots(f,ready,depth,shift,short,shape)
-        local columns,spacing,interval=short and 3 or 4,short and 18 or 29,short and 18 or 28
+    local function in_opening_range(r)
+        return (r.s.shooter or r.s.arty) and r.nearest and r.u:ammo_left()~=0
+            and (r.long_shot or (r.nearest_dist<=r.s.reach and r.u:unit_in_range(r.nearest.u)))
+    end
+    local function rally_slots(f,ready,front,shift,short,shape)
+        local pitch=shape and 18 or 16
+        local columns,spacing,interval=short and 3 or 4,short and pitch or 29,short and pitch or 28
         local rows={{},{}}
         for _,r in ipairs(ready) do
             if not r.s.fixed and (shape or not r.s.arty) then
@@ -2345,12 +2348,28 @@ new_general_tactics = function(ctx)
             end
         end
         local slots,front_ranks={},1
+        local rear_spacing=shape=='compact' and f.ours.shooters*2>#ready and 30 or shape and 18 or short and 32 or 0
         for k,row in ipairs(rows) do
             table.sort(row,function(a,b)
                 local x,y=lateral(f,a),lateral(f,b)
                 return x<y or (x==y and a.id<b.id)
             end)
             local ranks=math.max(1,math.ceil(#row/columns))
+            -- A rank that would need to back up must spread across the
+            -- line instead of stacking several files at the same spot.
+            if #row>0 then
+                local leading=-FAR
+                for _,r in ipairs(row) do leading=math.max(leading,r.along) end
+                local room=front-leading+(k==1 and 5 or -front_ranks*interval-rear_spacing)
+                if k==1 then
+                    -- Keep depth already present in the deployment. Reserve
+                    -- a full interval only where the support line needs it.
+                    local rear=-FAR
+                    for _,r in ipairs(rows[2]) do rear=math.max(rear,r.along) end
+                    room=math.min(room+interval*.5,front+5-rear-interval)
+                end
+                ranks=math.min(ranks,math.max(1,1+math.floor(room/interval)))
+            end
             local width=math.ceil(#row/ranks)
             if k==1 then front_ranks=ranks end
             for i,r in ipairs(row) do
@@ -2358,7 +2377,7 @@ new_general_tactics = function(ctx)
                 local lateral_step=(math.floor((i-1)/ranks)-(width-1)/2+rank*.25)*spacing
                 -- Keep the rear rank outside the first collision even
                 -- when there are very few line units to soak it up.
-                local rear_gap=shape=='compact' and f.ours.shooters*2>#ready and 30 or shape and 18 or short and 32 or 0
+                local rear_gap=rear_spacing
                 if shape=='crossfire' and k==2 then
                     if r.s.arty then rear_gap=92
                     elseif r.s.direct then
@@ -2370,7 +2389,9 @@ new_general_tactics = function(ctx)
                     -- Arcing fire can stay behind the centre.
                     if r.s.direct then
                         lateral_step=lateral_step+(lateral_step>0 and 32 or -32)
-                        rear_gap=22
+                        -- When deployed level with the bowmen, take the
+                        -- outside lane halfway up to the front rank.
+                        rear_gap=math.min(22,(front-r.along)/2-front_ranks*interval)
                     else
                         rear_gap=48
                     end
@@ -2379,39 +2400,56 @@ new_general_tactics = function(ctx)
                 slots[r.id]={side=lateral_step,back=back}
             end
         end
-        -- Shorten the entire move near a boundary. Do not strand the
-        -- slow wing on the wrong side of terrain or detach a battery.
+        -- Clamping forward movement and shortening orders at a boundary
+        -- can project different ranks onto the same point. Reserve actual
+        -- positions across both rows, including units that stay to fire.
+        local anchors,movers={},{}
+        for _,r in ipairs(ready) do
+            if not slots[r.id] or (r.threat_dist>55 and in_opening_range(r)) then
+                anchors[#anchors+1]=r
+                if slots[r.id] then slots[r.id].x,slots[r.id].z=r.x,r.z end
+            else
+                movers[#movers+1]=r
+            end
+        end
+        local gap=math.min(spacing,interval)
+        local function free(positions,x,z)
+            for _,q in ipairs(positions) do
+                if (q.x-x)^2+(q.z-z)^2<gap^2-.001 then return false end
+            end
+            return true
+        end
         for _,scale in ipairs({1,.6,.3}) do
-            local clear=true
-            for _,r in ipairs(ready) do
+            local clear,used=true,{}
+            for _,r in ipairs(anchors) do used[#used+1]=r end
+            for _,r in ipairs(movers) do
                 local p=slots[r.id]
-                if p then
-                    local side,back=shift*scale+p.side,(depth+p.back)*scale
-                    p.x,p.z=f.cx+side*f.az-back*f.ax,f.cz-side*f.ax-back*f.az
-                    if not r.u:can_reach_position(ground(p.x,p.z)) then clear=false;break end
+                local side=(shift+p.side-lateral(f,r))*scale
+                local step=math.max(0,front-p.back-r.along)*scale
+                local direction=side>0 and 1 or -1
+                p.x=nil
+                -- Search symmetrically, preferring the unit's own wing.
+                for i=0,2*#used do
+                    local offset=side+direction*math.ceil(i/2)*gap
+                    direction=-direction
+                    local x,z=r.x+offset*f.az+step*f.ax,r.z-offset*f.ax+step*f.az
+                    if offset^2+step^2<=12^2 then x,z=r.x,r.z end
+                    if free(used,x,z) and r.u:can_reach_position(ground(x,z)) then
+                        p.x,p.z=x,z
+                        used[#used+1]=p
+                        break
+                    end
                 end
+                if not p.x then clear=false;break end
             end
             if clear then return slots end
         end
     end
 
-    -- Keep a firing battery in action if it cannot move. A mobile
-    -- battery can finish moving into its lane before its first shot.
-    local function ready_to_fire(r,p,f)
-        -- An isolated shooter should not leave the screen just to
-        -- exploit a temporary range advantage. A full volley can open
-        -- early when the battle API confirms an actual shot.
-        local careful=r.s.extended and (f.ours.shooters*3<=#f.managed or f.ours.shooters<=1)
-            and not (r.s.hybrid and not r.s.melee and not r.s.large and role_range(r.s)<105)
-        if careful and r.s.shooter and not r.s.fixed and not r.s.arty and p and general_dist(r,p)>12 then
-            return r.nearest_dist<r.s.nominal*0.68
-        end
-        if r.long_shot and r.threat_dist>55 then return true end
-        local direct=f.free_fire and formation and r.s.direct and not r.s.arty
-            and (f.ours.shooters*3>=#f.managed or (not f.range_edge and f.ours.fast==0))
-        if (r.s.extended or direct) and (r.s.shooter or r.s.arty)
-            and r.nearest and r.nearest_dist<=r.s.reach and r.threat_dist>55 and r.s.reach>=100
-            and r.u:unit_in_range(r.nearest.u) then return true end
+    -- Preserve a working firing position, even for a single boosted bow.
+    -- fire_control still verifies line of sight, friendly fire and ammunition.
+    local function ready_to_fire(r,p)
+        if r.threat_dist>55 and in_opening_range(r) then return true end
         if not formation then
             return r.s.arty or (r.role=='shooter' and (r.s.fixed or r.nearest_dist<r.s.reach*.68))
         end
@@ -2428,16 +2466,6 @@ new_general_tactics = function(ctx)
             return r.nearest_dist<r.s.reach*.89
         end
         return r.role=='shooter' and r.nearest_dist<r.s.reach*.68
-    end
-
-    local function shift_line(ready,sign)
-        rally.adjusted=true
-        local x,z=sign*110*rally.az-35*rally.ax,-sign*110*rally.ax-35*rally.az
-        for _,r in ipairs(ready) do
-            local p=rally.slots[r.id]
-            if not p or not r.u:can_reach_position(ground(p.x+x,p.z+z)) then return end
-        end
-        for _,p in pairs(rally.slots) do p.x,p.z=p.x+x,p.z+z end
     end
 
     local function regroup(f,ready,queue)
@@ -2462,8 +2490,6 @@ new_general_tactics = function(ctx)
         for _,e in ipairs(f.standing) do
             pressure=pressure+e.worth*(lateral(f,e)>0 and 1 or -1)
         end
-        -- A thin army retains the previous opening and the original
-        -- thresholds. A full line can wait until contact is imminent.
         local short=short_line or (not rally and (f.form_line or
             (#f.friends*10<=#f.standing*7 and f.our_power<.70*f.their_power)))
         local near=FAR
@@ -2478,44 +2504,53 @@ new_general_tactics = function(ctx)
         if not rally then
             if near>420 then return end
             local shape=opening_shape(f,ready)
+            -- Skip movement at contact distance, retaining the profile
+            -- used by targeting and blocked-lane recovery.
+            local close=math.min(near,f.gap)<=f.engage_gap
             -- Do not spend the opening widening a range deficit under
             -- artillery. Keep formation metadata for the actual advance.
-            if phase~='hold' and f.outgunned and f.cross_range and f.ours.foot>=2 and f.ours.fast>=2
+            local outranged=phase~='hold' and f.outgunned and f.cross_range and f.ours.foot>=2 and f.ours.fast>=2
                 and f.foes.artillery>0 and f.front-f.line_anchor<=40 and near<=f.foes.reach
-                and f.ours.artillery==0 and f.formed_support>=2 then
+                and f.ours.artillery==0 and f.formed_support>=2
+            if close or outranged then
                 opening_done,rallied,short_line,formation=true,true,short,shape
                 thin=f.our_power<.70*f.their_power
-                ctx.jot('advance','reason','outranged','reach',f.ours.reach,'opposing',f.foes.reach)
+                if outranged then ctx.jot('advance','reason','outranged','reach',f.ours.reach,'opposing',f.foes.reach) end
                 return
             end
-            local depth=f.form_line and 200 or short and 350 or 195
-            if shape=='compact' and f.ours.shooters*2>#ready then depth=f.range_edge and 70 or 220 end
-            if shape=='compact' and f.ours.shooters==0 and f.foes.shooters==0 then depth=85 end
-            local shift=(pressure>0 and -1 or 1)*(f.form_line and 45 or short and 55 or 35)
+            local firing=0
             for _,r in ipairs(ready) do
-                local base=role_range(r.s)
-                if (shape=='barrage' and base>=300) or r.s.fixed or (r.s.arty and not full)
-                    or (shape=='compact' and (r.s.arty or (base>=320 and r.s.has_ammo))) then
-                    depth=math.min(depth,math.max(0,-r.along-32))
-                    shift=math.min(55,math.max(-55,lateral(f,r)))
+                if in_opening_range(r) then firing=firing+1 end
+            end
+            -- Set the guard in front of a firing line. With no working
+            -- volley, close the distance as a group. An outnumbered line
+            -- can shorten its frontage without conceding ground.
+            local guard=phase=='hold' or (firing>0 and not f.outgunned)
+            local advance=guard and 32 or 45
+            if f.underdog and not guard then
+                -- Keep a thin line close to its support. If both started
+                -- abreast, the infantry must create the missing separation.
+                advance=short and 26 or 50
+                if short then
+                    for _,r in ipairs(ready) do
+                        if (r.role=='shooter' or r.s.arty) and r.along>=f.front-20 then
+                            advance=50
+                            break
+                        end
+                    end
                 end
             end
-            local count=0
-            for _,r in ipairs(ready) do
-                if r.s.extended and (r.s.shooter or r.s.arty) and r.nearest
-                    and r.nearest_dist<r.s.reach and r.u:unit_in_range(r.nearest.u) then count=count+1 end
-            end
-            if count>=2 and count*4>=#ready then
-                depth=math.min(65,depth)
-                shift=shift*.5
-            end
-            local slots=rally_slots(f,ready,depth,shift,short,shape)
+            advance=math.max(0,math.min(advance,f.gap-C.contact))
+            local front=math.max(0,math.min(f.front,f.line_anchor+35))+advance
+            local offset=f.range_edge and 30 or (short and f.underdog) and 100 or 45
+            local shift=(pressure>0 and -1 or 1)*offset
+            local slots=rally_slots(f,ready,front,shift,short,shape)
             if not slots then opening_done=true;return end
             rallied,short_line,formation=true,short,shape
             thin=f.our_power<.70*f.their_power
             rally={start=t,slots=slots,ex=f.ex,ez=f.ez,ax=f.ax,az=f.az,
                 count=#ready,enemies=#f.standing,power=f.our_power}
-            ctx.jot('regroup','ours',f.our_power,'theirs',f.their_power,'depth',depth,
+            ctx.jot('regroup','ours',f.our_power,'theirs',f.their_power,'advance',advance,'firing',firing,
                 'short_line',short or nil,'formation',formation)
         end
         local elapsed=t-rally.start
@@ -2524,14 +2559,12 @@ new_general_tactics = function(ctx)
         f.interrupted=(elapsed>=11000 and closing<9)
             or (elapsed>=3500 and closing<2 and f.outgunned and f.under_fire>0 and f.foes.artillery>0)
             or (formation and f.our_power<.94*rally.power)
-        local limit=formation and (formation=='compact' and 68000 or 90000) or short and 104000 or 57000
-        if elapsed>=limit or f.interrupted then
+        local limit=f.press_edge and 16000 or 55000
+        local release=(f.press_edge or f.ours.shooters==0) and f.engage_gap or 60
+        if not formation then release=75 end
+        if near<=release or f.gap<=release or elapsed>=limit or f.interrupted then
             opening_done,rally=true,nil
             return
-        end
-        if formation and formation~='compact' and formation~='barrage' and elapsed>=22000 and not rally.adjusted
-            and f.under_fire==0 and near>85 then
-            shift_line(ready,pressure>0 and -1 or 1)
         end
         for _,r in ipairs(ready) do
             local p=rally.slots[r.id]
@@ -2545,11 +2578,11 @@ new_general_tactics = function(ctx)
         f.regroup=true
         for _,r in ipairs(ready) do
             local p=rally.slots[r.id]
-            if ready_to_fire(r,p,f) then
+            if ready_to_fire(r,p) then
                 submit(f,queue,r,fire_control(r,f))
             elseif p and general_dist(r,p)>12 then
                 local w=r.u:ordered_width()
-                local width=w and w>0 and not r.s.single and math.min(w,short and 18 or 25) or nil
+                local width=w and w>0 and not r.s.single and math.min(w,short and (formation and 18 or 16) or 25) or nil
                 local order=move(p.x,p.z,true,general_bearing(rally.ax,rally.az),width)
                 order.regroup=true
                 submit(f,queue,r,order)
@@ -2653,9 +2686,11 @@ new_general_tactics = function(ctx)
                 end
             end
         end
+        local auto=ctx.doctrine()=='auto'
+        f.press_edge=auto and phase~='hold' and #f.standing>0 and f.our_power>f.their_power*C.superior_ratio
+        f.engage_gap=f.press_edge and C.superior_gap or C.contact
         local assembling=rally~=nil
         if regroup(f,ready,queue) then return dispatch(f,queue) end
-        local auto=ctx.doctrine()=='auto'
         f.formation=auto and formation or nil
         f.heavy_guns=f.formation and heavy_guns
         f.full_line=f.formation~=nil
@@ -2671,10 +2706,9 @@ new_general_tactics = function(ctx)
         -- Faster obstacle recovery needs a decisive lead. Keep the
         -- screen together if the last few enemies still match our power.
         f.clear_path=f.finish and f.our_power>=f.their_power*2
-        -- Let an unopposed wing finish its current short move until its
-        -- next order. Cancel stale movement on contact or a change in forces.
-        f.end_regroup=assembling and not rally and (f.fights>0 or f.under_fire>0
-            or not (f.underdog or f.form_line) or f.interrupted)
+        if assembling and phase=='advance' then
+            f.march,march_at,f.order_limit=true,now(),#f.managed
+        end
         if phase=='pursuit' then
             progress,evasion,exposed={},{},{}
             for _,r in ipairs(ready) do
@@ -2725,18 +2759,21 @@ new_general_tactics = function(ctx)
         -- mutual support instead of running through their line.
         local t=now()
         f.compact=not f.enemy_artillery
-        f.release_range=f.compact and 55 or 75
+        local press=auto and not f.underdog and phase~='hold'
+        f.release_range=press and f.engage_gap or f.compact and 55 or 75
+        f.intercept=press and f.release_range or 65
         if screen_since and t-screen_since>=C.screen_duration then
             screen_cooldown,screen_since=t+C.screen_rearm,nil
         end
         if #ready>=4 and phase~='hold' and f.fights==0 and f.under_fire==0
-            and t>=(screen_cooldown or 0) then
+            and (not press or (f.stop_shoot and not f.press_edge)) and t>=(screen_cooldown or 0) then
             -- Velocity starts at zero on the first sighting. A short
             -- assembly window avoids launching a raid during this gap.
             local forming=f.compact and f.gap>C.contact and not f.stop_shoot and t-phase_at<C.screen_setup
             for _,r in ipairs(free) do
-                if r.threat and (r.threat.pace>2 or forming)
-                    and r.threat_dist>(f.compact and 55 or 70) and r.threat_dist<(f.compact and 260 or 230)
+                local e=r.threat
+                if e and (forming or (e.vx*(r.x-e.x)+e.vz*(r.z-e.z))>2*r.threat_dist)
+                    and r.threat_dist>f.release_range and r.threat_dist<(f.compact and 260 or 230)
                     and (r.role=='line' or r.role=='hero' or r.role=='cavalry') then
                     r.stand=true
                     screen_since=screen_since or t

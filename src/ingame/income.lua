@@ -31,7 +31,7 @@ local function create_income_actions(env)
             if pending or cm:get_saved_value('wh3pt_'..owner..'_income_enabled')==true then
                 cm:remove_effect_bundle('wh3pt_income',owner)
             end
-            generation=generation+1;pending=false
+            generation=generation+1;pending=false;failure=nil
         end
         owner=f:name()
         return f
@@ -77,8 +77,25 @@ local function create_income_actions(env)
     end
     function api.read()
         local f=faction()
-        if cm:get_saved_value(key(f,'enabled'))~=true then return false,nil end
-        return true,cm:get_saved_value(key(f,'value'))
+        if cm:get_saved_value(key(f,'enabled'))==true then
+            return true,cm:get_saved_value(key(f,'value'))
+        end
+        -- Keep a failed removal visible and retryable without re-enabling
+        -- the player's saved preference on the next campaign load.
+        if failure then
+            local b=find_bundle(f)
+            if b then
+                local effects=b:effects()
+                for i=0,effects:num_items()-1 do
+                    local e=effects:item_at(i)
+                    if e:key()==gold_effects[1][1] and e:scope()==gold_effects[1][2] then
+                        return true,e:value()
+                    end
+                end
+                error('收入效果包残留，请点全关重试')
+            end
+        end
+        return false,nil
     end
     function api.set(percent)
         assert(not cm:is_multiplayer(), '收入增幅仅支持单人战役')
@@ -111,11 +128,11 @@ local function create_income_actions(env)
         end)
         local fname=f:name()
         local function failed(message)
-            cm:remove_effect_bundle('wh3pt_income',fname)
-            cm:set_saved_value('wh3pt_'..fname..'_income_enabled',false)
             failure=tostring(message);pending=false
+            if percent then pcall(function() cm:remove_effect_bundle('wh3pt_income',fname) end) end
+            cm:set_saved_value('wh3pt_'..fname..'_income_enabled',false)
             log(failure)
-            env.message('收入增幅已暂停：'..failure,true)
+            env.message((percent and '收入增幅已暂停：' or '收入增幅关闭失败，请重试：')..failure,true)
         end
         if not ok then failed(err);error(err) end
         -- One deferred bundle readback, never change values based on income predictions.
@@ -142,8 +159,12 @@ local function create_income_actions(env)
         if env.paused and env.paused() then verify_bundle() else cm:callback(verify_bundle,0.5) end
     end
     function api.refresh()
-        local enabled,percent=api.read()
-        if enabled then api.set(percent) end
+        local f=faction()
+        if cm:get_saved_value(key(f,'enabled'))==true then
+            api.set(cm:get_saved_value(key(f,'value')))
+        elseif find_bundle(f) then
+            api.set(nil)
+        end
     end
     function api.start() env.guard(api.refresh) end
     return api

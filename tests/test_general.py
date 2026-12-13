@@ -1488,7 +1488,7 @@ class GeneralTests(unittest.TestCase):
         self.go('attack')
         self.run_ticks(1, walk=False)
         self.assertGreater(self.order(left).x, left.x)
-        self.assertLess(self.order(left).z, left.z)
+        self.assertEqual(self.order(left).z, left.z)
         self.run_ticks(12, walk=False)
         self.assertGreater(self.order(left).z, left.z)
 
@@ -1531,7 +1531,7 @@ class GeneralTests(unittest.TestCase):
         self.assertGreater(self.order(guard).x, guard.x)
         self.assertEqual(self.order(guard).z, guard.z)
         self.assertGreater(self.order(screen).z, screen.z)
-        self.assertLess(self.order(foot).z, foot.z)
+        self.assertEqual(self.order(foot).z, foot.z)
 
     def test_small_front_does_not_split_to_cover_both_flanks(self):
         left = self.player('spears', -105, 0)
@@ -1542,8 +1542,9 @@ class GeneralTests(unittest.TestCase):
             self.enemy('swords', x, 190)
         self.go('attack')
         self.run_ticks(1, walk=False)
-        self.assertLess(self.order(left).z, left.z)
-        self.assertLess(self.order(right).z, right.z)
+        self.assertEqual(self.order(left).z, left.z)
+        self.assertEqual(self.order(right).z, right.z)
+        self.assertLess(self.order(right).x - self.order(left).x, right.x - left.x)
 
     def test_enemy_artillery_disables_compact_setup(self):
         left = self.approaching_formation()
@@ -1641,6 +1642,62 @@ class GeneralTests(unittest.TestCase):
         self.go()
         self.run_ticks(1, walk=False)
         self.assertEqual(self.general.phase(), 'advance')
+
+    def assertOpeningHoldsGround(self, units, foes, seconds=4):
+        # Check actual movement each second. A few units can change ranks or evade.
+        starts = {u.id: u.z for u in units}
+        forward = 1 if foes[0].z > units[0].z else -1
+        self.go('auto')
+        for second in range(1, seconds + 1):
+            for foe in foes:
+                foe.z -= forward * 3
+            self.run_ticks()
+            behind = [u.id for u in units if forward * (u.z - starts[u.id]) < -1]
+            self.assertLess(2 * len(behind), len(units), f'falling back at {second}s: {behind}')
+        self.assertNotIn('tick failed', '\n'.join(self.g.env_logs.values()))
+
+    def test_auto_opening_stronger_infantry_closes_on_approaching_foes(self):
+        self.g.attacker_side = True
+        line = [self.player('swords', x, 0) for x in range(-70, 71, 20)]
+        foes = [self.enemy('swords', x, 270) for x in range(-30, 31, 20)]
+        self.assertOpeningHoldsGround(line, foes, seconds=12)
+        self.assertGreater(sum(u.z for u in line), 0)
+
+    def test_auto_opening_extended_range_with_friendly_fire_off(self):
+        self.g.attacker_side = True
+        self.g.free_fire = True
+        self.g.DATA.units.archers[21] = 160
+        line = [self.player('swords', x, 0) for x in range(-75, 76, 15)]
+        archers = [self.shooter(x=x, z=-24, reach=640, behaviours={'fire_at_will': True})
+                   for x in (-45, -15, 15, 45)]
+        foes = [self.enemy('swords', x, 225) for x in range(-110, 111, 20)]
+        self.assertOpeningHoldsGround(line + archers, foes, seconds=2)
+        for archer in archers:
+            self.assertIsNotNone(self.target(archer))
+            self.assertFalse(self.order(archer).melee_mode)
+
+    def test_auto_opening_outnumbered_line_facing_negative_z(self):
+        self.g.attacker_side = True
+        line = [self.player('swords', x, 0) for x in range(-30, 31, 20)]
+        foes = [self.enemy('swords', x, -270) for x in range(-60, 61, 20)]
+        self.assertOpeningHoldsGround(line, foes)
+
+    def test_auto_opening_defender_keeps_deployed_line(self):
+        self.g.attacker_side = False
+        line = [self.player('swords', x, 0) for x in (-40, 0, 40)]
+        archers = [self.shooter(x=x, z=-24) for x in (-40, 0, 40)]
+        foes = [self.enemy('swords', x, 270) for x in range(-60, 61, 20)]
+        self.assertOpeningHoldsGround(line + archers, foes)
+        self.assertEqual(self.general.phase(), 'hold')
+
+    def test_auto_opening_exposed_archers_can_still_evade(self):
+        self.g.attacker_side = True
+        line = [self.player('swords', x, 0) for x in range(20, 121, 25)]
+        archers = self.shooter(x=-120)
+        foes = [self.enemy('swords', -120, 18, speed=4)]
+        foes += [self.enemy('swords', x, 200) for x in (30, 50, 70, 90)]
+        self.assertOpeningHoldsGround(line + [archers], foes, seconds=1)
+        self.assertLess(archers.z, 0)
 
     def test_a_much_stronger_army_advances(self):
         self.player('swords', 0, 0)
@@ -4425,6 +4482,40 @@ class GeneralTests(unittest.TestCase):
         foot.shot_at = True
         self.run_ticks(1, walk=False)
         self.assertFalse(self.order(foot).run)
+
+    def test_auto_opening_equal_infantry_engages_at_100_metres(self):
+        self.g.attacker_side = True
+        positions = (-50, -30, -10, 10, 30, 50)
+        line = [self.player('swords', x, 0) for x in positions]
+        for x in positions:
+            self.enemy('swords', x, 100)
+        self.go('auto')
+        self.run_ticks(walk=False)
+        self.assertGreater(sum(self.target(u) is not None for u in line), len(line) // 2)
+
+    def test_auto_opening_stronger_mixed_line_engages_while_firing_at_135_metres(self):
+        self.g.attacker_side = True
+        line = [self.player('swords', x, 0) for x in (-50, -30, -10, 10, 30, 50)]
+        archers = [self.shooter(x=x, z=-20, reach=190) for x in (-30, -10, 10, 30)]
+        for x in (-40, -20, 0, 20, 40):
+            self.enemy('swords', x, 135)
+        self.go('auto')
+        self.run_ticks(2, walk=False)
+        self.assertTrue(any(self.target(u) and not self.order(u).melee_mode for u in archers))
+        self.assertGreater(sum(self.target(u) is not None for u in line), len(line) // 2)
+
+    def test_auto_opening_lateral_movement_does_not_trigger_countercharge_wait(self):
+        # A weakened line still considers waiting for a countercharge.
+        self.g.attacker_side = True
+        line = [self.player('swords', x, 0, hp=.45) for x in (-30, -10, 10, 30)]
+        foes = [self.enemy('swords', x, 90) for x in (-20, 0, 20)]
+        self.go('auto')
+        self.run_ticks(walk=False)
+        for _ in range(5):
+            for foe in foes:
+                foe.x += 4
+            self.run_ticks(walk=False)
+        self.assertGreater(sum(self.target(u) is not None for u in line), len(line) // 2)
 
 
 class GeneralDataTests(unittest.TestCase):

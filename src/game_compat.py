@@ -15,7 +15,7 @@ MANIFEST = 'wh3pt_build.json'
 MARKER_FILE = 'wh3_personal_trainer_marker.txt'
 MARKER = b'WH3-PERSONAL-TRAINER-v2'
 # Optional modules an in-game pack can carry, and the parameter each one takes.
-ADDON_KEYS = ('building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply')
+ADDON_KEYS = ('building', 'cap', 'agent_ai', 'shop', 'ballistic', 'friendly_fire', 'siege_supply', 'town_tiers')
 ADDON_VALUES = {'cap': 'cap_value', 'agent_ai': 'agent_ai_value', 'siege_supply': 'siege_supply_value'}
 
 
@@ -120,6 +120,14 @@ def content_digest(files):
         if name != MANIFEST:
             digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(files[name]).digest())
     return digest.hexdigest()
+
+
+def check_startup_tables(files):
+    """Content ownership is read from the game, never shipped in the Movie pack."""
+    for name in files:
+        parts = name.replace('/', '\\').lower().split('\\')
+        if len(parts) >= 3 and parts[0] == 'db' and parts[1].endswith('_ownership_content_pack_junctions_tables'):
+            raise ValueError('此包包含可能导致游戏启动退出的内容归属表，请完整重建修改器包：' + parts[1])
 
 
 def seal_manifest(files):

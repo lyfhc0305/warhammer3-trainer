@@ -27,6 +27,7 @@ class BattleCase(unittest.TestCase):
                     ammo=0, initial=100, deployed=true, disabled={}, calls=0,
                     fatigue='threshold_fresh', attributes={}}
                 function u:fatigue_state() return self.fatigue end
+                function u:has_attribute(key) return self.attributes[key] == true end
                 function u:set_stat_attribute(key,on) self.attributes[key]=on end
                 function u:unique_ui_id() return self.id end
                 function u:type() return self.key or 'ordinary_unit' end
@@ -1106,7 +1107,7 @@ class GeneralPanelTests(BattleCase):
                 function u:fast_speed() return 5 end
                 function u:slow_speed() return 3 end
                 function u:missile_range() return 0 end
-                function u:has_attribute() return false end
+                function u:has_attribute(key) return self.attributes[key] == true end
                 function u:can_use_behaviour() return false end
                 function u:can_fly() return false end
                 function u:ordered_width() return 40 end
@@ -1176,7 +1177,7 @@ class GeneralPanelTests(BattleCase):
     def test_all_new_rows_fit_inside_the_panel(self):
         self.open_panel()
         panel = self.g.widgets.wh3pt_battle_panel
-        for name in ('silence', 'general_fire', 'general', 'doctrine', 'general_pick', 'general_key',
+        for name in ('silence', 'shield', 'general_fire', 'general', 'doctrine', 'general_pick', 'general_key',
                      'general_line', 'status'):
             widget = self.g.widgets['wh3pt_battle_' + name]
             self.assertLessEqual(widget.y + widget.h, panel.y + panel.h, name)
@@ -1232,6 +1233,87 @@ class GeneralPanelTests(BattleCase):
         self.g.battle_clock = 1300
         self.g.commands.Move()
         self.assertFalse(self.api.general.paused(self.g.own.id))
+
+    SHIELD = 'invulnerable_to_effects_ally'
+
+    def test_shield_is_player_only_restores_prior_flags_and_stays_separate_from_fire(self):
+        self.open_panel()
+        self.g.ordinary.attributes[self.SHIELD] = True
+        button = self.g.widgets.wh3pt_battle_shield
+        self.assertIn('关', button.text)
+        self.click('shield')
+        self.assertIn('开', button.text)
+        self.assertTrue(self.g.own.attributes[self.SHIELD])
+        self.assertEqual(set(self.g.own.attributes.keys()), {self.SHIELD})
+        self.assertIsNone(self.g.ally.attributes[self.SHIELD])
+        self.assertIsNone(self.g.enemy.attributes[self.SHIELD])
+        self.assertFalse(self.api.free_fire())
+        self.click('shield')
+        self.assertFalse(self.g.own.attributes[self.SHIELD])
+        self.assertTrue(self.g.ordinary.attributes[self.SHIELD])
+        self.assertIn('关', button.text)
+
+    def test_shield_follows_reinforcements_control_and_completion(self):
+        self.open_panel()
+        self.click('shield')
+        self.lua.execute("newcomer=make_unit(31,true); table.insert(all_units,newcomer); own.player=false")
+        self.g.timers.wh3pt_battle_revival()
+        self.assertTrue(self.g.newcomer.attributes[self.SHIELD])
+        self.assertFalse(self.g.own.attributes[self.SHIELD])
+        self.g.phases.Complete()
+        self.assertFalse(self.g.newcomer.attributes[self.SHIELD])
+        self.assertFalse(self.g.ordinary.attributes[self.SHIELD])
+
+    def test_shield_failed_attribute_rolls_back_partial_success(self):
+        self.open_panel()
+        self.lua.execute("function ordinary:set_stat_attribute(k,v) end")
+        self.click('shield')
+        self.assertFalse(self.g.own.attributes[self.SHIELD])
+        self.assertIn('未通过回读', self.api.status()[0])
+        self.assertIn('关', self.g.widgets.wh3pt_battle_shield.text)
+
+    def test_shield_retries_restore_and_handles_missing_api(self):
+        self.open_panel()
+        self.click('shield')
+        self.lua.execute("saved_set=own.set_stat_attribute; function own:set_stat_attribute(k,v) end")
+        self.click('shield')
+        self.assertIn('待恢复', self.g.widgets.wh3pt_battle_shield.text)
+        self.lua.execute("own.set_stat_attribute=saved_set")
+        self.click('shield')
+        self.assertFalse(self.g.own.attributes[self.SHIELD])
+        self.lua.execute("own.has_attribute=nil")
+        self.click('shield')
+        self.assertIn('未通过回读', self.api.status()[0])
+        self.assertFalse(self.g.ordinary.attributes[self.SHIELD])
+
+    def test_shield_protects_commander_units_but_never_new_allied_armies(self):
+        self.battlefield()
+        self.open_panel()
+        self.click('general')
+        self.g.timers.wh3pt_battle_general()
+        self.assertTrue(self.api.general.managed(1))
+        self.g.own.player = False
+        self.lua.execute("friend=make_unit(61,false); table.insert(allied_army.items,friend)")
+        self.click('shield')
+        self.assertTrue(self.g.own.attributes[self.SHIELD])
+        self.assertIsNone(self.g.friend.attributes[self.SHIELD])
+        self.assertIsNone(self.g.enemy.attributes[self.SHIELD])
+
+    def test_shield_global_module_warning(self):
+        self.g.GENERAL_DATA.friendly_fire_off = True
+        self.open_panel()
+        self.click('shield')
+        self.assertIn('仍影响双方', self.api.status()[0])
+        self.click('shield')
+        self.assertIn('仍影响双方', self.api.status()[0])
+
+    def test_shield_excludes_replay_and_multiplayer(self):
+        for key in ('replay', 'multiplayer'):
+            self.g[key] = True
+            with self.assertRaisesRegex(Exception, '多人/录像'):
+                self.api.action('shield')
+            self.g[key] = False
+        self.assertIsNone(self.g.own.attributes[self.SHIELD])
 
     def test_the_free_fire_button_switches_says_so_and_is_kept(self):
         self.open_panel()
