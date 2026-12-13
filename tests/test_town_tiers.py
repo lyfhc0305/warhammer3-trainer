@@ -2,17 +2,19 @@
 from collections import Counter
 from pathlib import Path
 import tempfile
+import shutil
+from unittest.mock import patch
 import unittest
 
 from lupa.lua51 import LuaRuntime
 from tests import requires_game
 from build_ingame import build_ingame, rebuild_ui_only
-from database import decode, fields_of
-from game_compat import manifest_addons, read_manifest, seal_manifest
-from ingame_installer import verify_game
+from database import decode, encode, fields_of
+from game_compat import ADDON_KEYS, manifest_addons, read_manifest, seal_manifest
+from ingame_installer import detect_installed_mode, prepare_payload, verify_game
 from pack_io import read_pack, write_pack
 from shop_addon import decode_loc
-from trainer_core import GAME
+from trainer_core import GAME, install, uninstall
 import town_tiers_addon as town
 
 
@@ -51,6 +53,106 @@ class TownTierTests(unittest.TestCase):
                     self.assertIn(down[new], (old, new))
         self.assertEqual(set(down), {r['level_name'] for r in self.out[town.LEVELS]
                                      if not r['chain'].startswith(town.SIDE)})
+
+    KHO = 'wh3_main_kho_settlement_minor'
+
+    def build_variant(self, changes):
+        with patch.object(town, '_read', return_value=({**self.native, **changes}, self.versions)):
+            return town.town_tier_entries(GAME)
+
+    def test_unknown_khorne_route_skips_only_its_own_rows(self):
+        self.assertFalse(self.config['skipped'])
+        first, second, last, fourth, fifth = self.routes[self.KHO]
+        changes = {
+            'missing_edge': {town.UP: [r for r in self.native[town.UP] if (r['from'],r['to']) != (second,last)]},
+            'missing_downgrade': {town.DOWN: [r for r in self.native[town.DOWN] if r['from'] != last]},
+            'extra_branch': {town.UP: self.native[town.UP]+[{'from':last, 'to':'unexpected'}]},
+            'ambiguous_downgrade': {town.DOWN: self.native[town.DOWN]+[{'from':last, 'to':first}]},
+            'missing_level': {town.LEVELS: [r for r in self.native[town.LEVELS] if r['level_name'] != second]},
+            'duplicate_level': {town.LEVELS: self.native[town.LEVELS]+[dict(self.levels[last],level_name='alternate')]},
+            'missing_garrison': {town.GARRISON: [r for r in self.native[town.GARRISON] if r['building_level'] != last]},
+            'missing_variant': {town.VARIANTS: [r for r in self.native[town.VARIANTS] if r['building'] != last]},
+        }
+        for label, changeset in changes.items():
+            with self.subTest(label=label):
+                files, config = self.build_variant(changeset)
+                self.assertEqual(set(config['skipped']), {self.KHO})
+                self.assertEqual(config['routes'], {k:v for k,v in self.routes.items() if k != self.KHO})
+                self.assertIn('wh3_dlc29_kho_settlement_minor_a', config['routes'])
+                expected = [v for group in self.config['locks'].values() for v in group if v not in (fourth,fifth)]
+                self.assertCountEqual([v for group in config['locks'].values() for v in group], expected)
+                for key in (fourth, fifth):
+                    self.assertFalse(any(key.encode() in raw or key.encode('utf-16-le') in raw for raw in files.values()))
+                slots = decode(town.SLOTS, files[f'db\\{town.SLOTS}\\{town.FRAGMENT}'])[1]
+                self.assertFalse(any(r['building_chain']==self.KHO for r in slots))
+
+    def test_multiple_invalid_and_no_remaining_primary_routes(self):
+        for subset in ([self.KHO,'wh3_main_cth_settlement_minor'], list(self.routes)):
+            terminals = {next(k for k in reversed(self.routes[c]) if not k.startswith('wh3pt_')) for c in subset}
+            files, config = self.build_variant({town.DOWN: [r for r in self.native[town.DOWN] if r['from'] not in terminals]})
+            self.assertEqual(set(config['skipped']),set(subset))
+            self.assertEqual(set(config['routes']), set(self.routes)-set(subset))
+            self.assertIn(town.LOC, files)
+            self.assertTrue(config['locks'])
+
+    def test_broken_secondary_route_skipped_without_dangling_references(self):
+        source = next(r for r in self.out[town.LEVELS] if r['chain'].startswith(town.SIDE))
+        chain = source['chain'].removeprefix(town.SIDE)
+        level = source['level_name'].removeprefix(town.SIDE)
+        files, config = self.build_variant({town.UP:self.native[town.UP]+[{'from':level,'to':'unknown'}]})
+        self.assertIn(chain, config['skipped'])
+        self.assertEqual(config['routes'], self.routes)
+        def rows(table):
+            return decode(table, files[f'db\\{table}\\{town.FRAGMENT}'])[1]
+        levels = {r['level_name'] for r in rows(town.LEVELS)}
+        self.assertNotIn(source['level_name'],levels)
+        self.assertNotIn(source['chain'],{r['key'] for r in rows(town.CHAINS)})
+        for table in (town.UP,town.DOWN):
+            for edge in rows(table):
+                if edge['from'].startswith(town.SIDE):
+                    self.assertIn(edge['from'],levels)
+                    self.assertIn(edge['to'],levels)
+
+    def test_incompatible_db_installs_with_and_without_addons(self):
+        # Use a private copy of the game's pack. Remove only Khorne's II -> III.
+        with tempfile.TemporaryDirectory() as temp:
+            game, history = Path(temp)/'game', Path(temp)/'history'
+            data = game/'data'
+            data.mkdir(parents=True)
+            (game/'Warhammer3.exe').touch()
+            shutil.copyfile(Path(GAME)/'data/local_cn.pack',data/'local_cn.pack')
+            db = read_pack(Path(GAME)/'data/db.pack')
+            second, third = self.routes[self.KHO][1:3]
+            for name, raw in db.items():
+                if name.startswith(f'db\\{town.UP}\\'):
+                    version, rows = decode(town.UP, raw)
+                    kept = [r for r in rows if (r['from'],r['to']) != (second,third)]
+                    if len(kept) < len(rows):
+                        db[name] = encode(town.UP, version, kept)
+            (data/'db.pack').write_bytes(write_pack(db))
+            del db
+            for addons in ({},dict.fromkeys(ADDON_KEYS, True)):
+                with self.subTest(addons=bool(addons)), patch('trainer_core.running', return_value=False):
+                    payload = prepare_payload(game, addons, package=game/'missing.pack')
+                    target = install(game, payload, history)
+                    self.assertEqual(verify_game(game,target),payload)
+                    status = detect_installed_mode(game)
+                    self.assertEqual(status.kind,'ok',status.desc)
+                    self.assertIn('已跳过 1 条',status.desc)
+                    self.assertEqual(len(status.town_warnings),1)
+                    self.assertIn(self.KHO,status.town_warnings[0])
+                    self.assertEqual(status.addons['enabled'],list(addons))
+                    files = read_pack(target)
+                    script = files[r'script\campaign\mod\wh3pt_panel.lua'].decode()
+                    lua = LuaRuntime()
+                    lua.compile(script)
+                    strategic = lua.execute(script.splitlines()[0]+';return STRATEGIC')
+                    self.assertIsNone(strategic.town_tiers.routes[self.KHO])
+                    self.assertEqual(len(strategic.town_tiers.routes['wh3_main_cth_settlement_minor']),5)
+                    self.assertGreater(len(strategic.buffs),1000)
+                    self.assertEqual('STRATEGIC.town_tiers.installed = true' in script,bool(addons))
+                    self.assertTrue(uninstall(game, history))
+                    self.assertFalse(target.exists())
 
     def test_content_restricted_buildings_stay_native(self):
         self.assertNotIn(town.LEVEL_OWNERSHIP, self.out)

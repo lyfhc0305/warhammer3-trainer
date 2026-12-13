@@ -18,6 +18,7 @@ local function create_views(ctx)
         visible = false, collapsed = false, sheet = false, overlay = nil,
         strategic_sort = 'recruitment_cost', strategic_category = 'all', own_regiments = true,
         anc_rarity = 'legendary', anc_slot = 'all', anc_sort = 'rarity', own_ancillaries = true,
+        buff_page = 1, buff_group = '全部',
         home_resource_page = 1, armed = nil, undo = nil,
     }
     V.ui = ui
@@ -972,6 +973,48 @@ local function create_views(ctx)
     -- ------------------------------------------------------------------
     -- Render: everything inside the panel below the header, every time.
     -- ------------------------------------------------------------------
+    local buff_groups = {'全部','近战','远程','冲锋','防御','抗性','士气','已选',
+                         '机动','隐蔽','魔法','治疗','复活','经济','内政','军务'}
+    local function draw_buffs()
+        close_list()
+        draw_search(rows_parent)
+        local buffs, results = ctx.buffs(), {}
+        for i, group in ipairs(buff_groups) do
+            local width = math.floor((CW + 4) / 8)
+            button(rows_parent, 'buff_group_' .. i, CX + (i-1)%8*width, 98 + math.floor((i-1)/8)*30, width-4, 26, group,
+                ui.buff_group == group and 'selected' or 'chip')
+        end
+        for index, def in ipairs(STRATEGIC.buffs) do
+            if (ui.buff_group == '全部' or literal_find(def.tags, ui.buff_group, 1, true) or (ui.buff_group == '已选' and buffs.has(def)))
+                and buff_matches(def, ui.query) then results[#results+1] = index end
+        end
+        local size = math.max(1, math.floor((K.FOOTER_Y - 196) / 54))
+        local pages = math.max(1, math.ceil(#results / size))
+        ui.buff_page = math.min(pages, math.max(1, ui.buff_page))
+        label(rows_parent, 'buff_summary', CX, 159, CW-184, 26,
+            '已选 ' .. buffs.count() .. ' · 匹配 ' .. #results .. ' · ' .. ui.buff_page .. '/' .. pages, 'section')
+        button(rows_parent, 'buff_prev', CX+CW-180, 159, 52, 26, '上页','chip'):SetDisabled(ui.buff_page == 1)
+        button(rows_parent, 'buff_next', CX+CW-124, 159, 52, 26, '下页','chip'):SetDisabled(ui.buff_page == pages)
+        button(rows_parent, 'buff_clear', CX+CW-68, 159, 68, 26, '全关','active'):SetDisabled(M.busy or buffs.count()==0)
+        if #results == 0 then label(rows_parent,'buff_empty',CX,206,CW,30,'没有匹配项，请换个关键词或分类','hint') end
+        for slot = 1, size do
+            local index = results[(ui.buff_page-1)*size + slot]
+            if not index then break end
+            local def, y = STRATEGIC.buffs[index], 192 + (slot-1)*54
+            local on = buffs.has(def)
+            local tip = def.label .. ' · ' .. def.tags .. '\n' .. def.hint .. '\n' .. def.key .. '\n' ..
+                (def.attr and '手动战斗中生效，可在战斗面板切换' or def.ability and
+                 '进战前勾选，仅补足未生效的增益。关闭后保留原生效果' or '战役中持续生效')
+            card(rows_parent, 'buff_row_'..index, CX,y,CW,50,'',on and 'enabled' or 'active')
+            label(rows_parent, 'buff_name_'..index,CX+10,y+1,CW-94,24,def.group .. ' · ' .. def.label,'body'):SetTooltipText(tip,true)
+            label(rows_parent, 'buff_hint_'..index,CX+10,y+24,CW-94,23,def.hint,'hint'):SetTooltipText(tip,true)
+            local b = button(rows_parent, 'buff_toggle_'..index,CX+CW-78,y+9,70,32,
+                on and '✓ 已选' or '勾选', on and 'enabled' or 'chip')
+            b:SetTooltipText(tip,true)
+            b:SetDisabled(M.busy)
+        end
+    end
+
     local function render(navigation)
         if not panel then return end
         if root_key(core:get_ui_root()) ~= ui_root then create_ui(); return end
@@ -1002,7 +1045,7 @@ local function create_views(ctx)
         end
         for _, item in ipairs(PAGES) do
             local tab_btn = ctx.controls[PREFIX .. 'tab_' .. item.name]
-            if tab_btn then refit(tab_btn, item.name, (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost') end
+            if tab_btn then refit(tab_btn, item.short or item.name, (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost') end
         end
         if ui.collapsed then return end
         if title_ui then refit(title_ui, ui.sheet and '正在生效' or PAGES[ui.group].title) end
@@ -1029,6 +1072,8 @@ local function create_views(ctx)
             draw_home(act_list)
         elseif ui.group == '精英' then
             draw_strategic()
+        elseif ui.group == '特殊Buff' then
+            draw_buffs()
         elseif ui.group == '神器' then
             draw_ancillaries()
         else
@@ -1171,7 +1216,7 @@ local function create_views(ctx)
         card(panel, 'rail_bg', FRAME_INSET, FRAME_INSET, RAIL_W - FRAME_INSET * (ui.collapsed and 2 or 1), inner_h, '', 'rail_bg')
         card(panel, 'logo_box', (RAIL_W - 34) / 2, 10, 34, 34, '◆', 'logo')
         for i, item in ipairs(PAGES) do
-            button(panel, 'tab_' .. item.name, 8, 56 + (i - 1) * 36, RAIL_W - 16, 32, item.name,
+            button(panel, 'tab_' .. item.name, 8, 56 + (i - 1) * 36, RAIL_W - 16, 32, item.short or item.name,
                 (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost')
         end
         if ui.collapsed then
@@ -1236,6 +1281,7 @@ local function create_views(ctx)
     end
 
     local function go_page(name)
+        ui.buff_page, ui.buff_group = 1, '全部'
         ui.group, ui.sheet, ui.overlay, ui.armed = name, false, nil, nil
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         if search then search:SetStateText('') end
@@ -1300,11 +1346,25 @@ local function create_views(ctx)
         elseif id == 'search_open' then
             V.capture()
             ui.search_open = true
+        elseif substring(id,1,5) == 'buff_' and ui.group == '特殊Buff' and not ui.sheet then
+            V.capture()
+            if id == 'buff_next' then ui.buff_page = ui.buff_page + 1
+            elseif id == 'buff_prev' then ui.buff_page = ui.buff_page - 1
+            elseif id:match('^buff_group_') then
+                ui.buff_page, ui.buff_group = 1, buff_groups[tonumber(substring(id,12))] or '全部'
+            elseif not M.busy then
+                if id == 'buff_clear' then
+                    ctx.buffs().apply({})
+                    ctx.message('特殊 Buff 已全部关闭')
+                else ctx.buffs().toggle(tonumber(id:match('^buff_toggle_(%d+)$'))) end
+            end
         elseif id == 'search_go' then
+            ui.buff_page = 1
             ui.overlay = nil
             if search then ui.search_text = search:GetStateText(); ui.query = ui.search_text end
             ui.sheet = false
         elseif id == 'search_clear' or id == 'empty_clear' then
+            ui.buff_page = 1
             ui.overlay = nil
             if ui.query == '' and ui.search_text == '' then ui.search_open = false end
             ui.query, ui.search_text = '', ''
@@ -1331,7 +1391,8 @@ local function create_views(ctx)
         elseif substring(id, 1, 4) == 'off_' then
             local key = substring(id, 5)
             if definitions[key] then ctx.apply(key, false, draft[key]); return end
-            if key == 'native_ror' then ctx.native_toggle(false)
+            if key == 'buffs' and not M.busy then ctx.buffs().apply({})
+            elseif key == 'native_ror' then ctx.native_toggle(false)
             elseif key == 'auto_upgrade' and ctx.auto_upgrade() then ctx.auto_upgrade().toggle(false)
             elseif key == 'auto_skills' and ctx.auto_skills() then ctx.auto_skills().toggle(false)
             elseif key == 'mortarchs' and ctx.mortarchs() then ctx.mortarchs().toggle(false)
@@ -1533,6 +1594,7 @@ local function create_views(ctx)
     function V.reset()
         cached_items, row_states = nil, nil
         skill_editor = nil
+        ui.buff_page, ui.buff_group = 1, '全部'
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
         ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'legendary', 'all', 'rarity'

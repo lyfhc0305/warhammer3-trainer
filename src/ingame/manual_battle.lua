@@ -30,6 +30,7 @@ local function create_manual_battle(env)
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then assert(not env.read_model(def), '战后加成未撤除：' .. def.label) end
         end
+        if dirty and not force and env.buffs then env.buffs().collect() end
         dirty = false
         return true
     end
@@ -76,6 +77,7 @@ local function create_manual_battle(env)
             core:svr_save_bool('wh3pt_general_enabled', settings.general)
             core:svr_save_bool('wh3pt_vigour_enabled', settings.vigour)
             core:svr_save_string('wh3pt_revive_level', tostring(settings.revive))
+            if env.buffs then env.buffs().publish() end
             -- Commit last; consumed once by the next battle Lua session.
             core:svr_save_bool('wh3pt_magic_pending', true)
             return count

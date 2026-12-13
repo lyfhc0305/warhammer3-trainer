@@ -140,7 +140,7 @@ local function new_battle_trainer(manager)
     local fatigued = {threshold_active=true, threshold_winded=true, threshold_tired=true,
         threshold_very_tired=true, threshold_exhausted=true}
     local api = {}
-    local general
+    local general, buffs
     local function allowed()
         return not stopped and not manager:is_multiplayer() and not manager:is_replay()
     end
@@ -721,6 +721,7 @@ local function new_battle_trainer(manager)
     end
     function api.action(action)
         assert(allowed(), '战斗已结束，或属于多人/录像模式')
+        if action:match('^buff_') then return buffs.click(action) end
         if action == 'magic' or action == 'cooldown' then
             if action == 'magic' then magic_on = not magic_on else cooldown_on = not cooldown_on; ability_wait = 0 end
             local enabling = action == 'magic' and magic_on or action == 'cooldown' and cooldown_on
@@ -965,16 +966,22 @@ local function new_battle_trainer(manager)
         end)
         local s = math.max(1, math.min(2, measured and ratio or math.min(w / 1280, h / 720)))
         local ox, oy = 0, 0
+        local normal, collecting = {}, false
         local function make(parent, id, template, dx, dy, width, height, text, state, font_px, auto_tip)
             local comp_id = 'wh3pt_battle_' .. id
-            local c = UIComponent(parent:CreateComponent(comp_id, 'ui/wh3pt/' .. template))
+            local path = template == 'input' and 'ui/common ui/text_box' or 'ui/wh3pt/' .. template
+            local c = UIComponent(parent:CreateComponent(comp_id, path))
+            if collecting then normal[#normal+1] = c end
             c:SetDockingPoint(0)
             if c.SetDockOffset then c:SetDockOffset(0, 0) end
             c:SetCanResizeWidth(true); c:SetCanResizeHeight(true)
             local rw, rh = math.floor(width * s), math.floor(height * s)
             c:Resize(rw, rh)
+            if template == 'input' and c.ResizeCurrentStateImage then
+                pcall(function() c:ResizeCurrentStateImage(0,rw,rh) end)
+            end
             c:MoveTo(math.floor(ox + dx * s), math.floor(oy + dy * s))
-            pcall(function() c:SetState(state or 'active') end)
+            if template ~= 'input' then pcall(function() c:SetState(state or 'active') end) end
             if template == 'button' or template == 'label' then
                 ui.meta[comp_id] = {kind=template, w=rw, h=rh, font=font_px or 12, auto_tip=auto_tip == true}
             end
@@ -1013,6 +1020,7 @@ local function new_battle_trainer(manager)
         make(panel, 'close', 'button', 330, 8, 28, 26, '×', 'active', 12)
         make(panel, 'header_div', 'card', 4, 39, 360, 1, '', 'divider')
 
+        collecting = true
         -- Section 1: Supply & Revival
         ui.card_supply = make(panel, 'card_supply', 'card', 8, 45, 352, 86, '', 'active')
         ui.sec_supply = make(panel, 'sec_supply', 'label', 14, 49, 340, 18, '兵力与补给', 'section', 12)
@@ -1033,12 +1041,15 @@ local function new_battle_trainer(manager)
 
         -- Section 3: AI Commander
         ui.card_ai = make(panel, 'card_ai', 'card', 8, 227, 352, 106, '', 'active')
-        ui.sec_ai = make(panel, 'sec_ai', 'label', 14, 231, 340, 18, 'AI 将军战术托管', 'section', 12)
+        ui.sec_ai = make(panel, 'sec_ai', 'label', 14, 231, 248, 18, 'AI 将军战术托管', 'section', 12)
         general_ui = make(panel, 'general', 'button', 14, 251, 166, 26, '', 'active', 12)
         doctrine_ui = make(panel, 'doctrine', 'button', 188, 251, 166, 26, '', 'active', 12)
         pick_ui = make(panel, 'general_pick', 'button', 14, 281, 166, 26, '托管 / 收回选中部队', 'active', 12)
         key_ui = make(panel, 'general_key', 'button', 188, 281, 166, 26, '', 'active', 12)
         general_line = make(panel, 'general_line', 'label', 14, 310, 340, 19, '', 'hint', 12, true)
+
+        collecting = false
+        buffs.ui(panel, make, normal)
 
         -- Footer rail: hairline, rail card, status dot, status label
         make(panel, 'footer_div', 'card', 4, 338, 360, 1, '', 'divider')
@@ -1082,6 +1093,7 @@ local function new_battle_trainer(manager)
             for i = 1, armies:count() do
                 local army = armies:item(i)
                 if army:is_player_controlled() and army:faction_key() == owner then
+                    buffs.load()
                     magic_on = core:svr_load_bool('wh3pt_magic_enabled') == true
                     cooldown_on = core:svr_load_bool('wh3pt_cooldown_enabled') == true
                     silence_on = core:svr_load_bool('wh3pt_silence_enabled') == true
@@ -1097,7 +1109,7 @@ local function new_battle_trainer(manager)
             end
         end)
         core:add_listener('wh3pt_battle_click', 'ComponentLClickUp', function(c)
-            return c.string == 'wh3pt_battle_open' or c.string == 'wh3pt_battle_close'
+            return (type(c.string) == 'string' and c.string:match('^wh3pt_battle_buff_') ~= nil) or c.string == 'wh3pt_battle_open' or c.string == 'wh3pt_battle_close'
                 or c.string == 'wh3pt_battle_mode' or c.string == 'wh3pt_battle_revive'
                 or c.string == 'wh3pt_battle_heal' or c.string == 'wh3pt_battle_ammo'
                 or c.string == 'wh3pt_battle_magic' or c.string == 'wh3pt_battle_cooldown'
@@ -1143,15 +1155,23 @@ local function new_battle_trainer(manager)
             if c.string == 'wh3pt_battle_panel' then panel_hover = false else hover = false end
         end, true)
         core:add_listener('wh3pt_battle_dock_loaded', 'LoadingScreenDismissed', true, function() guard(keep_docking) end, true)
-        manager:register_phase_change_callback('Deployed', function() guard(keep_docking) end)
+        guard(buffs.fast_tick)
+        manager:register_phase_change_callback('Deployed', function()
+            guard(keep_docking)
+            if allowed() then guard(buffs.fast_tick) end
+        end)
         manager:real_callback(function() guard(api.ui) end, 1000, 'wh3pt_battle_ui')
         manager:repeat_callback(function()
             guard(function() api.tick(final_phase) end)
             guard(api.fatigue_tick)
             guard(api.silence_tick)
+            if allowed() then guard(buffs.tick) end
             if shield.on and allowed() then guard(shield.update) end
         end, 1000, 'wh3pt_battle_revival')
-        manager:repeat_callback(function() guard(api.magic_tick) end, 100, 'wh3pt_battle_magic')
+        manager:repeat_callback(function()
+            guard(api.magic_tick)
+            if allowed() then guard(buffs.fast_tick) end
+        end, 100, 'wh3pt_battle_magic')
         manager:repeat_callback(function() guard(api.general_tick) end, GENERAL_TUNE.tick, 'wh3pt_battle_general')
         for _, command_name in ipairs({'Move', 'Move Orientation Width', 'Move Rotation Angle', 'Attack Unit',
                 'Attack Building', 'Climb/Dock Building', 'Special Ability', 'Halt', 'Withdraw'}) do
@@ -1164,6 +1184,7 @@ local function new_battle_trainer(manager)
             guard(function() api.tick(true) end)
         end)
         manager:register_phase_change_callback('Complete', function()
+            guard(buffs.stop)
             shield.on = false
             if next(shield.changed) then guard(shield.sync) end
             stopped = true
@@ -1197,6 +1218,7 @@ local function new_battle_trainer(manager)
         walled=function()
             return manager:is_siege_battle() and not string.find(tostring(manager:battle_type()), 'unfortified')
         end})
+    buffs = create_battle_buffs(manager, general, BUFF_DATA or {}, fit_text, set_help, report)
     api.general = general
     return api
 end

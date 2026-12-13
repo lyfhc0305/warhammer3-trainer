@@ -91,6 +91,7 @@ local PAGES = {
         {'防御', 'defence', 'armour', 'ward', 'missile_resistance', 'barrier', 'health'},
         {'机动', 'speed', 'mass'},
     }},
+    {name='特殊Buff', short='Buff', title='特殊 Buff · 仅玩家'},
     {name='精英', title='精英部队招募'},
     {name='神器', title='全派系紫装与神器'},
 }
@@ -194,6 +195,9 @@ local function active_items(states)
                 or (tostring(def.choices and def.choices[actual] or actual) .. def.unit)
             items[#items + 1] = {def = def, actual = actual, text = (def.manual_battle and '手动战斗 · ' or '') .. val_str}
         end
+    end
+    if extra.buffs and extra.buffs.count() > 0 then
+        items[#items+1] = {def={id='buffs', label='特殊 Buff'}, text=extra.buffs.count() .. ' 项已选'}
     end
     if M.native_enabled then
         items[#items + 1] = {def = {id = 'native_ror', label = '原生精英无限招募'}, text = '无限招募'}
@@ -305,7 +309,7 @@ local function apply_model_bundle(f, def, value)
     cm:apply_custom_effect_bundle_to_faction(b, f)
 end
 
-manual_battle = create_manual_battle({catalog=CATALOG, faction=faction, setting=setting,
+manual_battle = create_manual_battle({catalog=CATALOG, buffs=function() return extra.buffs end, faction=faction, setting=setting,
     validate=validate, read_model=read_model, apply_model=apply_model_bundle, guard=guarded})
 -- Native pooled-resource income labels are event-driven. A custom effect
 -- bundle does not emit their building/movement events, so rebind their own
@@ -461,6 +465,7 @@ local function clear_all()
     if set_native_recruitment then set_native_recruitment(false, true) end
     if mortarch_actions then mortarch_actions.toggle(false) end
     if auto_upgrade then auto_upgrade.toggle(false) end
+    extra.buffs.apply({})
     local town_ok, town_error = pcall(extra.towns.ensure)
     if auto_skills then auto_skills.toggle(false) end
     if extra.teleport then extra.teleport.toggle(false) end
@@ -1241,7 +1246,7 @@ local function snapshot(with_inputs)
     local sel_copy, excl_copy = {}, {}
     for k, v in pairs(M.native_selected or {}) do if v then sel_copy[k] = true end end
     for k, v in pairs(M.native_excluded or {}) do if v then excl_copy[k] = true end end
-    local snap = {features = {}, native = M.native_enabled,
+    local snap = {features = {}, buffs = extra.buffs.snapshot(), native = M.native_enabled,
         native_selected = sel_copy, native_excluded = excl_copy,
         mortarchs = mortarch_actions and mortarch_actions.enabled() or false,
         town_tiers = extra.towns and extra.towns.enabled() or false,
@@ -1329,6 +1334,7 @@ local function restore(snap, title, loading)
         mortarch_actions.toggle(snap.mortarchs)
         switch_changed = switch_changed + 1
     end
+    if snap.buffs and extra.buffs.apply(snap.buffs) then switch_changed = switch_changed + 1 end
     if extra.towns then extra.towns.ensure() end
     if auto_upgrade then
         local want_res = snap.auto_upgrade_reserve or 0
@@ -1411,6 +1417,7 @@ end
 local K = create_kit({prefix = PREFIX, fonts = UI_FONTS, controls = controls, pages = #PAGES})
 elite_tabs = create_elite_tabs({units = STRATEGIC.units, prefix = PREFIX, px = K.px, make = K.make})
 views = create_views({
+    buffs = function() return extra.buffs end,
     prefix = PREFIX, kit = K, model = M, pages = PAGES, commands = COMMANDS, strategic = STRATEGIC,
     presets = {campaign = CAMPAIGN_PRESET, battle = BATTLE_PRESET},
     definitions = definitions, command_defs = command_defs, draft = draft, cmd_draft = cmd_draft,
@@ -1440,6 +1447,7 @@ end
 reset_player_context = function()
     player_epoch = player_epoch + 1
     M.status, M.status_error = '已匹配当前玩家阵营', false
+    if extra.buffs then guarded(extra.buffs.reset) end
     if extra.towns then guarded(extra.towns.reset) end
     manual_battle.migrate()
     income_actions.migrate()
@@ -1489,6 +1497,7 @@ local function start()
     if cm:is_multiplayer() then out('[WH3PT] Disabled in multiplayer'); return end
     faction_name = cm:get_local_faction_name(true)
     faction()
+    extra.buffs = create_buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
     extra.towns = create_town_tiers({data=STRATEGIC.town_tiers, faction=faction, setting=setting,
         message=message, guard=guarded})
     reset_player_context()
@@ -1542,6 +1551,7 @@ local function start()
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     extra.ops = create_campaign_ops({traits=TRAIT_DATA, town_tiers=STRATEGIC.town_tiers.routes,
+        skipped_towns=STRATEGIC.town_tiers.skipped,
         permits=extra.towns.permits, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
@@ -1580,6 +1590,7 @@ local function start()
         local name = PREFIX .. 'native_' .. event
         core:remove_listener(name)
         core:add_listener(name, event, true, function(c)
+            if event == 'FactionTurnStart' and context_belongs_to_player(c) then guarded(extra.buffs.ensure) end
             if not M.native_enabled or not context_belongs_to_player(c) then return end
             guarded(function()
                 faction()
@@ -1654,6 +1665,7 @@ return {
     elite_tabs=function() return elite_tabs end,
     regiment_belongs=regiment_belongs_to_faction, resource_interface=resource_interface,
     click=function(id) return views.click(id) end, command=run_command_action, catalog=CATALOG, commands=COMMANDS, pages=PAGES,
+    buffs=function() return extra.buffs end, manual=manual_battle,
     snapshot=snapshot, restore=restore, views=views, model=M,
     layout=function() return views.layout_info() end,
 }

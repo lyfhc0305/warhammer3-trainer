@@ -330,6 +330,22 @@ class CampaignOpsTests(unittest.TestCase):
         self.ops.settlement_level(goal)
         return r
 
+    def test_skipped_town_uses_native_limit_and_reports_incompatibility(self):
+        self.lua.execute("env.town_tiers = {}; env.skipped_towns = {minor='升级路线不完整'}")
+        self.g.select_settlement('reg_grunburg')
+        r = self.g.regions['reg_grunburg']
+        r.chain = 'minor'
+        self.ops.settlement_level(5)
+        self.g.flush()
+        self.assertEqual(r.level, 3)
+        self.assertIn('升级路线不兼容', self.g.messages[1])
+        self.assertFalse(self.g.busy)
+        self.assertEqual(len(self.g.errors), 0)
+        self.g.select_settlement('reg_altdorf')
+        self.ops.settlement_level(5)
+        self.g.flush()
+        self.assertEqual(self.g.regions['reg_altdorf'].level, 5)
+
     def test_extended_town_reacquires_slots_till_requested_tier(self):
         r = self.start_town_upgrade(1)
         self.g.select_settlement('reg_altdorf')

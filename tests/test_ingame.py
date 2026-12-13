@@ -14,7 +14,7 @@ from ui_engine import FONT_SIZES, compensate, engine_rgb
 
 RESOLUTIONS = [(1280, 720), (1920, 1080), (2560, 1440)]
 TEXT_SCALES = [1.0, 1.5, 2.0]
-VIEWS = ['总览', '内政', '军队', '战斗', '精英', '神器', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
+VIEWS = ['总览', '内政', '军队', '战斗', '精英', '神器', '特殊Buff', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
 
 
 @requires_game
@@ -2914,8 +2914,9 @@ class InGameTests(unittest.TestCase):
                     self.assertEqual(img.attrib.get('canresizeheight'),'true',n)
             if n.startswith('db\\unit_special_abilities_tables'):
                 rows=decode('unit_special_abilities_tables',b)[1]
-                self.assertEqual(len(rows),12)
-                self.assertEqual(len({r['unique_id'] for r in rows}),12)
+                expected = 12 if n.endswith('wh3pt_runtime') else sum(bool(d.ability) for d in self.api.strategic.buffs.values())
+                self.assertEqual(len(rows),expected)
+                self.assertEqual(len({r['unique_id'] for r in rows}),expected)
             if n.startswith('db\\special_ability_phases_tables'):
                 rows=decode('special_ability_phases_tables',b)[1]
                 for row in rows:
@@ -2942,12 +2943,195 @@ class InGameTests(unittest.TestCase):
             self.assertTrue(any('projectiles_tables' in k for k in files))
             self.assertTrue(any('battle_secondary_currency_sources_links_tables' in k for k in files))
 
+    def test_buff_catalog_only_enables_private_self_phases(self):
+        from special_buffs import CATEGORIES, ATTR, STAT, PHASE, LINK, UNIT
+        def rows(table):
+            return decode(table, self.files['db\\'+table+'\\wh3pt_buffs'])[1]
+        defs = list(self.api.strategic.buffs.values())
+        self.assertGreater(len(defs), 1000)
+        self.assertEqual(set(CATEGORIES), {tag for d in defs for tag in d.tags.split()})
+        self.assertEqual(len(defs), len({d.id for d in defs}))
+        self.assertTrue(all(d.tags and d.label and d.hint for d in defs))
+        abilities = {d.ability for d in defs if d.ability}
+        self.assertEqual({r['key'] for r in rows(UNIT) if r['requires_effect_enabling']}, abilities)
+        self.assertEqual({r['id'] for r in rows(PHASE)}, abilities)
+        self.assertEqual({r['unit_ability'] for r in rows('effect_bonus_value_unit_ability_junctions_tables')
+                          if r['effect'] == r['unit_ability']+'_effect' and r['bonus_value_id']=='enable'}, abilities)
+        for row in rows(PHASE):
+            self.assertEqual(row['duration'], -1)
+            self.assertFalse(row['affects_enemies'] or row['damage_amount'] or row['spreading'])
+        for row in rows(LINK):
+            self.assertEqual(row['phase'], row['special_ability'])
+            self.assertTrue(row['target_self'] and not row['target_friends'] and not row['target_enemies'])
+        for row in rows(STAT):
+            self.assertGreater(row['value'], {'add':0,'mult':1}[row['how']])
+        self.assertTrue(all(r['attribute_type']=='positive' for r in rows(ATTR)))
+        for row in rows('unit_special_abilities_tables'):
+            self.assertTrue(row['passive'] and row['affect_self'])
+            self.assertFalse(row['target_friends'] or row['target_enemies'] or row['effect_range'])
+        self.assertEqual(len(abilities),len({r['unique_id'] for r in rows('unit_special_abilities_tables')}))
+
+    def test_buff_aliases_include_all_native_variants_and_preserve_ids(self):
+        defs = list(self.api.strategic.buffs.values())
+        hunger = next(r for r in defs if r.label=='饥渴')
+        self.assertEqual(hunger.id,'p_2c7ce15de9d2')
+        self.assertTrue({'wh_main_lord_passive_the_hunger','wh3_dlc23_hero_passive_the_hunger'}
+                        <= set(hunger.native_phases.values()))
+        self.assertIn('wh2_dlc11_unit_passive_the_hunger',hunger.native_self.values())
+        regen = next(r for r in defs if r.label=='重生')
+        self.assertIn('wh_main_unit_passive_regeneration',regen.native_phases.values())
+        self.assertTrue(set(regen.native_phases.values()).isdisjoint(hunger.native_phases.values()))
+        for d in defs:
+            if d.ability:
+                self.assertTrue(len(d.native_phases))
+                self.assertNotIn(d.ability,d.native_phases.values())
+                self.assertNotIn(d.ability,d.native_single.values())
+        battle = self.files[r'script\battle\mod\wh3pt_battle.lua'].decode('utf8')
+        data = next(s for s in battle.splitlines() if s.startswith('local BUFF_DATA = '))
+        items = self.lua.eval(data.split(' = ',1)[1])
+        self.assertEqual([r.id for r in items.values()], [r.id for r in defs if r.attr or r.ability])
+        self.assertTrue(all(d.native_phases for d in items.values() if d.ability))
+
+    def test_buff_native_overlap_round_trip_with_real_pack_and_mixed_units(self):
+        from tests.test_battle import BattleCase
+        cards = self.api.strategic.buffs
+        indexes = {d.label:i for i,d in cards.items()}
+        buffs = self.api.buffs()
+        for label in ('饥渴','狂暴','重生'):
+            buffs.toggle(indexes[label])
+        hunger, frenzy, regen = [cards[indexes[name]].ability for name in ('饥渴','狂暴','重生')]
+        self.api.manual.begin(self.lua.eval('{is_autoresolved=function() return false end}'))
+        sim = BattleCase()
+        sim.setUp()
+        try:
+            g = sim.g
+            g.svr = sim.lua.table_from(dict(self.g.svr.items()))
+            native = ['wh_main_lord_passive_the_hunger','wh_main_unit_passive_frenzy','wh_main_unit_passive_regeneration']
+            copies = [hunger, frenzy, regen]
+            g.own.abilities = sim.lua.table_from(native+copies)
+            g.ordinary.abilities = sim.lua.table_from(copies)
+            g.ally.abilities = sim.lua.table_from(native+copies)
+            sim.lua.execute("""
+                common={get_context_value=function(kind,id,expr)
+                    if kind=='CcoBattleUnit' and expr=='ActiveEffectList.JoinString(PhaseRecordContext.RecordKey, ",")' then
+                        if id=='1' then return own.active else return 'unrelated_phase' end
+                    end
+                end}
+            """)
+            g.own.active = ','.join(native)
+            battle = sim.lua.execute(self.files[r'script\battle\mod\wh3pt_battle.lua'].decode('utf8')).new(g.bm)
+            battle.start()
+            g.timers.wh3pt_battle_ui()
+            self.assertEqual(set(g.own.disabled.keys()),set(copies))
+            self.assertTrue(all(g.own.disabled[k] for k in copies))
+            self.assertFalse(list(g.ordinary.disabled.keys()))
+            self.assertFalse(list(g.ally.disabled.keys()))
+            g.own.active = native[2]
+            g.timers.wh3pt_battle_magic()
+            self.assertFalse(g.own.disabled[hunger])
+            self.assertFalse(g.own.disabled[frenzy])
+            self.assertTrue(g.own.disabled[regen])
+            g.own.active = 'wh3_dlc23_hero_passive_the_hunger,'+native[2]
+            g.timers.wh3pt_battle_magic()
+            self.assertTrue(g.own.disabled[hunger])
+            battle.action('buff_tab')
+            g.widgets.wh3pt_battle_buff_query.text='wh_main_unit_passive_frenzy'
+            battle.action('buff_search')
+            battle.action('buff_row_1')
+            self.assertTrue(g.own.disabled[frenzy])
+            self.assertTrue(g.ordinary.disabled[frenzy])
+            self.assertTrue(all(g.own.disabled[k] is None for k in native))
+            g.phases.Complete()
+            self.g.svr=self.lua.table_from(dict(g.svr.items()))
+            self.api.manual.cleanup()
+            self.assertFalse(buffs.has(cards[indexes['狂暴']]))
+            self.assertTrue(buffs.has(cards[indexes['重生']]))
+            self.assertTrue(buffs.has(cards[indexes['饥渴']]))
+            self.assertEqual(len(self.g.bundles.wh3pt_special.entries),2)
+        finally:
+            sim.tearDown()
+
+    def test_buff_filters_search_stack_and_reapply(self):
+        self.api.click('open')
+        self.api.click('tab_特殊Buff')
+        self.api.click('buff_next')
+        self.assertEqual(self.api.views.ui.buff_page,2)
+        self.g.widgets.wh3pt_search.text = 'wh_main_unit_passive_frenzy'
+        self.api.click('search_go')
+        self.assertEqual(self.api.views.ui.buff_page,1)
+        idx = next(i for i,d in self.api.strategic.buffs.items() if d.key=='wh_main_unit_passive_frenzy')
+        self.assertIn('狂暴',self.g.widgets[f'wh3pt_buff_name_{idx}'].text)
+        self.api.click('buff_toggle_'+str(idx))
+        for group in (2,4,7,8):
+            self.api.click('buff_group_'+str(group))
+            self.assertFalse(self.g.widgets[f'wh3pt_buff_toggle_{idx}'].dead)
+            self.assertIn('已选',self.g.widgets[f'wh3pt_buff_toggle_{idx}'].text)
+        self.api.click('buff_group_3')
+        self.assertFalse(self.g.widgets.wh3pt_buff_empty.dead)
+        self.api.click('search_clear')
+        self.api.click('buff_group_14')
+        economy = next(i for i,d in self.api.strategic.buffs.items() if d.label=='全产业收入')
+        self.api.click('buff_toggle_'+str(economy))
+        self.assertEqual(len(self.g.bundles.wh3pt_special.entries),2)
+        self.g.bundles.wh3pt_special = None
+        self.api.start()
+        self.assertEqual(len(self.g.bundles.wh3pt_special.entries),2)
+        self.api.buffs().toggle(idx)
+        self.assertEqual(len(self.g.bundles.wh3pt_special.entries),1)
+        self.api.buffs().apply(self.lua.table())
+        self.assertIsNone(self.g.bundles.wh3pt_special)
+
+    def test_buff_readback_rejection_and_multiplayer(self):
+        b = self.api.buffs()
+        idx = next(i for i,d in self.api.strategic.buffs.items() if d.ability)
+        self.g.ignore_apply=True
+        with self.assertRaisesRegex(Exception,'回读失败'):
+            b.toggle(idx)
+        self.assertEqual(b.count(),0)
+        self.g.ignore_apply=False
+        b.toggle(idx)
+        self.g.ignore_remove=True
+        with self.assertRaisesRegex(Exception,'回读失败'):
+            b.toggle(idx)
+        self.assertEqual(b.count(),1)
+        self.g.multiplayer=True
+        with self.assertRaises(Exception):
+            b.toggle(1)
+        self.assertEqual(b.count(),1)
+
+    def test_buff_battle_round_trip_profile_and_clear(self):
+        b = self.api.buffs()
+        defs = self.api.strategic.buffs
+        b.toggle(1)
+        b.toggle(next(i for i,d in defs.items() if d.group=='战役'))
+        self.api.click('open')
+        self.api.click('profile_save')
+        self.api.manual.begin(self.lua.eval('{is_autoresolved=function() return false end}'))
+        self.lua.execute('''
+            for k,v in pairs(svr) do
+                if k:match('^wh3pt_buff_in_') then svr[k:gsub('_in_', '_out_')] = v end
+            end
+            svr.wh3pt_buff_out_1='01'..svr.wh3pt_buff_in_1:sub(3)
+            svr.wh3pt_buff_changed=true
+        ''')
+        self.api.manual.cleanup()
+        self.assertFalse(b.has(defs[1]))
+        self.assertTrue(b.has(defs[2]))
+        self.assertEqual(b.count(),2)
+        self.api.clear()
+        self.drain_income()
+        self.assertEqual(b.count(),0)
+        self.api.click('profile_load')
+        self.drain_income()
+        self.assertEqual(b.count(),2)
+        self.assertTrue(b.has(defs[1]))
+
     def test_restoration_variants_have_only_their_selected_mechanics_and_matching_ui(self):
         tables={}
         for name,data in self.files.items():
             if name.startswith('db\\'):
                 table=name.split('\\')[1]
-                if table in {'special_ability_phases_tables','unit_special_abilities_tables',
+                if name.endswith('wh3pt_runtime') and table in {'special_ability_phases_tables','unit_special_abilities_tables',
                              'special_ability_to_special_ability_phase_junctions_tables',
                              'unit_abilities_to_additional_ui_effects_juncs_tables'}:
                     tables.setdefault(table,[]).extend(decode(table,data)[1])

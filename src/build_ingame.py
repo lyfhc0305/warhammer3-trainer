@@ -466,6 +466,7 @@ FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
 def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None, town_tiers=False):
     """Everything in the pack that defines the look of the panel."""
+    battle_buffs = [r for r in (strategic or {}).get('buffs', []) if r.get('attr') or r.get('ability')]
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
         'local CATALOG = ' + lua(catalog) + '; local STRATEGIC = '
         + lua(dict(strategic or {'resources': [], 'units': [], 'ancillaries': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
@@ -473,6 +474,8 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
         + 'local UI_FONTS = ' + lua(ui_font_table()) + '\n'
         + 'local SKILL_DATA = ' + lua(skill_tables(game, warnings)) + '\n'
         + 'local TRAIT_DATA = ' + lua(trait_tables(game)) + '\n'
+        + (ROOT / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/buffs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/manual_battle.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/mortarchs.lua').read_text(encoding='utf-8') + '\n'
@@ -493,6 +496,9 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
         'local ENEMY_SUMMONS = ' + lua(enemy_summons(game)) + '\n'
         + 'local GENERAL_DATA = ' + lua(dict(general_tables(game), friendly_fire_off=friendly_fire_off,
                                              siege_supply_rate=siege_supply_rate, version=VERSION)) + '\n'
+        + 'local BUFF_DATA = ' + lua(battle_buffs) + '\n'
+        + (ROOT / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/battle_buffs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/battle.lua').read_text(encoding='utf-8')
@@ -678,6 +684,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         )
         for f in catalog if not f.get('income') and not f.get('battle_setting')
     ]
+    bundles.append(dict(bundles[0], key='wh3pt_special', localised_title='特殊 Buff'))
     bundles.append(dict(key='wh3pt_native_ror', localised_title='精英无限招募',
         localised_description='', bundle_target='faction', priority=0, ui_icon='',
         is_global_effect=False, show_in_3d_space=False, owner_only=True))
@@ -739,12 +746,16 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
             enabled_addons.append('siege_supply')
 
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
+    import special_buffs
     strategic = strategic_catalog(game)
+    strategic['buffs'] = special_buffs.generate(game, ability_tables, occupied_ids, files)
     from town_tiers_addon import SOURCE_TABLES as TOWN_TABLES, town_tier_entries
     town_files, strategic['town_tiers'] = town_tier_entries(game)
-    # Keep old saves loadable even when new construction is disabled.
+    skipped_towns = strategic['town_tiers']['skipped']
+    warnings.extend(f'已跳过小城路线 {chain}：{reason}' for chain, reason in sorted(skipped_towns.items()))
+    # Keep supported records for old saves even when new construction is disabled.
     files.update(town_files)
-    if addons and addons.get('town_tiers'):
+    if addons and addons.get('town_tiers') and strategic['town_tiers']['locks']:
         enabled_addons.append('town_tiers')
     from ancillary_data import SOURCE_TABLES as ANCILLARY_TABLES, ancillary_catalog, native_ancillary_files
     strategic['ancillaries'] = ancillary_catalog(game)
@@ -764,8 +775,8 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     check_startup_tables(files)
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     files[MANIFEST] = make_manifest(
-        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
-        VERSION, addon_record(enabled_addons, addon_values),
+        game, shipped | special_buffs.SOURCE_TABLES | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
+        VERSION, addon_record(enabled_addons, addon_values), skipped_towns=skipped_towns,
     )
     seal_manifest(files)
     payload = write_pack(files)
@@ -786,8 +797,13 @@ def rebuild_ui_only(pack_path):
     if not current.startswith(head):
         raise ValueError('现有 Pack 中找不到功能目录')
     catalog_line = current[:current.index('\n')]
-    if 'db\\building_chains_tables\\wh3pt_town_tiers' not in files or '["town_tiers"]' not in catalog_line:
+    if 'text\\db\\wh3pt_town_tiers.loc' not in files or '["town_tiers"]' not in catalog_line:
         raise ValueError('旧包没有玩家专用小城建筑，请完整重建 Pack')
+    battle_path = 'script\\battle\\mod\\wh3pt_battle.lua'
+    prefix = b'local BUFF_DATA = '
+    buff_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(prefix)), None)
+    if not buff_line or b'["native_phases"]' not in buff_line or '["buffs"]' not in catalog_line:
+        raise ValueError('旧包没有特殊 Buff 去重数据，请完整重建 Pack')
     for name in [n for n in files if n.startswith('ui\\wh3pt\\')]:
         del files[name]
     addons = manifest_addons(json.loads(files[MANIFEST])) if MANIFEST in files else None
@@ -799,6 +815,7 @@ def rebuild_ui_only(pack_path):
         friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & enabled),
         siege_supply_rate=values.get('siege_supply_value') if 'siege_supply' in enabled else None,
     ))
+    files[battle_path] = files[battle_path].replace(prefix + lua([]).encode(), buff_line, 1)
     fresh = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
     files['script\\campaign\\mod\\wh3pt_panel.lua'] = (catalog_line + fresh[fresh.index('\n'):]).encode('utf-8')
     if MANIFEST in files:

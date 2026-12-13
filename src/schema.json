@@ -11336,6 +11336,41 @@
       }
     ]
   },
+  "special_ability_phase_attribute_effects_tables": {
+    "0": [
+      {
+        "default": null,
+        "is_key": true,
+        "name": "attribute",
+        "type": "StringU8"
+      },
+      {
+        "default": null,
+        "is_key": true,
+        "name": "phase",
+        "type": "StringU8"
+      }
+    ],
+    "1": [
+      {
+        "default": null,
+        "is_key": true,
+        "name": "attribute",
+        "type": "StringU8"
+      },
+      {
+        "default": null,
+        "is_key": true,
+        "name": "phase",
+        "type": "StringU8"
+      },
+      {
+        "default": "positive",
+        "name": "attribute_type",
+        "type": "StringU8"
+      }
+    ]
+  },
   "special_ability_phase_stat_effects_tables": {
     "3": [
       {

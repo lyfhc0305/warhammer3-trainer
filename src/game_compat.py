@@ -85,7 +85,7 @@ def manifest_addons(manifest):
                                             if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
 
-def make_manifest(game, tables, version, addons=None):
+def make_manifest(game, tables, version, addons=None, *, skipped_towns=None):
     """What this Pack was generated from, stored inside the Pack.
 
     addons: addon_record() of the modules built in; None for a pack that does
@@ -100,6 +100,8 @@ def make_manifest(game, tables, version, addons=None):
     }
     if addons is not None:
         manifest['addons'] = addons
+    if skipped_towns:
+        manifest['skipped_towns'] = skipped_towns
     return json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
 
 

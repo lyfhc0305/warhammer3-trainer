@@ -197,7 +197,8 @@ local function create_campaign_ops(env)
         assert(cm.instantly_set_settlement_primary_slot_level, '当前战役环境不支持城镇主槽秒升接口')
         local st, _, building = primary_building(reg)
         local before = building:building_level()
-        local route = env.town_tiers and building.chain and env.town_tiers[building:chain()]
+        local chain = building.chain and building:chain()
+        local route = env.town_tiers and env.town_tiers[chain]
         if route then
             assert(route[before] == building:name(), '当前主建筑与游戏数据不匹配')
             assert(not env.permits or env.permits(route[level]), '请先在安装器勾选并安装「小城升至五级」')
@@ -229,6 +230,8 @@ local function create_campaign_ops(env)
             end
             if after == level then
                 env.message('已将 ' .. rname .. ' 主城设为 ' .. tostring(after) .. ' 级')
+            elseif env.skipped_towns and env.skipped_towns[chain] then
+                env.message(rname .. ' 升级路线不兼容，保留游戏原有规则，当前 ' .. tostring(after) .. ' 级')
             elseif not env.town_tiers and after < level and after >= before
                 and ((reg_now.is_province_capital and not reg_now:is_province_capital())
                     or (st_now.is_province_capital and not st_now:is_province_capital())) then

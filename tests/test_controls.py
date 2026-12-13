@@ -144,6 +144,22 @@ class InstallerTests(unittest.TestCase):
             launch.assert_not_called()
             self.assertIn('启动退出', warning.call_args.args[1])
 
+    def test_skipped_town_warning_is_visible_after_install_and_reopen(self):
+        import ingame_installer as inst
+        note = '已跳过小城路线 wh3_main_kho_settlement_minor：缺少相邻等级的升级记录'
+        status = inst.InstallStatus('ok', '已安装', '已跳过 1 条不兼容的小城路线，详见「查看日志」。',
+                                    {'enabled':['town_tiers'], 'values':{}}, town_warnings=(note,))
+        inst, win, _ = self.window(status)
+        with patch.object(inst.messagebox, 'showinfo') as show, patch.object(inst.messagebox, 'showerror') as fail:
+            win.show_log()
+            self.assertIn(note,show.call_args.args[1])
+            win._finish_deploy(win.path.get(), target='installed.pack')
+            self.assertIn('已跳过 1 条',win.status.desc)
+            self.assertEqual(win.primary_cta_btn.text_value, '启动游戏')
+            win.show_log()
+            self.assertEqual(show.call_args.args[1].count(note),1)
+            fail.assert_not_called()
+
     def test_installer_town_switch_and_save_warning(self):
         import ingame_installer as inst
         installed = inst.InstallStatus('ok', '已安装', '')

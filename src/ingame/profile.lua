@@ -16,6 +16,8 @@ local function create_profile(catalog, units, reserve_def, validate, belongs)
             rows[#rows + 1] = name .. '=' .. tostring(value) .. ';'
         end
         for _, name in ipairs(switches) do put(name, snap[name] and 1 or 0) end
+        put('buffs', 1)
+        for id in pairs(snap.buffs or {}) do put('buff.' .. id, 1) end
         put('reserve', validate(reserve_def, snap.auto_upgrade_reserve))
         put('input.auto_upgrade', validate(reserve_def, snap.inputs.auto_upgrade))
         for _, def in ipairs(catalog) do
@@ -64,6 +66,13 @@ local function create_profile(catalog, units, reserve_def, validate, belongs)
             if belongs(def, faction) then
                 if not all and not selected then snap.native_excluded[def.id] = true end
             elseif selected then snap.native_selected[def.id] = true end
+        end
+        if fields.buffs then
+            snap.buffs = {}
+            for name in pairs(fields) do
+                local id = name:match('^buff%.([%w_]+)$')
+                if id and flag(name) then snap.buffs[id] = true end
+            end
         end
         return snap
     end

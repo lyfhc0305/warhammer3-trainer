@@ -87,7 +87,37 @@ def _restricted_chains(data):
             | {r['chain'] for r in data[LEVELS] if r['level_name'] in gated})
 
 
-def _secondary(data, out, levels, extended, copies):
+def _safe_secondary(data, levels, advanced, skipped):
+    # A cloned upgrade must point to another cloned level. Removing one chain
+    # can invalidate another, so resolve dependencies before writing any rows.
+    owners = {r['level_name']: chain for chain in advanced for r in levels[chain]}
+    variants = {r['building'] for r in data[VARIANTS]}
+    states = {r['state_key']: r['shadowed_building_level'] for r in data[STATES]}
+    required = defaultdict(set)
+    for table in (UP, DOWN):
+        for row in data[table]:
+            if row['from'] in owners:
+                required[owners[row['from']]].add(row['to'])
+    for row in data[CYCLES]:
+        if row['building_level'] in owners:
+            required[owners[row['building_level']]].add(states.get(row['lifecycle_state']))
+    valid = set(advanced)
+    for level, chain in owners.items():
+        if level not in variants:
+            skipped[chain] = '副建筑缺少文化关联'
+            valid.discard(chain)
+    while True:
+        invalid = {c for c in valid if any(owners.get(level) not in valid for level in required[c])}
+        if not invalid:
+            return valid
+        for chain in invalid:
+            skipped[chain] = '副建筑升级、降级或周期路线不完整'
+        valid -= invalid
+
+
+def _secondary(data, out, levels, extended, copies, skipped=None):
+    if skipped is None:
+        skipped = {}
     # Attach a separate set to ordinary minor slots only. Editing the minor set
     # itself would also change everything inheriting it, including capital slots.
     present = {r['chain'] for r in data[ITEMS] if r['set'] == MINOR}
@@ -95,9 +125,15 @@ def _secondary(data, out, levels, extended, copies):
                 and r['chain'] and not r['remove'] and r['chain'] not in present
                 and any(b[REQUIREMENT] >= 4 for b in levels[r['chain']])}
     advanced -= _restricted_chains(data)
+    advanced.difference_update(skipped)
     templates = {r['slot_template'] for r in data[TEMPLATES] if r['chain_set'] == MINOR and not r['remove']}
-    if not advanced or not templates:
-        raise ValueError('找不到小城副槽或高级建筑，请核对游戏版本')
+    if not templates:
+        for chain in advanced:
+            skipped[chain] = '缺少小城副槽模板'
+        return
+    advanced = _safe_secondary(data, levels, advanced, skipped)
+    if not advanced:
+        return
     out[SETS].append(dict(key=FRAGMENT, parent_set=None))
     for chain in sorted(advanced):
         out[ITEMS].append(dict(chain=SIDE + chain, super_chain=None, set=FRAGMENT, remove=False))
@@ -168,14 +204,23 @@ def _lock_groups(data, out):
     return {k: sorted(v) for k, v in groups.items()}
 
 
-def _extend(data, out, levels):
+def _extend(data, out, levels, skipped=None):
+    if skipped is None:
+        skipped = {}
     candidates = {r['chain'] for r in data[ITEMS] if r['set'] in PRIMARY_SETS and not r['remove'] and r['chain']}
-    down = {r['from']: r['to'] for r in data[DOWN]}
+    down = defaultdict(set)
+    for r in data[DOWN]:
+        down[r['from']].add(r['to'])
+    variants = {r['building'] for r in data[VARIANTS]}
+    garrisons = {r['building_level'] for r in data[GARRISON]}
     edges = {(r['from'], r['to']) for r in data[UP]}
     outgoing = {a for a, _ in edges}
     slots = {(r['building_chain'], r['level']): r for r in data[SLOTS]}
     copies, routes = defaultdict(list), {}
     for chain in sorted(candidates - SKIP - _restricted_chains(data)):
+        if not levels[chain]:
+            skipped[chain] = '缺少建筑等级记录'
+            continue
         live = [r for r in levels[chain] if r['level'] > 0]
         if not live or max(r['level'] for r in live) >= 5:
             continue
@@ -184,9 +229,20 @@ def _extend(data, out, levels):
         cap, base = len(live), live[-1]
         source = base['level_name']
         path = [r['level_name'] for r in live]
-        if ([r['level'] for r in live] != list(range(1, cap + 1)) or source in outgoing
-                or source not in down or not set(zip(path, path[1:])) <= edges):
-            raise ValueError('无法确认小城升级路线：' + chain)
+        # Check the entire route *before* emitting levels, slots, links or
+        # locks. Never infer a replacement edge for an unfamiliar chain.
+        if [r['level'] for r in live] != list(range(1, cap + 1)) or len(set(path)) != cap:
+            skipped[chain] = '建筑等级重复或不连续'
+        elif source in outgoing:
+            skipped[chain] = '末级已有其他升级路线'
+        elif len(down[source]) != 1 or not down[source].issubset(r['level_name'] for r in levels[chain]):
+            skipped[chain] = '末级降级路线缺失或不明确'
+        elif not set(zip(path, path[1:])) <= edges:
+            skipped[chain] = '缺少相邻等级的升级记录'
+        elif source not in variants or source not in garrisons:
+            skipped[chain] = '末级缺少文化或驻军关联'
+        if chain in skipped:
+            continue
         major = chain.replace('_settlement_minor', '_settlement_major')
         if chain == 'wh_dlc05_settlement_wef_outpost':
             major = 'wh_dlc05_wef_settlement_major_main'
@@ -203,14 +259,12 @@ def _extend(data, out, levels):
                     row[field] = costs[tier][field]
             out[LEVELS].append(row)
             out[UP].append({'from': path[-1], 'to': key})
-            out[DOWN].append({'from': key, 'to': key if down[source] == source else path[-1]})
+            out[DOWN].append({'from': key, 'to': key if source in down[source] else path[-1]})
             if (chain, cap) in slots and (chain, tier) not in slots:
                 out[SLOTS].append(dict(slots[chain, cap], level=tier))
             copies[source].append((key, tier))
             path.append(key)
         routes[chain] = path
-    if not routes:
-        raise ValueError('未识别可扩展的小城主建筑')
     return copies, routes
 
 
@@ -251,8 +305,9 @@ def town_tier_entries(game):
     levels, out = defaultdict(list), defaultdict(list)
     for r in data[LEVELS]:
         levels[r['chain']].append(r)
-    copies, routes = _extend(data, out, levels)
-    _secondary(data, out, levels, routes, copies)
+    skipped = {}
+    copies, routes = _extend(data, out, levels, skipped)
+    _secondary(data, out, levels, routes, copies, skipped)
     names = _copy_links(data, out, copies, chinese_labels(game))
     names.append(('wh3pt_town_locked', '仅限单人玩家在安装器勾选「小城升至五级」后建造。', False))
     files = {LOC: encode_loc(names)}
@@ -266,4 +321,4 @@ def town_tier_entries(game):
                 raise ValueError(f'小城建筑键冲突：{table} {identity}')
             seen.add(identity)
         files[f'db\\{table}\\{FRAGMENT}'] = encode(table, version, rows)
-    return files, dict(routes=routes, locks=_lock_groups(data, out))
+    return files, dict(routes=routes, locks=_lock_groups(data, out), skipped=skipped)

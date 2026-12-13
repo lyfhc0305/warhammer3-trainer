@@ -35,7 +35,7 @@ ADDON_SPECS = [
 ADDON_NAMES = {key: title for key, title, _ in ADDON_SPECS}
 assert tuple(ADDON_NAMES) == ADDON_KEYS
 TOWN_SAVE_WARNING = ('使用过「小城升至五级」的存档可能依赖新增建筑。卸载后可能无法载入。'
-                     '只想停止升级时，在 F9 内政页关闭即可。\n\n')
+                     '只想停止升级时，在安装器取消勾选「小城升至五级」并重新安装。\n\n')
 
 
 @dataclass(frozen=True)
@@ -168,6 +168,7 @@ class InstallStatus:
     addons: dict = None
     conflict: bool = False
     newer: bool = False
+    town_warnings: tuple = ()
 
 
 def describe_addons(record):
@@ -219,12 +220,19 @@ def detect_installed_mode(game_dir):
         if installed != VERSION:
             return InstallStatus('info', f'可更新到 {VERSION}', f'当前安装的是 {installed}。点击「一键安装」更新。', addons)
         ready = '单人战役按 F9，在总览保存配置或一键加载。「小城升至五级」在安装器附加模块中设置。'
+        skipped = status.manifest.get('skipped_towns')
         if addons is None:
-            return InstallStatus('ok', '已安装游戏内面板', '这个安装包没有记录附加模块，重新安装后会记录。' + ready)
-        if addons['enabled']:
-            return InstallStatus('ok', f'已安装 · 含 {len(addons["enabled"])} 个附加模块',
-                                 f'附加模块：{describe_addons(addons)}。' + ready, addons)
-        return InstallStatus('ok', '已安装 · 纯净面板', '一切就绪：' + ready, addons)
+            title, detail = '已安装游戏内面板', '这个安装包没有记录附加模块，重新安装后会记录。'
+        elif addons['enabled']:
+            title = f'已安装 · 含 {len(addons["enabled"])} 个附加模块'
+            detail = f'附加模块：{describe_addons(addons)}。'
+        else:
+            title, detail = '已安装 · 纯净面板', '一切就绪：'
+        if isinstance(skipped, dict) and skipped:
+            notes = tuple(f'已跳过小城路线 {chain}：{reason}' for chain, reason in sorted(skipped.items()))
+            detail = f'已跳过 {len(notes)} 条不兼容的小城路线，详见「查看日志」。请备份使用过扩建的旧存档。'
+            return InstallStatus('ok', title, detail, addons, town_warnings=notes)
+        return InstallStatus('ok', title, detail + ready, addons)
     except Exception as exc:
         return InstallStatus('error', '已安装包校验失败', str(exc))
 
@@ -690,7 +698,8 @@ class Installer(tk.Tk):
             messagebox.showinfo('使用说明', '进入单人战役后按 F9 或点击顶栏「◆ 修改器」即可打开面板。')
 
     def show_log(self):
-        messagebox.showinfo('操作日志', '\n'.join(self.logs) if self.logs else '暂无操作记录。')
+        lines = [*self.logs, *self.status.town_warnings]
+        messagebox.showinfo('操作日志', '\n'.join(lines) if lines else '暂无操作记录。')
 
 
 if __name__ == '__main__':

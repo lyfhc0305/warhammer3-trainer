@@ -17,6 +17,11 @@ class BattleCase(unittest.TestCase):
         self.lua.execute('''
             ENEMY_SUMMONS={passives={summon_on_death=true},units={skeletons_summoned=true,feral_cold_ones=true}}
             GENERAL_DATA={flags={},uses={},units={},abilities={}}
+            BUFF_DATA={{id='a',attr='stalk',group='属性',label='潜行',hint='移动',key='stalk'},
+                {id='b',attr='snipe',group='属性',label='狙击',hint='射击',key='snipe'},
+                {id='c',ability='wh3pt_buff_c',group='战技',label='狂暴',hint='攻击',key='frenzy',
+                 native_phases={'phase_frenzy','phase_alias'},native_self={'frenzy','frenzy_alt'},
+                 native_single={'frenzy','frenzy_alt'}}}
             opened_files={}
             function io.open(name) opened_files[#opened_files+1]=name end
             function collection(items)
@@ -141,7 +146,9 @@ class BattleCase(unittest.TestCase):
             function bm:register_phase_change_callback(name,fn) phases[name]=fn end
             function flush_battle() local q=callbacks; callbacks={}; for _,fn in ipairs(q) do fn() end end
         ''')
-        module = self.lua.execute((SRC / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
+        module = self.lua.execute((SRC / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
+                                  + (SRC / 'ingame/battle_buffs.lua').read_text(encoding='utf-8') + '\n'
+                                  + (SRC / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
                                   + (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
                                   + (SRC / 'ingame/battle.lua').read_text(encoding='utf-8'))
         self.g = self.lua.globals()
@@ -1150,6 +1157,148 @@ class GeneralPanelTests(BattleCase):
 
     def click(self, name):
         self.g.core.trigger_event(self.g.core, 'ComponentLClickUp', self.lua.table(string='wh3pt_battle_' + name))
+
+    def setup_native_buff(self):
+        self.publish_campaign_magic()
+        self.g.svr.wh3pt_buff_in_1 = '001'
+        self.lua.execute("""
+            own.abilities={'wh3pt_buff_c','frenzy_alt'}
+            ordinary.abilities={'wh3pt_buff_c'}
+            ally.abilities={'wh3pt_buff_c','frenzy'}
+            enemy.abilities={'wh3pt_buff_c','frenzy'}
+            applied={['1']='phase_alias,wh3pt_buff_c',['2']='wh3pt_buff_c'}
+            sources={}
+            writes={}
+            common={get_context_value=function(kind,id,expr)
+                if kind~='CcoBattleUnit' then return end
+                if expr=='ActiveEffectList.JoinString(PhaseRecordContext.RecordKey, ",")' then return applied[id] end
+                if expr=='ActiveEffectList.IsEmpty' then return applied[id]=='' end
+                if expr=='ActiveEffectList.JoinString(AbilityContext.RecordKey, ",")' then return sources[id] end
+            end}
+            function own:disable_special_ability(key,value)
+                table.insert(writes,key)
+                self.disabled[key]=value
+            end
+        """)
+
+    def test_buff_suspends_only_trainer_when_native_is_active_then_fills_gap(self):
+        self.setup_native_buff()
+        self.open_panel()
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.ordinary.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.ally.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.enemy.disabled.wh3pt_buff_c)
+        fast = self.g.timers.wh3pt_battle_magic
+        fast()
+        self.assertEqual(len(self.g.writes),1)
+        self.g.applied['1']=''
+        fast()
+        self.assertFalse(self.g.own.disabled.wh3pt_buff_c)
+        self.g.applied['1']='wh3pt_buff_c'
+        fast()
+        self.assertEqual(len(self.g.writes),2)
+        self.g.applied['1']='other_phase,phase_frenzy'
+        fast()
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.click('buff_tab')
+        self.click('buff_row_3')
+        self.assertTrue(self.g.ordinary.disabled.wh3pt_buff_c)
+        self.g.applied['1']=''
+        fast()
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.assertEqual(self.g.svr.wh3pt_buff_out_1,'000')
+        self.g.phases.Complete()
+        self.assertEqual(list(self.g.writes.values()),['wh3pt_buff_c']*3)
+        self.assertIsNone(self.g.own.disabled.frenzy_alt)
+
+    def test_buff_handles_incoming_cast_reinforcement_and_lost_context(self):
+        self.setup_native_buff()
+        self.g.applied['1']=None
+        self.open_panel()
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.assertIn('原生效果',self.api.status()[0])
+        self.g.sources['1']='other_ability'
+        self.g.applied['2']='phase_alias'
+        self.lua.execute("late=make_unit(95,true,{'wh3pt_buff_c','frenzy'}); table.insert(all_units,late);applied['95']='phase_frenzy'")
+        self.tick()
+        self.assertFalse(self.g.own.disabled.wh3pt_buff_c)
+        self.assertTrue(self.g.ordinary.disabled.wh3pt_buff_c)
+        self.assertTrue(self.g.late.disabled.wh3pt_buff_c)
+        self.g.sources['1']='frenzy_alt'
+        self.g.applied['2']='phase_alias_extra'
+        self.g.applied['95']=''
+        self.tick()
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.assertFalse(self.g.ordinary.disabled.wh3pt_buff_c)
+        self.assertFalse(self.g.late.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.late.disabled.frenzy)
+
+    def test_buff_missing_trainer_ability_leaves_original_untouched(self):
+        self.setup_native_buff()
+        self.lua.execute("own.abilities={'frenzy_alt'};own.disabled.frenzy_alt=true")
+        self.open_panel()
+        self.tick()
+        self.click('buff_tab')
+        self.click('buff_row_3')
+        self.assertEqual(len(self.g.writes),0)
+        self.assertTrue(self.g.own.disabled.frenzy_alt)
+
+    def test_buff_battle_ui_preserves_native_traits_and_handles_reinforcements(self):
+        self.open_panel()
+        self.click('open')
+        self.click('buff_tab')
+        self.assertFalse(self.g.widgets.wh3pt_battle_general.visible)
+        self.g.own.attributes.stalk = True
+        self.click('buff_row_1')
+        self.click('buff_row_2')
+        self.assertTrue(self.g.ordinary.attributes.stalk)
+        self.assertTrue(self.g.ordinary.attributes.snipe)
+        self.assertFalse(self.g.ally.attributes.stalk)
+        self.assertFalse(self.g.enemy.attributes.snipe)
+        self.lua.execute('late=make_unit(99,true);table.insert(all_units,late)')
+        self.tick()
+        self.assertTrue(self.g.late.attributes.snipe)
+        self.click('buff_row_1')
+        self.assertTrue(self.g.own.attributes.stalk)
+        self.assertFalse(self.g.ordinary.attributes.stalk)
+        self.click('buff_back')
+        self.assertTrue(self.g.widgets.wh3pt_battle_general.visible)
+        self.g.phases.Complete()
+        self.assertFalse(self.g.late.attributes.snipe)
+        self.assertTrue(self.g.own.attributes.stalk)
+
+    def test_buff_battle_search_toggle_and_return(self):
+        self.publish_campaign_magic()
+        self.g.svr.wh3pt_buff_in_1 = '101'
+        self.lua.execute("table.insert(own.abilities,'wh3pt_buff_c')")
+        self.open_panel()
+        self.tick()
+        self.assertTrue(self.g.ordinary.attributes.stalk)
+        self.click('buff_tab')
+        self.g.widgets.wh3pt_battle_buff_query.text = '狂暴'
+        self.click('buff_search')
+        self.assertIn('狂暴', self.g.widgets.wh3pt_battle_buff_row_1.text)
+        self.click('buff_row_1')
+        self.assertTrue(self.g.own.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.ordinary.disabled.wh3pt_buff_c)
+        self.assertIsNone(self.g.own.disabled.native_other_heal)
+        self.assertEqual(self.g.svr.wh3pt_buff_out_1,'100')
+        self.click('buff_row_1')
+        self.assertFalse(self.g.own.disabled.wh3pt_buff_c)
+        self.assertEqual(self.g.svr.wh3pt_buff_out_1,'101')
+
+    def test_buff_battle_rejected_attribute_rolls_back_and_wrong_owner_is_ignored(self):
+        self.publish_campaign_magic('other')
+        self.g.svr.wh3pt_buff_in_1 = '101'
+        self.open_panel()
+        self.tick()
+        self.assertFalse(self.g.ordinary.attributes.stalk)
+        self.lua.execute('function ordinary:set_stat_attribute() end')
+        self.click('buff_tab')
+        self.click('buff_row_1')
+        self.assertFalse(self.g.own.attributes.stalk)
+        self.assertIn('取消切换',self.api.status()[0])
+        self.assertFalse(self.g.svr.wh3pt_buff_changed)
 
     def test_the_mode_button_cycles_and_says_so(self):
         self.open_panel()
