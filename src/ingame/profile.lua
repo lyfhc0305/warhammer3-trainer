@@ -16,6 +16,7 @@ local function create_profile(catalog, units, reserve_def, validate, belongs, ra
             rows[#rows + 1] = name .. '=' .. tostring(value) .. ';'
         end
         for _, name in ipairs(switches) do put(name, snap[name] and 1 or 0) end
+        put('full_map', snap.full_map and 1 or 0)
         put('buffs', 1)
         for id in pairs(snap.buffs or {}) do put('buff.' .. id, 1) end
         put('points_per_rank', validate(rank_def, snap.points_per_rank))
@@ -52,6 +53,8 @@ local function create_profile(catalog, units, reserve_def, validate, belongs, ra
         end
         local snap = {features={}, inputs={}, native_selected={}, native_excluded={}}
         for _, name in ipairs(switches) do snap[name] = flag(name) end
+        -- Older profiles leave the current campaign's map preference alone.
+        if fields.full_map then snap.full_map = flag('full_map') end
         snap.points_per_rank = validate(rank_def, fields.points_per_rank or 1)
         snap.auto_upgrade_reserve = validate(reserve_def, fields.reserve)
         snap.inputs.auto_upgrade = validate(reserve_def, fields['input.auto_upgrade'])

@@ -8,7 +8,8 @@ local substring = string.sub_lua or string.sub
 local definitions, command_defs, draft, cmd_draft, favourites, controls = {}, {}, {}, {}, {}, {}
 -- Model state the views read: busy while a read-back is pending, the selected
 -- character, the native recruitment pool and the status line.
-local M = {busy = false, selected_cqi = nil, native_enabled = false, native_selected = {}, native_excluded = {},
+local M = {busy = false, selected_cqi = nil, full_map = false, full_map_pending = false,
+    native_enabled = false, native_selected = {}, native_excluded = {},
     native_syncing = false, native_ready = {}, status = '就绪：仅作用于当前玩家势力', status_error = false}
 local faction_name
 local render, create_ui, set_native_recruitment, reset_player_context, elite_tabs, views
@@ -36,6 +37,7 @@ local COMMANDS = {
     {id='mortarchs', label='死亡统帅无条件收服', short='死亡统帅无条件收服', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='免前置和费用，原生页面收服'},
     {id='mortarch_buildings', label='收服关联建筑解锁', short='收服关联建筑解锁', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='解锁', hint='莱弥亚/血骑士，仍需正常建造'},
     {id='auto_upgrade', label='建筑自动升级', short='建筑自动升级', unit='金', min=0, default=0, step=1000, max=10000000, integer=true, switch_input=true, btn='开关', hint='留存底线，单线建筑自动升级'},
+    {id='full_map', label='地图全开', short='地图全开', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='清除战役地图的战争迷雾，关闭后恢复正常视野'},
 
     {id='settlement_level', label='城镇主城等级', short='城镇主城等级', unit='级', min=1, default=5, step=1, max=5, integer=true, btn='设置', hint='设置选中我方城镇，填低值会降级'},
     {id='province_growth_add', label='行省发展点数注入', short='行省发展点', unit='点', min=1, default=5, step=1, max=50, integer=true, btn='注入', hint='为选中城镇行省加人口点'},
@@ -72,7 +74,7 @@ local PAGES = {
     {name='内政', title='内政与经济', sections={
         {'资金与收入', 'treasury', 'income', 'upkeep'},
         {'建设与科技', 'growth', 'construction', 'auto_upgrade', 'research'},
-        {'秩序与外交', 'order', 'diplomacy'},
+        {'地图、秩序与外交', 'full_map', 'order', 'diplomacy'},
         {'城镇与行省', 'siege_supplies', 'settlement_level', 'province_growth_add', 'province_purify', 'region_transfer'},
         {'快捷外交干预', 'diplo_peace', 'diplo_trade', 'diplo_vassal', 'diplo_confed'},
     }},
@@ -202,6 +204,10 @@ local function active_items(states)
     end
     if M.native_enabled then
         items[#items + 1] = {def = {id = 'native_ror', label = '原生精英无限招募'}, text = '无限招募'}
+    end
+    if M.full_map or M.full_map_pending then
+        items[#items + 1] = {def = command_defs.full_map, pending = M.full_map_pending,
+            text = M.full_map_pending and (M.full_map and '开启待重试' or '关闭待重试') or '已请求关闭迷雾'}
     end
     if auto_upgrade and auto_upgrade.enabled() then
         local res = auto_upgrade.reserve()
@@ -430,19 +436,28 @@ local function apply(id, enabled, raw)
     if pre_battle_open() then finish_apply() else player_callback(finish_apply, 0.1) end
 end
 
-local function apply_preset(pairs_list, title)
+local function apply_preset(pairs_list, title, offer_undo)
     if M.busy then error('请等待上一次操作回读完成') end
     local f = faction()
     local targets, all_manual = {}, true
+    local before = {features = {}, preset = {}}
     for _, item in ipairs(pairs_list) do
         local def = definitions[item[1]]
         if def then
             local val = validate(def, item[2])
-            apply_single_bundle(f, def, val)
+            if offer_undo then
+                local active, actual = read(def)
+                if not active or math.abs(actual - val) > 0.001 then
+                    before.preset[def.id] = val
+                    if active then before.features[def.id] = actual end
+                end
+            end
             all_manual = all_manual and def.manual_battle == true
             targets[#targets + 1] = {def = def, val = val}
         end
     end
+    if offer_undo then offer_undo(title, before) end
+    for _, t in ipairs(targets) do apply_single_bundle(f, t.def, t.val) end
     M.busy = true
     note_wait('正在应用' .. title .. '……')
     local function finish()
@@ -463,6 +478,46 @@ local function apply_preset(pairs_list, title)
     if all_manual or pre_battle_open() then finish() else player_callback(finish, 0.1) end
 end
 
+-- Use the display switch only. Region discovery and cutscene snapshots belong to the game.
+local function apply_full_map(enabled)
+    local ok, result = pcall(function() return cm:show_shroud(not enabled) end)
+    if not ok or result == false then
+        error('无法切换战争迷雾：' .. tostring(result))
+    end
+end
+
+-- Keep the saved preference separate from the last attempt to apply it.
+-- There is no shroud readback. A successful call can only confirm the request.
+local function set_full_map(enabled)
+    if M.full_map == enabled and not M.full_map_pending then return false end
+    local key = setting('full_map', 'enabled')
+    local previous = cm:get_saved_value(key)
+    apply_full_map(enabled)
+    if previous ~= enabled then
+        local ok, saved = pcall(function()
+            return cm:set_saved_value(key, enabled) ~= false and cm:get_saved_value(key) == enabled
+        end)
+        if not ok or not saved then
+            local restored = pcall(function()
+                if cm:get_saved_value(key) ~= previous then
+                    if previous == nil then cm:clear_saved_value(key) else cm:set_saved_value(key, previous) end
+                    assert(cm:get_saved_value(key) == previous)
+                end
+            end)
+            local reverted = pcall(apply_full_map, M.full_map)
+            M.full_map_pending = not (restored and reverted)
+            error(M.full_map_pending and '地图设置保存失败，恢复待重试' or '地图设置保存失败，已恢复原设置')
+        end
+    end
+    M.full_map, M.full_map_pending = enabled, false
+    return true
+end
+
+local function reapply_full_map()
+    M.full_map_pending = true
+    set_full_map(M.full_map)
+end
+
 local function clear_all()
     if M.busy then error('请等待上一次操作完成') end
     faction()
@@ -478,12 +533,14 @@ local function clear_all()
         views.sync_cmd_input('points_per_rank')
     end
     if extra.teleport then extra.teleport.toggle(false) end
+    local map_ok, map_error = pcall(set_full_map, false)
     for _, def in ipairs(CATALOG) do disable_feature(def) end
     M.busy = true
     local function finish_clear()
         if income_actions.pending() then player_callback(finish_clear, 0.2); return end
         M.busy = false
         guarded(function()
+            if not map_ok then error(map_error) end
             if not town_ok then error(town_error) end
             assert(extra.towns.ready(), '小城建筑限制未完成，请重试')
             if income_actions.failure() then error(income_actions.failure()) end
@@ -1152,6 +1209,11 @@ local function run_command_action(id, raw)
     elseif id == 'preset_battle' then
         apply_preset(BATTLE_PRESET, '精锐战斗预设')
         return
+    elseif id == 'full_map' then
+        local desired = not M.full_map
+        if M.full_map_pending then desired = M.full_map end
+        set_full_map(raw ~= false and desired)
+        message(M.full_map and '地图全开已开启' or '已恢复正常战争迷雾')
     elseif id == 'mortarchs' then
         mortarch_actions.toggle()
     elseif id == 'mortarch_buildings' then
@@ -1177,7 +1239,11 @@ local function run_command_action(id, raw)
         auto_skills.set_per_rank(n)
         cmd_draft[id] = tostring(n)
         views.sync_cmd_input(id)
-        message('我方领主和英雄今后每升一级共获 ' .. n .. ' 点技能点')
+        if n > 1 and not auto_skills.available() then
+            message('已保存每级点数，技能互斥表缺失，补点已暂停', true)
+        else
+            message('我方领主和英雄今后每升一级共获 ' .. n .. ' 点技能点')
+        end
     elseif id == 'skill_points' then
         local pts = validate(def, raw or cmd_draft[id])
         target_actions.skill_points(pts)
@@ -1234,6 +1300,7 @@ local function run_command_action(id, raw)
     elseif id == 'revive_wounded' then
         extra.ops.revive_wounded()
     elseif id == 'respec_skills' then
+        assert(not auto_skills.busy(M.selected_cqi), '该角色技能点仍在核对，请稍后重试')
         extra.ops.respec_skills()
     elseif id == 'clean_traits' then
         extra.ops.clean_traits()
@@ -1250,7 +1317,7 @@ local function run_command_action(id, raw)
 end
 
 -- ===========================================================================
--- Snapshots: what is in effect right now, so a preset or a clear can be undone.
+-- Full snapshots for clear and profile loading. Presets own only their changed fields.
 -- ===========================================================================
 local function snapshot(with_inputs)
     if with_inputs then
@@ -1262,6 +1329,7 @@ local function snapshot(with_inputs)
     for k, v in pairs(M.native_selected or {}) do if v then sel_copy[k] = true end end
     for k, v in pairs(M.native_excluded or {}) do if v then excl_copy[k] = true end end
     local snap = {features = {}, buffs = extra.buffs.snapshot(), native = M.native_enabled,
+        full_map = M.full_map,
         native_selected = sel_copy, native_excluded = excl_copy,
         mortarchs = mortarch_actions and mortarch_actions.enabled() or false,
         town_tiers = extra.towns and extra.towns.enabled() or false,
@@ -1291,33 +1359,8 @@ local function when_settled(fn)
     player_callback(poll, 0.1)
 end
 
-local function restore(snap, title, loading)
-    if M.busy then error('请等待上一次操作回读完成') end
-    local f, changed, switch_changed = faction(), {}, 0
-    local action = loading and '加载配置' or ('撤销' .. title)
-    local skipped = {}
-    if loading and snap.mortarchs and not mortarch_actions.supported() then
-        skipped[#skipped + 1] = '死亡统帅'
-    end
-    if loading and snap.auto_skills and not auto_skills.available() then
-        skipped[#skipped + 1] = '自动加点'
-        snap.auto_skills = false
-    end
-    for _, def in ipairs(CATALOG) do
-        local want = snap.features[def.id]
-        local ok, active, actual = pcall(read, def)
-        if not ok and snap.inputs then error(def.label .. '：无法读取当前开关') end
-        if ok then
-            local retry = def.income and income_actions.failure()
-            if want ~= nil and (retry or not active or math.abs((actual or 0) - want) > 0.001) then
-                apply_single_bundle(f, def, want)
-                changed[#changed + 1] = {def = def, val = want}
-            elseif want == nil and (active or retry) then
-                disable_feature(def)
-                changed[#changed + 1] = {def = def}
-            end
-        end
-    end
+local function restore_switches(snap, loading)
+    local switch_changed = 0
     local native_dirty = snap.native ~= M.native_enabled
     if snap.native_selected or snap.native_excluded then
         for _, def in ipairs(STRATEGIC.units) do
@@ -1355,7 +1398,8 @@ local function restore(snap, title, loading)
     if extra.slots then extra.slots.ensure() end
     if auto_upgrade then
         local want_res = snap.auto_upgrade_reserve or 0
-        if want_res ~= auto_upgrade.reserve() then
+        local changed_reserve = want_res ~= auto_upgrade.reserve()
+        if changed_reserve then
             auto_upgrade.set_reserve(want_res, true)
             cmd_draft.auto_upgrade = tostring(want_res)
             if views and views.sync_cmd_input then views.sync_cmd_input('auto_upgrade') end
@@ -1363,10 +1407,15 @@ local function restore(snap, title, loading)
         if snap.auto_upgrade ~= auto_upgrade.enabled() then
             auto_upgrade.toggle(snap.auto_upgrade)
             switch_changed = switch_changed + 1
+        elseif changed_reserve then
+            switch_changed = switch_changed + 1
         end
     end
     if snap.points_per_rank then
-        auto_skills.set_per_rank(snap.points_per_rank)
+        if snap.points_per_rank ~= auto_skills.per_rank() then
+            auto_skills.set_per_rank(snap.points_per_rank)
+            switch_changed = switch_changed + 1
+        end
         cmd_draft.points_per_rank = tostring(snap.points_per_rank)
         views.sync_cmd_input('points_per_rank')
     end
@@ -1377,6 +1426,51 @@ local function restore(snap, title, loading)
     if not snap.inputs and extra.teleport and extra.teleport.enabled() then
         extra.teleport.toggle(false)
         switch_changed = switch_changed + 1
+    end
+    return switch_changed, native_dirty
+end
+
+local function restore(snap, title, loading, on_ready)
+    if M.busy then error('请等待上一次操作回读完成') end
+    local f, changed, switch_changed, native_dirty = faction(), {}, 0, false
+    local action = loading and '加载配置' or ('撤销' .. title)
+    local skipped = {}
+    if loading and snap.mortarchs and not mortarch_actions.supported() then
+        skipped[#skipped + 1] = '死亡统帅'
+    end
+    if loading and snap.auto_skills and not auto_skills.available() then
+        skipped[#skipped + 1] = '自动加点'
+        snap.auto_skills = false
+    end
+    for _, def in ipairs(CATALOG) do
+        local applied = snap.preset and snap.preset[def.id]
+        if not snap.preset or applied ~= nil then
+            local want = snap.features[def.id]
+            local ok, active, actual = pcall(read, def)
+            if not ok and (snap.inputs or snap.preset) then error(def.label .. '：无法读取当前开关') end
+            -- Leave later manual edits (including turning a preset item off) alone.
+            if ok and (not snap.preset or (active and math.abs(actual - applied) <= 0.001)) then
+                local retry = def.income and income_actions.failure()
+                if want ~= nil and (retry or not active or math.abs((actual or 0) - want) > 0.001) then
+                    changed[#changed + 1] = {def = def, val = want}
+                elseif want == nil and (active or retry) then
+                    changed[#changed + 1] = {def = def}
+                end
+            end
+        end
+    end
+    -- Try the shroud before writing any other settings or replacing the undo token.
+    if snap.full_map ~= nil and set_full_map(snap.full_map) then
+        switch_changed = switch_changed + 1
+    end
+    if on_ready then on_ready() end
+    for _, c in ipairs(changed) do
+        if c.val ~= nil then apply_single_bundle(f, c.def, c.val) else disable_feature(c.def) end
+    end
+    if not snap.preset then
+        local count
+        count, native_dirty = restore_switches(snap, loading)
+        switch_changed = switch_changed + count
     end
     M.busy = true
     note_wait('正在' .. action .. '……')
@@ -1429,8 +1523,7 @@ local function profile_action(save, offer_undo)
         return
     end
     local snap = extra.profile.load(f)
-    offer_undo('加载配置', before)
-    restore(snap, '加载配置', true)
+    restore(snap, '加载配置', true, function() offer_undo('加载配置', before) end)
 end
 
 -- ===========================================================================
@@ -1466,7 +1559,7 @@ local function is_toggle_shortcut(s)
     )
 end
 
-reset_player_context = function()
+reset_player_context = function(starting)
     player_epoch = player_epoch + 1
     M.status, M.status_error = '已匹配当前玩家阵营', false
     if extra.buffs then guarded(extra.buffs.reset) end
@@ -1477,7 +1570,8 @@ reset_player_context = function()
     if target_actions then target_actions.reset() end
     if mortarch_actions and mortarch_actions.reset then mortarch_actions.reset() end
     if auto_upgrade then auto_upgrade.reset() end
-    if auto_skills then auto_skills.reset() end
+    -- start() constructs a fresh worker. Only resume a saved adjustment once.
+    if auto_skills and not starting then auto_skills.reset() end
     if extra.teleport then extra.teleport.reset() end
     if extra.ancillaries then extra.ancillaries.reset() end
     if extra.ops then extra.ops.reset() end
@@ -1507,6 +1601,9 @@ reset_player_context = function()
         favourites[cmd.id] = cm:get_saved_value(setting(cmd.id, 'favourite')) == true
     end
     M.native_enabled = cm:get_saved_value(setting('native_ror', 'enabled')) == true
+    local was_open = M.full_map or M.full_map_pending
+    M.full_map = cm:get_saved_value(setting('full_map', 'enabled')) == true
+    if M.full_map or was_open then guarded(reapply_full_map) end
     M.native_selected = {}
     M.native_excluded = {}
     for _, def in ipairs(STRATEGIC.units) do
@@ -1529,7 +1626,27 @@ local function start()
         extra.slots = create_town_tiers({data={installed=true, locks=STRATEGIC.slot_locks},
             expansion=true, faction=faction, guard=guarded})
     end
-    reset_player_context()
+    reset_player_context(true)
+    -- Both the end-turn sequence and campaign cutscenes can restore the shroud.
+    local function refresh_full_map()
+        if cm:is_multiplayer() then return end
+        local pending = M.full_map_pending
+        local ok = guarded(function()
+            local previous = faction_name
+            faction()
+            if previous == faction_name and (M.full_map or pending) then reapply_full_map() end
+        end)
+        if pending ~= M.full_map_pending then
+            if ok and not M.full_map_pending then message('已重新应用地图设置') end
+            if render then guarded(render) end
+        end
+    end
+    core:remove_listener('wh3pt_map_turn')
+    core:add_listener('wh3pt_map_turn', 'FactionTurnStart', function(c)
+        return c:faction():name() == cm:get_local_faction_name(true)
+    end, refresh_full_map, true)
+    core:remove_listener('wh3pt_map_cutscene')
+    core:add_listener('wh3pt_map_cutscene', 'ScriptEventCampaignCutsceneCompleted', true, refresh_full_map, true)
     extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction, command_defs.points_per_rank)
     manual_battle.start()
     income_actions.start()
@@ -1564,15 +1681,16 @@ local function start()
             end)
         end, true)
     end
-    target_actions = create_target_actions({faction=faction, setting=setting, message=message, data=SKILL_DATA,
-        journal=file_journal, character=current_char,
+    auto_skills = create_auto_skills({faction=faction, setting=setting, message=message, data=SKILL_DATA,
+        respeccing=function(cqi) return extra.ops and extra.ops.respeccing(cqi) end,
+        journal=file_journal, callback=player_callback, guard=guarded, render=function() views.refresh() end})
+    target_actions = create_target_actions({faction=faction, message=message, adjust_points=auto_skills.adjust_points,
+        character=current_char,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     mortarch_actions = create_mortarch_actions({faction=faction, message=message, callback=player_callback, guard=guarded})
     auto_upgrade = create_auto_upgrade({faction=faction, setting=setting, message=message, journal=file_journal,
         permits=extra.towns.permits,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    auto_skills = create_auto_skills({faction=faction, setting=setting, message=message, data=SKILL_DATA,
-        journal=file_journal, callback=player_callback, guard=guarded, render=function() views.refresh() end})
     cmd_draft.points_per_rank = tostring(auto_skills.per_rank())
     extra.teleport = create_teleport({faction=faction, message=message, journal=file_journal, character=current_char,
         reselect=function(cqi) M.selected_cqi = cqi end,

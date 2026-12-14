@@ -10,6 +10,8 @@ class TargetTests(unittest.TestCase):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute('''
             current_player='player'; saved={}; queue={}; notices={}
+            core={remove_listener=function() end,add_listener=function() end}
+            function out() end
             function UIComponent(c) return c end
             function wrap(data)
                 function data:Call(key,...)
@@ -113,15 +115,17 @@ class TargetTests(unittest.TestCase):
             env={faction=function() return f end,
                 character=function() if not no_selection then return ch end end,
                 setting=function(id,field) return current_player..'_'..id..'_'..field end,
-                data={exclusive={emp_lord={choice_mount=true}}},
+                data={complete=true,exclusive={emp_lord={choice_mount=true}}},
                 message=function(text) notices[#notices+1]=text end,
                 callback=function(fn) queue[#queue+1]=fn end,
-                guard=function(fn) local ok,err=pcall(fn); if not ok then notices[#notices+1]=tostring(err) end end,
+                guard=function(fn) local ok,err=pcall(fn); if not ok then notices[#notices+1]=tostring(err) end; return ok end,
                 render=function() render_count=(render_count or 0)+1 end,
                 journal=function(name) journal_name=name; return function(text) journal[#journal+1]=text end end}
             journal={}
             function flush() local q=queue; queue={}; for _,fn in ipairs(q) do fn() end end
         ''')
+        self.lua.execute((SRC / 'ingame/auto_skills.lua').read_text(encoding='utf-8')
+                         + '\nworker=create_auto_skills(env); env.adjust_points=worker.adjust_points')
         factory = self.lua.execute((SRC / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\nreturn create_target_actions')
         self.g = self.lua.globals()
         self.api = factory(self.g.env)
@@ -159,14 +163,14 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(self.g.contexts[3].ExperienceLevel,1)
 
     def settle(self):
-        for _ in range(30):
+        for _ in range(100):
             if not self.g.queue[1]:
                 return
             self.g.flush()
         self.fail('target_actions callbacks did not finish')
 
     def test_skill_points_increase_and_decrease_preserve_learned_levels(self):
-        self.api.skill_points(5); self.g.flush()
+        self.api.skill_points(5); self.settle()
         self.assertEqual(self.g.spendable_points(), 5)
         self.assertEqual([self.g.skills[i].Level for i in range(1, 6)], [0, 0, 0, 0, 1])
         self.assertIn('设为 5 点', list(self.g.notices.values())[-1])
@@ -183,7 +187,7 @@ class TargetTests(unittest.TestCase):
 
         # Roaming hero (no military force) is valid for skill point modification.
         self.g.no_force = True
-        self.api.skill_points(0); self.g.flush()
+        self.api.skill_points(0); self.settle()
         self.assertEqual(self.g.spendable_points(), 0)
 
     def test_skill_points_decrease_with_deferred_engine_queue_never_overshoots(self):
@@ -219,14 +223,15 @@ class TargetTests(unittest.TestCase):
         ''')
         self.g.raw_points = 5
         self.api.skill_points(2)
-        self.assertEqual(self.g.add_skill_calls, 3)  # never loops 102 times inline
+        self.assertEqual(self.g.add_skill_calls, 1)  # only one paid level until the result is read
+        self.assertEqual(len(self.g.pending_cmds), 1)
         self.settle()
         self.assertEqual(self.g.add_skill_calls, 3)
         self.assertEqual(self.g.raw_points, 2)
         self.assertEqual(self.g.spendable_points(), 2)
         self.assertIn('设为 2 点', list(self.g.notices.values())[-1])
 
-        # Deferred excess pool (raw_points=20, spendable=7 -> target=2) drains in 4 batches (18 total calls).
+        # Deferred excess pool (raw_points=20, spendable=7 -> target=2) takes exactly 18 paid steps.
         self.g.raw_points = 20
         self.g.add_skill_calls = 0
         self.api.skill_points(2)
@@ -240,7 +245,7 @@ class TargetTests(unittest.TestCase):
         self.g.skills[1].Status = 'locked_by_skill'
         self.g.skills[2].Status = 'inactive'
         self.g.raw_points = 4
-        self.api.skill_points(1); self.g.flush()
+        self.api.skill_points(1); self.settle()
         self.assertEqual(self.g.spendable_points(), 1)
         self.assertEqual(self.g.skills[2].Level, 0)
 
@@ -261,8 +266,34 @@ class TargetTests(unittest.TestCase):
         with self.assertRaises(Exception): self.api.skill_points(3)
         self.g.is_player_char = True
         self.g.reject_skill_points = True
-        self.api.skill_points(4); self.g.flush()
+        self.api.skill_points(4); self.settle()
         self.assertIn('回读不一致', list(self.g.notices.values())[-1])
+
+    def test_rejected_manual_increase_and_decrease_never_remove_a_learned_level(self):
+        self.lua.execute("""
+            raw_points=1; skills[2].Level=1; skills[3].Level=3
+            calls=0
+            function cm:character_details_add_skill_point() end
+            function cm:add_skill() end
+            function cm:remove_skill_point() calls=calls+1 end
+        """)
+        for target in (2, 0):
+            self.api.skill_points(target)
+            self.settle()
+            self.assertEqual(self.g.calls, 0)
+            self.assertEqual((self.g.skills[2].Level, self.g.raw_points), (1, 1))
+            self.assertIn('回读不一致', list(self.g.notices.values())[-1])
+
+    def test_manual_adjustment_cannot_overlap_and_never_uses_choice_as_fallback(self):
+        self.api.skill_points(3)
+        with self.assertRaisesRegex(Exception, '核对'):
+            self.api.skill_points(1)
+        self.settle()
+        self.assertEqual(self.g.raw_points, 3)
+        self.g.skills[2].Status = self.g.skills[3].Status = 'locked_by_skill'
+        with self.assertRaisesRegex(Exception, '普通技能'):
+            self.api.skill_points(0)
+        self.assertEqual((self.g.skills[1].Level, self.g.raw_points), (0, 3))
 
 
 if __name__ == '__main__':

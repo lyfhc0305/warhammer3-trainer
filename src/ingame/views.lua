@@ -70,7 +70,8 @@ local function create_views(ctx)
         local split = math.floor(w * 0.5)
         card(parent, prefix .. '_row_' .. id, x, ry, w, 32, '', 'active')
         label(parent, prefix .. '_name_' .. id, x + 12, ry + 4, split - 12, 24, it.def.label, 'body')
-        label(parent, prefix .. '_val_' .. id, x + split, ry + 4, w - split - 48, 24, it.text, 'accent_right')
+        label(parent, prefix .. '_val_' .. id, x + split, ry + 4, w - split - 48, 24, it.text,
+            it.pending and 'quiet_right' or 'accent_right')
         button(parent, 'off_' .. id, x + w - 34, ry + 3, 30, 26, '×', 'ghost_card')
     end
 
@@ -313,7 +314,11 @@ local function create_views(ctx)
         local text, disabled, state = cmd.btn, M.busy, 'accent'
         local lit, changed, reserve_val = false, false, 0
         local mortarchs = ctx.mortarchs()
-        if cmd.id == 'mortarchs' then
+        if cmd.id == 'full_map' then
+            lit = M.full_map and not M.full_map_pending
+            text = M.full_map_pending and '重试' or (lit and '● 开' or '○ 关')
+            state = lit and 'enabled' or 'active'
+        elseif cmd.id == 'mortarchs' then
             local on = mortarchs and mortarchs.enabled() == true
             lit = on
             text, state = on and '● 开' or '○ 关', on and 'enabled' or 'active'
@@ -383,6 +388,8 @@ local function create_views(ctx)
         local tp = ctx.teleport and ctx.teleport()
         return table.concat({tostring(cmd_draft[def.id]), tostring(favourites[def.id]), tostring(M.busy),
             tostring(def.id == 'mortarchs' and mortarchs and mortarchs.enabled()),
+            tostring(def.id == 'full_map' and M.full_map),
+            tostring(def.id == 'full_map' and M.full_map_pending),
             tostring(def.id == 'auto_upgrade' and upgrades and upgrades.enabled()),
             tostring(def.id == 'auto_upgrade' and upgrades and upgrades.reserve()),
             tostring(def.id == 'points_per_rank' and skills and skills.per_rank()),
@@ -588,8 +595,9 @@ local function create_views(ctx)
         end
         block('sec_quick', SECTION_H, 'quick', function(holder, y) section(holder, 'quick', y, '一键操作', nil, ROW_W) end)
         block('home_quick', 66, 'quick|' .. tostring(M.busy), draw_quick_block)
-        block('sec_active', SECTION_H, 'active|' .. #act_list, function(holder, y)
-            section(holder, 'active', y, '正在生效', tostring(#act_list) .. ' 项', ROW_W)
+        block('sec_active', SECTION_H, 'active|' .. #act_list .. '|' .. tostring(M.full_map_pending), function(holder, y)
+            section(holder, 'active', y, M.full_map_pending and '生效与待重试' or '正在生效',
+                M.full_map_pending and ((#act_list-1) .. ' 项生效') or (#act_list .. ' 项'), ROW_W)
         end)
         if #act_list == 0 then
             block('home_empty', 70, 'empty', function(holder, y)
@@ -1044,7 +1052,7 @@ local function create_views(ctx)
             row_states = {}
         end
         local act_list = cached_items
-        local total = #act_list
+        local total = #act_list - (M.full_map_pending and 1 or 0)
 
         if rail_count_ui then refit(rail_count_ui, tostring(total) .. ' 项', total > 0 and 'enabled' or 'active') end
         if launcher then
@@ -1056,7 +1064,7 @@ local function create_views(ctx)
             if tab_btn then refit(tab_btn, item.short or item.name, (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost') end
         end
         if ui.collapsed then return end
-        if title_ui then refit(title_ui, ui.sheet and '正在生效' or PAGES[ui.group].title) end
+        if title_ui then refit(title_ui, ui.sheet and (M.full_map_pending and '生效与待重试' or '正在生效') or PAGES[ui.group].title) end
         if status_ui then
             local w = ui.undo and (CW - 16 - 70) or (CW - 16)
             K.set_size(status_ui, px(w), px(30))
@@ -1391,8 +1399,13 @@ local function create_views(ctx)
             arm_clear()
         elseif id == 'undo' then
             local token = ui.undo
-            ui.undo = nil
-            if token then ctx.restore(token.snapshot, token.title); return end
+            if token then
+                local ok = ctx.guarded(function()
+                    ctx.restore(token.snapshot, token.title, false, function() ui.undo = nil end)
+                end)
+                if not ok then render() end
+                return
+            end
         elseif substring(id, 1, 5) == 'gold_' then
             ctx.command('treasury', substring(id, 6))
             return
@@ -1401,6 +1414,7 @@ local function create_views(ctx)
             if definitions[key] then ctx.apply(key, false, draft[key]); return end
             if key == 'buffs' and not M.busy then ctx.buffs().apply({})
             elseif key == 'native_ror' then ctx.native_toggle(false)
+            elseif key == 'full_map' then ctx.command(key, false); return
             elseif key == 'auto_upgrade' and ctx.auto_upgrade() then ctx.auto_upgrade().toggle(false)
             elseif key == 'points_per_rank' then ctx.command(key, '1'); return
             elseif key == 'auto_skills' and ctx.auto_skills() then ctx.auto_skills().toggle(false)
@@ -1512,8 +1526,7 @@ local function create_views(ctx)
             local kind = ui.overlay == 'preset_campaign' and 'campaign' or ui.overlay == 'preset_battle' and 'battle'
             ui.overlay = nil
             if kind then
-                offer_undo(kind == 'campaign' and '战役发育预设' or '精锐战斗预设', ctx.snapshot())
-                ctx.apply_preset(ctx.presets[kind], kind == 'campaign' and '战役发育预设' or '精锐战斗预设')
+                ctx.apply_preset(ctx.presets[kind], kind == 'campaign' and '战役发育预设' or '精锐战斗预设', offer_undo)
                 return
             end
         elseif id == 'preset_cancel' then

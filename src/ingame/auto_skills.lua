@@ -9,8 +9,13 @@ local function create_auto_skills(env)
     local api, enabled, running, waiting, again, generation = {}, false, false, false, false, 0
     local data = env.data or {}
     local exclusive, useless = data.exclusive or {}, data.useless or {}
-    local available = data.complete == true
-    local unavailable = '技能互斥表读取不完整，自动加点已暂停。请重新适配并安装。'
+    local available = data.complete == true and type(data.exclusive) == 'table'
+    local unavailable = '技能互斥表读取不完整，自动加点和技能点调整已暂停。请重新适配并安装。'
+    local adjusting, queued, spending = {}, {}, {}
+    local function in_progress(cqi)
+        return adjusting[cqi] ~= nil or spending[cqi] ~= nil or (env.respeccing and env.respeccing(cqi)) == true
+    end
+    function api.busy(cqi) return in_progress(cqi) or queued[cqi] ~= nil end
     function api.available() return available end
     -- A character whose picks keep failing is skipped; a run never loops forever.
     local MAX_FAILURES, MAX_STEPS, ATTEMPTS = 3, 400, 5
@@ -176,6 +181,7 @@ local function create_auto_skills(env)
     -- or the available pool shrinks, retrying briefly if the engine tick has not yet committed.
     local function await(run, item, skill, points, tries)
         env.callback(function()
+            if spending[item.cqi] == run then spending[item.cqi] = nil end
             if run.token ~= generation then return end
             local ok = env.guard(function()
                 local now = ask(item.cqi, 'SkillPointsAvailable')
@@ -185,6 +191,7 @@ local function create_auto_skills(env)
                     item.learned = item.learned + 1
                     run.learned = run.learned + 1
                 elseif tries > 1 then
+                    spending[item.cqi] = run
                     return await(run, item, skill, points, tries - 1)
                 else
                     item.refused[skill.key] = true
@@ -202,7 +209,11 @@ local function create_auto_skills(env)
         while run.next <= #run.queue and run.steps < MAX_STEPS do
             local item = run.queue[run.next]
             local ch = cm:get_character_by_cqi(item.cqi)
-            local valid = ch and not ch:is_null_interface() and ch:faction():name() == run.faction
+            -- Allocation events can queue a full-tree check for our own pick.
+            -- Let this run finish its picks before that read-only check starts.
+            local rank = queued[item.cqi]
+            local valid = not in_progress(item.cqi) and (not rank or rank.gained == 0)
+                and ch and not ch:is_null_interface() and ch:faction():name() == run.faction
             local points = valid and ask(item.cqi, 'SkillPointsAvailable') or nil
             if valid and type(points) ~= 'number' then
                 run.unread = run.unread + 1
@@ -218,6 +229,7 @@ local function create_auto_skills(env)
                     run.steps = run.steps + 1
                     local skill = list[1]
                     local key = skill.key
+                    spending[item.cqi] = run
                     local ok, err = pcall(function() cm:add_skill(ch, key, true, false) end)
                     log((ok and 'add_skill ' or 'add_skill failed ') .. key .. ' for character ' .. tostring(item.cqi)
                         .. (ok and '' or (': ' .. tostring(err))))
@@ -289,110 +301,343 @@ local function create_auto_skills(env)
     end
     -- Count future ranks as capacity. A greyed-out or rank-locked skill
     -- is not a completed tree. Only permanent skill exclusions are ignored.
+    local function whole(n)
+        return type(n) == 'number' and n >= 0 and n % 1 == 0
+    end
     local function inspect_tree(ch)
         local cqi = ch:cqi()
         local count = ask(cqi, 'SkillList.Size')
-        if not count or count < 1 or ask(cqi, 'HasUncommitedSkills') ~= false then return end
+        if not whole(count) or count < 1 or ask(cqi, 'HasUncommitedSkills') ~= false then return end
         local choices = exclusive[ch:character_subtype_key()] or {}
-        local tree = {left=0, points=ask(cqi, 'SkillPointsAvailable')}
-        if type(tree.points) ~= 'number' or tree.points < 0 then return end
+        local tree, seen, nodes = {left=0, spendable=0, points=ask(cqi, 'SkillPointsAvailable')}, {}, {}
+        if not whole(tree.points) then return end
         for i = 0, count - 1 do
             local path = 'SkillList.At(' .. i .. ')'
             local bg = ask(cqi, path .. '.IsBackgroundSkill')
-            if bg == nil then return end
+            if type(bg) ~= 'boolean' then return end
             if not bg then
                 local key = ask(cqi, path .. '.Key')
                 local lv, total = ask(cqi, path .. '.Level'), ask(cqi, path .. '.TotalLevels')
                 local status = ask(cqi, path .. '.Status')
-                if type(key) ~= 'string' or key == '' or type(lv) ~= 'number' or type(total) ~= 'number'
-                    or total < 1 or lv < 0 or lv > total or not status then return end
-                if lv < total and status ~= 'locked_by_skill' then
-                    tree.left = tree.left + total - lv
-                    if not choices[key] and (status == 'active' or status == 'inactive') then
-                        if not tree.key or status == 'active' then tree.key = key end
+                if type(key) ~= 'string' or key == '' or key:find('[|\n]') or not whole(lv)
+                    or not whole(total) or total < 1 or lv > total or type(status) ~= 'string' or status == '' then return end
+                local room = status == 'locked_by_skill' and 0 or total - lv
+                if seen[key] then
+                    -- Several faction variants can refer to one underlying skill.
+                    -- Count capacity once and never use an ambiguous node for writes.
+                    seen[key].duplicate = true
+                    seen[key].room = math.max(seen[key].room, room)
+                else
+                    seen[key] = {key=key, path=path, lv=lv, total=total, status=status, room=room}
+                    nodes[#nodes+1] = seen[key]
+                end
+            end
+        end
+        for _, node in ipairs(nodes) do
+            tree.left = tree.left + node.room
+            local open = node.status == 'active' or node.status == 'inactive'
+            if open then tree.spendable = tree.spendable + node.room end
+            if not node.duplicate and not choices[node.key] then
+                if node.lv == node.total and (not tree.full or node.lv > tree.full.lv) then
+                    tree.full = node
+                elseif node.room > 0 and open then
+                    node.score = (node.lv == 0 and 2 or 0) + (node.status == 'active' and 1 or 0)
+                    if not tree.carrier or node.score > tree.carrier.score then tree.carrier = node end
+                    if node.status == 'active' or node.lv > 0 then
+                        if not tree.direct or node.score > tree.direct.score then tree.direct = node end
+                    elseif node.room >= 2 then
+                        tree.multi = node
                     end
-                elseif lv == total and not choices[key] and (not tree.full or lv > tree.full.lv) then
-                    tree.full = {key=key, path=path, lv=lv}
                 end
             end
         end
         return tree
     end
-    local adjusting, queued = {}, {}
-    local function reconcile(cqi, owner, bonus, gained, retry)
-        local ch = cm:get_character_by_cqi(cqi)
-        if not ch or ch:is_null_interface() or ch:faction():name() ~= owner or env.faction():name() ~= owner then return end
-        local tree = inspect_tree(ch)
-        if not tree or adjusting[cqi] then
-            if retry > 0 then
-                env.callback(function() env.guard(function() reconcile(cqi, owner, bonus, gained, retry-1) end) end, 0.25)
-            elseif bonus > 0 then
-                env.message('未能补发技能点，请检查技能树或未确认的技能选择', true)
-            end
-            return
+
+    -- A save between commands must not lose the original level. Only the
+    -- outstanding node is recorded, never a queue of future deductions.
+    local function save_adjustments()
+        local rows = {}
+        for cqi, j in pairs(adjusting) do
+            rows[#rows+1] = table.concat({cqi, j.subtype, j.key, j.lv, j.total, j.points}, '|')
         end
-        local lookup = cm.char_lookup_str and cm:char_lookup_str(cqi) or ('character_cqi:' .. cqi)
-        if tree.left == 0 then
-            local full = tree.full
-            -- A full tree can report zero *spendable* points. In that case
-            -- only account for the native points of this exact rank event.
-            local count = math.max(tree.points, gained)
-            if not full or count == 0 then return end
-            local cd = ch:character_details()
-            assert(cd and (not cd.is_null_interface or not cd:is_null_interface()) and cm.remove_skill_point and cm.add_skill and cm.character_details_add_skill_point,
-                '无法使用技能点清理接口')
-            adjusting[cqi] = true
-            -- Relearn one ordinary skill at its original level, paying one
-            -- point each time. Never remove a second level before readback.
-            local function drain(left)
-                local current = cm:get_character_by_cqi(cqi)
-                if not current or current:is_null_interface() or current:faction():name() ~= owner
-                    or ask(cqi, full.path .. '.Key') ~= full.key then adjusting[cqi] = nil; return end
-                local lv = ask(cqi, full.path .. '.Level')
-                if lv == full.lv - 1 then
-                    cm:character_details_add_skill_point(current:character_details(), full.key)
-                    adjusting[cqi] = nil
-                    log('restored skill after unpaid rank point: ' .. cqi)
-                    return
+        local key, value = env.setting('skill_recovery', 'v1'), table.concat(rows, '\n')
+        assert(cm:set_saved_value(key, value) ~= false and cm:get_saved_value(key) == value, '无法保存技能保护记录')
+    end
+    local function observe(j)
+        local ch = cm:get_character_by_cqi(j.cqi)
+        if not ch or ch:is_null_interface() or ch:faction():name() ~= j.owner or env.faction():name() ~= j.owner
+            or ch:character_subtype_key() ~= j.subtype or (exclusive[j.subtype] or {})[j.key]
+            or ask(j.cqi, 'HasUncommitedSkills') ~= false then return end
+        -- SkillList may reorder after learning. Do not trust a stale index.
+        if not j.path or ask(j.cqi, j.path .. '.Key') ~= j.key then
+            local count = ask(j.cqi, 'SkillList.Size')
+            if not whole(count) then return end
+            local found
+            for i = 0, count - 1 do
+                local path = 'SkillList.At(' .. i .. ')'
+                if ask(j.cqi, path .. '.Key') == j.key then
+                    if found then return end
+                    found = path
                 end
-                if left <= 0 or lv ~= full.lv or ask(cqi, 'HasUncommitedSkills') ~= false then
-                    adjusting[cqi] = nil
-                    return
-                end
-                env.callback(function()
-                    if not env.guard(function() drain(left-1) end) then adjusting[cqi] = nil end
-                end, 0.1)
-                cm:remove_skill_point(lookup, full.key, false)
-                cm:add_skill(current, full.key, true, false)
             end
-            drain(count)
+            if not found then return end
+            j.path = found
+        end
+        if ask(j.cqi, j.path .. '.IsBackgroundSkill') ~= false
+            or ask(j.cqi, j.path .. '.TotalLevels') ~= j.total then return end
+        local lv, pts = ask(j.cqi, j.path .. '.Level'), ask(j.cqi, 'SkillPointsAvailable')
+        if whole(lv) and whole(pts) then return ch, lv, pts end
+    end
+    local function warn(j, reason)
+        log('skill adjustment stopped: character ' .. j.cqi .. ' ' .. j.key .. ' original level ' .. j.lv
+            .. ' points ' .. j.points .. ' phase ' .. j.phase .. ': ' .. reason)
+        env.message(reason .. '，请核对角色技能和点数，详见 wh3pt_skills.log', true)
+    end
+    local function finish_adjustment(j, problem)
+        adjusting[j.cqi] = nil
+        save_adjustments()
+        if j.target then
+            if problem or j.points ~= j.target then
+                warn(j, '技能点回读不一致，' .. (problem or '未达到目标点数'))
+            else
+                env.message('已将选中角色技能点设为 ' .. j.target .. ' 点')
+            end
+            env.render()
             return
         end
-        bonus = math.min(bonus, tree.left - tree.points)
-        if bonus <= 0 then return end
-        if not tree.key then
-            env.message('未能补发技能点，当前没有可用于调整点数的普通技能', true)
-            return
+        if j.confirmed and j.confirmed > 0 then log('rank bonus: character ' .. j.cqi .. ' +' .. j.confirmed) end
+        if problem then warn(j, problem)
+        elseif j.auto then api.soon(0.1) end
+    end
+    local function park(j)
+        j.parked = true
+        local reason = j.phase == 'rollback' and '临时技能未能移除' or '技能等级尚未确认'
+        warn(j, reason .. '，已保留记录，下个己方回合复查')
+    end
+    local advance
+    local function later(j, phase)
+        if phase then j.phase, j.tries = phase, ATTEMPTS end
+        env.callback(function()
+            if adjusting[j.cqi] ~= j or j.parked then return end
+            if not env.guard(function() advance(j) end) and adjusting[j.cqi] == j then park(j) end
+        end, 0.1)
+    end
+    local function free_level(j, ch, phase)
+        local cd = ch:character_details()
+        if not cd or (cd.is_null_interface and cd:is_null_interface()) then return park(j) end
+        later(j, phase)
+        -- nil is a normal return. A thrown error can also follow a queued write.
+        pcall(cm.character_details_add_skill_point, cm, cd, j.key)
+    end
+    local function begin_point(j, ch)
+        save_adjustments()
+        if j.mode == 'full' then
+            later(j, 'removed')
+            pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
+        elseif j.mode == 'direct' then
+            later(j, 'spent')
+            pcall(cm.add_skill, cm, ch, j.key, true, false)
+        elseif j.mode == 'multi' then
+            -- An inactive multi-rank node needs a free first rank before
+            -- buying the next. Check both separately before taking them off.
+            free_level(j, ch, 'primed')
+        else
+            free_level(j, ch, 'added')
         end
+    end
+    local function rollback_bonus(j)
+        later(j, 'rollback')
+        local ok, result = pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
+        -- A definitive refusal permits one more compensation check in this
+        -- session. Never persist a command to remove a level on loading.
+        j.retry_rollback = ok and result == false and not j.retried
+    end
+    advance = function(j)
+        local ch, lv, pts = observe(j)
+        j.tries = j.tries - 1
+        if not ch then
+            if j.tries > 0 then return later(j) end
+            return park(j)
+        end
+        -- A second rank may arrive while a temporary point is in flight.
+        -- Its native point is never evidence that a refund succeeded.
+        local baseline = j.points + (j.incoming or 0)
+        if j.phase == 'recover' then
+            -- Never replay deductions from a save. The only in-session retry
+            -- follows two explicit refusals with no intervening skill changes.
+            if lv == j.lv then return finish_adjustment(j) end
+            if j.lv == j.total and lv == j.lv-1 then return free_level(j, ch, 'restored') end
+            if j.retry_rollback and j.rank and ch:rank() == j.rank and lv == j.lv+1 and pts == j.temporary_points then
+                j.retried = true
+                return rollback_bonus(j)
+            end
+            return park(j)
+        elseif j.phase == 'removed' and lv == j.lv-1 then
+            later(j, 'paid')
+            pcall(cm.add_skill, cm, ch, j.key, true, false)
+            return
+        elseif j.phase == 'primed' and lv == j.lv+1 then
+            later(j, 'spent')
+            pcall(cm.add_skill, cm, ch, j.key, true, false)
+            return
+        elseif j.phase == 'spent' and lv == j.lv + (j.mode == 'multi' and 2 or 1) then
+            later(j, j.mode == 'multi' and 'unprime' or 'trimmed')
+            pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
+            return
+        elseif j.phase == 'unprime' and lv == j.lv+1 then
+            later(j, 'trimmed')
+            pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
+            return
+        elseif j.phase == 'added' and lv == j.lv+1 and (pts == baseline
+            or (not j.target and baseline == j.cap and pts == baseline-1)) then
+            -- Filling the last currently open slot can temporarily lower the
+            -- displayed cap. The higher rank must still be visible by key.
+            j.temporary_points = pts
+            if j.target and pts >= j.target then return rollback_bonus(j) end
+            later(j, 'refunded')
+            local ok, result = pcall(cm.remove_skill_point, cm, j.lookup, j.key, true)
+            j.refused = ok and result == false
+            return
+        elseif j.phase == 'refunded' and lv == j.lv and pts == baseline+1 then
+            j.confirmed = j.confirmed + 1
+        elseif (j.phase == 'paid' or j.phase == 'trimmed') and lv == j.lv
+            and (pts == baseline-1 or (pts == j.points and (j.points == 0 or pts == j.cap))) then
+            -- A full tree can hide points. For a manual decrease the game
+            -- can also cap the visible pool at the spendable skill count.
+        elseif j.phase == 'restored' and lv == j.lv then
+            log('restored skill after unpaid rank point: ' .. j.cqi)
+            return finish_adjustment(j)
+        elseif j.tries > 0 then
+            return later(j)
+        elseif j.phase == 'paid' and lv == j.lv-1 then
+            return free_level(j, ch, 'restored')
+        elseif j.phase == 'spent' and j.mode == 'multi' and lv == j.lv+1 then
+            -- Only the temporary first rank landed. Do not issue a second removal.
+            later(j, 'rollback')
+            pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
+            return
+        elseif j.phase == 'refunded' and j.refused and lv == j.lv+1 and pts == j.temporary_points then
+            -- Explicit rejection only. Undo exactly the verified temporary
+            -- level without a refund. Never reissue an ambiguous removal.
+            return rollback_bonus(j)
+        elseif lv == j.lv then
+            if j.target then return finish_adjustment(j, '调整未生效') end
+            return finish_adjustment(j, j.lv == j.total and '满树清理未确认' or '额外技能点未确认到账')
+        else
+            return park(j)
+        end
+        j.left, j.points, j.incoming = j.left-1, pts, 0
+        if j.left == 0 or j.target == pts then return finish_adjustment(j) end
+        begin_point(j, ch)
+    end
+    local function recover_adjustments()
+        for _, j in pairs(adjusting) do
+            if j.parked then
+                j.parked = false
+                later(j, 'recover')
+            end
+        end
+    end
+    local function launch(ch, tree, j, mode, count, auto, target)
         local cd = ch:character_details()
         assert(cd and (not cd.is_null_interface or not cd:is_null_interface()) and cm.remove_skill_point
-            and cm.character_details_add_skill_point, '无法使用升级技能点接口')
-        for _ = 1, bonus do
-            cm:character_details_add_skill_point(cd, tree.key)
-            cm:remove_skill_point(lookup, tree.key, true)
+            and cm.character_details_add_skill_point and (mode == 'grant' or cm.add_skill), '无法使用技能点调整接口')
+        local cqi = ch:cqi()
+        j.cqi, j.owner, j.subtype = cqi, ch:faction():name(), ch:character_subtype_key()
+        j.rank, j.mode, j.auto, j.target = ch.rank and ch:rank(), mode, auto, target
+        j.cap, j.capacity = tree.spendable, tree.left
+        j.lookup = cm.char_lookup_str and cm:char_lookup_str(cqi) or ('character_cqi:' .. cqi)
+        j.left, j.points, j.confirmed, j.phase = count, tree.points, 0, 'start'
+        adjusting[cqi] = j
+        if not env.guard(function() begin_point(j, ch) end) then adjusting[cqi] = nil end
+    end
+    -- Manual point changes use the same lock, recovery record and verified
+    -- moves as rank adjustments. Only one skill command can be in flight.
+    function api.adjust_points(ch, target)
+        local cqi = ch:cqi()
+        assert(available, unavailable)
+        assert(not api.busy(cqi), '该角色技能点仍在核对，请稍后重试')
+        assert(ch:faction():name() == env.faction():name() and ask(cqi, 'IsPlayerCharacter') ~= false,
+            '只能修改当前玩家角色的技能点')
+        assert(ask(cqi, 'HasUncommitedSkills') ~= true, '请先确认或取消原生界面中尚未提交的技能选择')
+        local tree = assert(inspect_tree(ch), '无法完整读取角色技能树或点数，请稍后重试')
+        local before = tree.points
+        if target == before then env.message('选中角色当前已有 ' .. target .. ' 点技能点'); return end
+        local j, mode, count
+        if target > before then
+            assert(target <= tree.spendable, '目标点数超出当前可分配技能上限（最多 ' .. tree.spendable .. ' 点）')
+            j, mode, count = tree.carrier, 'grant', target-before
+        else
+            j = tree.direct or tree.full or tree.multi
+            mode = tree.direct and 'direct' or tree.full and 'full' or 'multi'
+            count = before-target + 99
         end
-        log('rank bonus: character ' .. cqi .. ' +' .. bonus)
+        assert(j, '当前角色没有可用于调整点数的普通技能')
+        log('skill_points: character ' .. cqi .. ': ' .. before .. ' -> target ' .. target .. ' via ' .. j.key)
+        env.message('正在逐点调整技能点，请等待核对完成')
+        launch(ch, tree, j, mode, count, false, target)
+    end
+    local function reconcile(item, retry)
+        local cqi = item.cqi
+        if queued[cqi] ~= item then return end
+        local ch = cm:get_character_by_cqi(cqi)
+        if not ch or ch:is_null_interface() or ch:faction():name() ~= item.owner or env.faction():name() ~= item.owner
+            or ch:character_subtype_key() ~= item.subtype then queued[cqi] = nil; return end
+        local tree = not in_progress(cqi) and inspect_tree(ch)
+        if not tree and retry > 0 then
+            env.callback(function() env.guard(function() reconcile(item, retry-1) end) end, 0.25)
+            return
+        end
+        queued[cqi] = nil
+        if not tree then
+            if item.bonus > 0 then env.message('未能补发技能点，请检查技能树或未确认的技能选择', true) end
+            return
+        end
+        local full = tree.left == 0
+        -- Future unlocks count as capacity. If the game hides a refund, the
+        -- verification step stops the batch without claiming the hidden point.
+        local count = full and math.max(tree.points, item.gained) or math.min(item.bonus, tree.left - tree.points)
+        if count <= 0 then
+            if item.gained > 0 then api.soon(0.1) end
+            return
+        end
+        local j = full and tree.full or tree.carrier
+        if not j then
+            if not full then env.message('未能补发技能点，当前没有可用于调整点数的普通技能', true) end
+            return
+        end
+        launch(ch, tree, j, full and 'full' or 'grant', count, item.gained > 0)
     end
     local function schedule(ch, owner, gained)
+        if not available then
+            if gained > 0 and per_rank > 1 then env.message(unavailable, true) end
+            return
+        end
         local cqi = ch:cqi()
+        local current = adjusting[cqi]
+        if gained > 0 and current and not current.parked and current.owner == owner
+            and current.subtype == ch:character_subtype_key() then
+            current.incoming = (current.incoming or 0) + gained
+            current.retry_rollback = false
+            if current.auto and (current.phase == 'added' or current.phase == 'refunded') then
+                local remaining = current.capacity - current.points - current.incoming
+                current.left = math.max(1, math.min(remaining, current.left + gained * (per_rank-1)))
+                return
+            elseif current.auto and (current.phase == 'removed' or current.phase == 'paid') then
+                current.left = current.left + gained
+                return
+            elseif current.target then
+                -- Finish only the current step, then re-read the new rank.
+                current.left = 1
+            end
+        end
         local item = queued[cqi]
         if not item then
-            item = {bonus=0, gained=0}
+            item = {cqi=cqi, owner=owner, subtype=ch:character_subtype_key(), bonus=0, gained=0}
             queued[cqi] = item
             env.callback(function()
-                if queued[cqi] ~= item then return end
-                queued[cqi] = nil
-                env.guard(function() reconcile(cqi, owner, item.bonus, item.gained, 3) end)
+                if not env.guard(function() reconcile(item, ATTEMPTS) end) and queued[cqi] == item then queued[cqi] = nil end
             end, 0.05)
         end
         item.gained = item.gained + gained
@@ -400,15 +645,30 @@ local function create_auto_skills(env)
     end
     function api.reset()
         local saved = cm:get_saved_value(env.setting('points_per_rank', 'value'))
-        adjusting, queued = {}, {}
+        adjusting, queued, spending = {}, {}, {}
         per_rank, last_rank = valid_rate(saved) and saved or 1, {}
         generation, running, waiting, again = generation + 1, false, false, false
         enabled = available and cm:get_saved_value(env.setting('auto_skills', 'enabled')) == true
+        local rows = cm:get_saved_value(env.setting('skill_recovery', 'v1'))
+        if not available or type(rows) ~= 'string' or rows == '' then return end
+        local owner = env.faction():name()
+        for line in rows:gmatch('[^\n]+') do
+            local cqi, subtype, key, lv, total, pts = line:match('^(%d+)|([^|]+)|([^|]+)|(%d+)|(%d+)|(%d+)$')
+            if cqi and tonumber(lv) <= tonumber(total) and tonumber(total) > 0 then
+                adjusting[tonumber(cqi)] = {cqi=tonumber(cqi), owner=owner, subtype=subtype, key=key,
+                    lv=tonumber(lv), total=tonumber(total), points=tonumber(pts), parked=true}
+            end
+        end
+        recover_adjustments()
     end
     core:remove_listener('wh3pt_auto_skills_turn')
     core:add_listener('wh3pt_auto_skills_turn', 'FactionTurnStart', true, function(c)
         env.guard(function()
-            if enabled and c:faction():name() == env.faction():name() then api.soon(0.5) end
+            if cm.is_multiplayer and cm:is_multiplayer() then return end
+            if c:faction():name() == env.faction():name() then
+                recover_adjustments()
+                api.soon(0.5)
+            end
         end)
     end, true)
     core:remove_listener('wh3pt_auto_skills_rank')
@@ -432,7 +692,12 @@ local function create_auto_skills(env)
         env.guard(function()
             if cm.is_multiplayer and cm:is_multiplayer() then return end
             local ch = c:character()
-            if ch:is_null_interface() or adjusting[ch:cqi()] then return end
+            if ch:is_null_interface() then return end
+            local current = adjusting[ch:cqi()]
+            if current then
+                current.retry_rollback = false
+                return
+            end
             local owner = env.faction():name()
             if ch:faction():name() == owner and not (ch:has_military_force() and ch:military_force():is_armed_citizenry()) then
                 schedule(ch, owner, 0)

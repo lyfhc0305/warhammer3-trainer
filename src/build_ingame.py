@@ -443,12 +443,12 @@ def general_tables(game):
 
 
 def skill_tables(game, warnings=None):
-    """An unreadable tree disables automatic skill allocation in the generated panel."""
+    """Pause automatic skill changes when mutual exclusions cannot be verified."""
     try:
         return skill_data(game)
     except Exception as exc:
         if warnings is not None:
-            warnings.append(f'技能互斥表读取失败，自动加点已暂停：{exc}')
+            warnings.append(f'技能互斥表读取失败，自动加点和技能点调整已暂停：{exc}')
         return {'complete': False, 'exclusive': {}, 'useless': {}}
 
 

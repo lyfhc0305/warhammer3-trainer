@@ -129,6 +129,7 @@ class InGameTests(unittest.TestCase):
         enter('cinput_treasury', '88123')
         enter('cinput_auto_upgrade', '12500')
         self.api.click('cmd_auto_upgrade')
+        self.api.click('cmd_full_map')
         self.api.apply('income', True, '275')
         self.drain_income()
         self.api.click('tab_军队')
@@ -152,6 +153,7 @@ class InGameTests(unittest.TestCase):
 
         # Only the persistent game registry crosses the Lua session boundary.
         self.new_campaign(saved)
+        self.assertEqual(len(self.g.shroud_calls), 0)
         self.strategic_fixture()
         self.assertIsNone(self.api.snapshot().features.attack)
         self.api.click('open')
@@ -174,6 +176,8 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(snap.town_tiers)
         self.assertEqual(snap.points_per_rank,7)
         self.assertTrue(snap.auto_skills and snap.auto_upgrade)
+        self.assertTrue(snap.full_map)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False])
         self.assertEqual(snap.auto_upgrade_reserve, 12500)
         self.assertEqual(self.g.widgets.wh3pt_home_resource_value.text, '555')
         self.assertEqual((self.g.resource_value, self.g.treasury_balance), (20, 5000))
@@ -190,6 +194,8 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(self.api.snapshot().features.revive, 4)
         self.assertIsNone(self.api.snapshot().features.attack)
         self.assertFalse(self.api.snapshot().auto_upgrade)
+        self.assertFalse(self.api.snapshot().full_map)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, True])
         self.assertEqual(self.g.widgets.wh3pt_input_ward.text, '26')
         self.assertEqual(dict(self.g.registry.items()), saved)
 
@@ -1397,8 +1403,11 @@ class InGameTests(unittest.TestCase):
         value.SetStateText(value,'777')
         self.api.click('tab_精英')
         self.api.native_toggle(True)  # queued Kislev work must never target Dwarfs
+        self.api.command('full_map')
         self.g.active_name='wh_main_dwf_dwarfs'
         self.api.click('tab_总览'); self.api.click('tab_总览')
+        self.assertFalse(self.api.model.full_map)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, True])
         self.native_flush()
         self.assertEqual(len(list(self.g.switch_pools['wh_main_dwf_dwarfs'].keys())),0)
         self.assertNotEqual(self.g.widgets['wh3pt_home_resource_name'].text,'虔信')
@@ -1412,6 +1421,8 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(self.g.switch_pools['wh_main_dwf_dwarfs'][self.api.strategic.units[cross].native_key].count,20)
         self.g.active_name='player'
         self.api.click('tab_总览');self.native_flush()
+        self.assertTrue(self.api.model.full_map)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, True, False])
         self.assertEqual(self.g.widgets['wh3pt_home_resource_name'].text,'虔信')
         self.assertEqual(self.g.widgets['wh3pt_home_resource_value'].text,'777')
         self.assertIsNone(self.g.switch_pools['player'][self.api.strategic.units[cross].native_key])
@@ -1806,6 +1817,181 @@ class InGameTests(unittest.TestCase):
         self.api.click('cminus_skill_points')
         self.assertEqual(self.g.widgets['wh3pt_cinput_skill_points'].text, '0')
         self.assertIn('script\\battle\\mod\\wh3pt_battle.lua', self.files)
+
+    def test_full_map_toggle_reload_turn_cutscene_and_clear_undo(self):
+        click = self.api.click
+        click('open')
+        click('tab_内政')
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '○ 关')
+        self.assertEqual(len(self.g.shroud_calls), 0)
+        click('cmd_full_map')
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '● 开')
+        self.assertTrue(self.g.saved.wh3pt_player_full_map_enabled)
+        self.api.start()
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, False])
+        self.lua.execute("""
+            function map_turn(name)
+                local f = name == 'player' and cm:get_faction(name) or
+                    {name=function() return name end, is_null_interface=function() return false end}
+                core:trigger_event('FactionTurnStart', {faction=function() return f end})
+            end
+            map_turn('ai')
+        """)
+        self.assertEqual(len(self.g.shroud_calls), 2)
+        self.lua.execute("map_turn('player'); core:trigger_event('ScriptEventCampaignCutsceneCompleted', {})")
+        self.assertEqual(list(self.g.shroud_calls.values()), [False] * 4)
+        click('open')
+        click('clear')
+        click('clear')
+        self.g.flush()
+        self.assertFalse(self.g.saved.wh3pt_player_full_map_enabled)
+        self.lua.execute("map_turn('player'); core:trigger_event('ScriptEventCampaignCutsceneCompleted', {})")
+        self.assertEqual(list(self.g.shroud_calls.values()), [False] * 4 + [True])
+        click('undo')
+        self.g.flush()
+        self.assertTrue(self.api.model.full_map)
+        click('rail_count')
+        self.assertIsNotNone(self.g.widgets.wh3pt_off_full_map)
+        click('off_full_map')
+        self.assertFalse(self.api.model.full_map)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False] * 4 + [True, False, True])
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_full_map_reload_failure_is_pending_and_matching_profile_retries(self):
+        self.lua.execute("""
+            saved.wh3pt_player_full_map_enabled=true
+            show_shroud=cm.show_shroud
+            function cm:show_shroud() error('shroud unavailable') end
+        """)
+        self.api.start()
+        self.api.click('open')
+        self.assertTrue(self.api.model.status_error)
+        self.assertTrue(self.api.model.full_map_pending)
+        self.assertIn('待重试', self.g.widgets.wh3pt_act_val_full_map.text)
+        self.assertIn('待重试', self.g.widgets.wh3pt_sec_active.text)
+        self.assertEqual(self.g.widgets.wh3pt_rail_count.text, '0 项')
+        self.api.click('tab_内政')
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '重试')
+        self.assertNotEqual(self.g.widgets.wh3pt_card_cmd_full_map.state, 'enabled')
+        self.api.click('tab_总览')
+        self.api.click('profile_save')
+        self.lua.execute('cm.show_shroud=show_shroud')
+        self.api.click('profile_load')
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error)
+        self.assertFalse(self.api.model.full_map_pending)
+        self.assertTrue(self.g.saved.wh3pt_player_full_map_enabled)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False])
+
+    def test_full_map_failed_refresh_repaints_and_retries_by_button_turn_and_off(self):
+        self.api.click('open')
+        self.api.click('tab_内政')
+        self.api.click('cmd_full_map')
+        self.lua.execute("""
+            show_shroud=cm.show_shroud
+            function fail_refresh()
+                function cm:show_shroud() return false end
+                core:trigger_event('ScriptEventCampaignCutsceneCompleted', {})
+                cm.show_shroud=show_shroud
+            end
+            fail_refresh()
+        """)
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '重试')
+        self.api.click('cmd_full_map')
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '● 开')
+        self.g.fail_refresh()
+        self.lua.execute("core:trigger_event('FactionTurnStart', {faction=function() return cm:get_faction('player') end})")
+        self.assertEqual(self.g.widgets.wh3pt_cmd_full_map.text, '● 开')
+        self.assertFalse(self.api.model.status_error)
+        self.g.fail_refresh()
+        self.api.click('rail_count')
+        self.api.click('off_full_map')
+        self.assertFalse(self.api.model.full_map_pending)
+        self.assertFalse(self.g.saved.wh3pt_player_full_map_enabled)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, False, False, True])
+
+    def test_full_map_failed_preference_write_rolls_back_shroud(self):
+        self.lua.execute("""
+            local save=cm.set_saved_value
+            function cm:set_saved_value(key,value)
+                if key=='wh3pt_player_full_map_enabled' then return false end
+                return save(self,key,value)
+            end
+        """)
+        with self.assertRaisesRegex(Exception, '地图设置保存失败'):
+            self.api.command('full_map')
+        self.assertFalse(self.api.model.full_map)
+        self.assertIsNone(self.g.saved.wh3pt_player_full_map_enabled)
+        self.assertEqual(list(self.g.shroud_calls.values()), [False, True])
+
+    def test_profile_map_failure_keeps_settings_and_undo_can_retry(self):
+        self.api.click('open')
+        self.api.command('full_map')
+        self.api.command('points_per_rank', '7')
+        self.api.apply('order', True, '67')
+        self.drain_income()
+        self.api.click('profile_save')
+        self.api.clear()
+        self.drain_income()
+        self.lua.execute("show_shroud=cm.show_shroud; function cm:show_shroud() error('not ready') end")
+        self.api.click('profile_load')
+        self.drain_income()
+        state = self.api.snapshot()
+        self.assertIn('无法切换战争迷雾', self.api.model.status)
+        self.assertEqual((state.full_map, state.points_per_rank, state.features.order), (False, 1, None))
+        self.assertFalse(self.api.model.busy)
+        self.assertFalse(any(w.id == 'wh3pt_undo' for w in self.live()))
+        self.lua.execute('cm.show_shroud=show_shroud')
+        self.api.click('profile_load')
+        self.drain_income()
+        state = self.api.snapshot()
+        self.assertEqual((state.full_map, state.points_per_rank, state.features.order), (True, 7, 67))
+        self.lua.execute("function cm:show_shroud() return false end")
+        self.api.click('undo')
+        self.assertTrue(self.api.model.status_error)
+        self.assertFalse(self.g.widgets.wh3pt_undo.dead)
+        self.assertEqual(self.api.snapshot().features.order, 67)
+        self.lua.execute('cm.show_shroud=show_shroud')
+        self.api.click('undo')
+        self.drain_income()
+        state = self.api.snapshot()
+        self.assertEqual((state.full_map, state.points_per_rank, state.features.order), (False, 1, None))
+        self.assertIn('恢复 3 项', self.api.model.status)
+
+    def test_profile_undo_counts_only_a_changed_points_per_rank(self):
+        self.api.click('open')
+        self.api.command('points_per_rank', '5')
+        self.api.click('profile_save')
+        self.api.command('points_per_rank', '1')
+        self.api.click('profile_load')
+        self.drain_income()
+        self.assertEqual(self.api.auto_skills().per_rank(), 5)
+        self.api.click('undo')
+        self.drain_income()
+        self.assertEqual(self.api.auto_skills().per_rank(), 1)
+        self.assertIn('恢复 1 项', self.api.model.status)
+        self.api.restore(self.api.snapshot(), '同值')
+        self.drain_income()
+        self.assertIn('恢复 0 项', self.api.model.status)
+
+    def test_full_map_rejected_switch_and_multiplayer(self):
+        self.lua.execute("original_shroud=cm.show_shroud; cm.show_shroud=nil")
+        with self.assertRaisesRegex(Exception, '无法切换战争迷雾'):
+            self.api.command('full_map')
+        self.assertFalse(self.api.model.full_map)
+        self.assertIsNone(self.g.saved.wh3pt_player_full_map_enabled)
+        self.lua.execute("cm.show_shroud=original_shroud")
+        self.api.command('full_map')
+        self.lua.execute("function cm:show_shroud() return false end")
+        self.api.clear()
+        self.g.flush()
+        self.assertTrue(self.g.saved.wh3pt_player_full_map_enabled)
+        self.assertIn('无法切换战争迷雾', self.api.model.status)
+        self.lua.execute("cm.show_shroud=original_shroud; multiplayer=true")
+        with self.assertRaisesRegex(Exception, '单人战役'):
+            self.api.command('full_map')
+        self.lua.execute("core:trigger_event('ScriptEventCampaignCutsceneCompleted', {})")
+        self.assertEqual(list(self.g.shroud_calls.values()), [False])
 
     def test_auto_upgrade_switch_is_saved_cleared_and_undone(self):
         self.api.click('tab_内政')
@@ -2327,6 +2513,70 @@ class InGameTests(unittest.TestCase):
         self.g.multiplayer=True
         with self.assertRaisesRegex(Exception,'单人'): self.api.apply('order',True,'45')
 
+    def selected_skill_fixture(self):
+        self.lua.execute("""
+            local ch=characters[1]
+            local read=common.get_context_value
+            node={Level=1,TotalLevels=6,Status='active',Key='safe',IsBackgroundSkill=false,Indent=1,Tier=1}
+            pts=1; restores=0; paid=0; removed=0
+            function ch:character_details() return ch end
+            function ch:rank() return 8 end
+            function common.get_context_value(kind,cqi,expr)
+                if kind~='CcoCampaignCharacter' or cqi~=101 then return read(kind,cqi,expr) end
+                if expr=='SkillPointsAvailable' then return pts end
+                if expr=='HasUncommitedSkills' then return false end
+                if expr=='IsPlayerCharacter' then return true end
+                if expr=='SkillList.Size' then return 1 end
+                if expr=='SkillList.At(0).NextLevelContext.IsLocked' then return false end
+                return node[expr:match('^SkillList%.At%(0%)%.(.+)$')]
+            end
+            function cm:character_details_add_skill_point(cd,key)
+                assert(cd==ch and key==node.Key)
+                restores=restores+1
+                cm:callback(function() node.Level=node.Level+1 end,0.1)
+            end
+            function cm:add_skill(c,key)
+                assert(c==ch and key==node.Key)
+                paid=paid+1; node.Level=node.Level+1; pts=pts-1
+            end
+            function cm:remove_skill_point(lookup,key,refund)
+                assert(lookup=='character_cqi:101' and key==node.Key)
+                removed=removed+1; node.Level=node.Level-1
+                if refund then pts=pts+1 end
+            end
+            core:trigger_event('CharacterSelected',{character=function() return ch end})
+        """)
+
+    def test_selected_skill_adjustment_excludes_respec_and_auto_picks_during_readback(self):
+        self.selected_skill_fixture()
+        self.api.command('skill_points', '3')
+        with self.assertRaisesRegex(Exception, '核对'):
+            self.api.command('respec_skills')
+        self.api.auto_skills().toggle(True)
+        self.api.auto_skills().check()
+        self.drain_income()
+        self.assertEqual((self.g.pts, self.g.node.Level, self.g.paid), (3, 1, 0))
+        self.assertIn('设为 3 点', self.api.model.status)
+        self.api.command('respec_skills')
+        self.assertTrue(self.api.auto_skills().busy(101))
+        self.api.auto_skills().check()
+        self.drain_income()
+        self.assertFalse(self.api.auto_skills().busy(101))
+        self.assertEqual((self.g.pts, self.g.node.Level, self.g.paid), (4, 0, 0))
+        self.assertIn('退还 1 点', self.api.model.status)
+
+    def test_selected_skill_pending_recovery_runs_once_on_campaign_restart(self):
+        self.selected_skill_fixture()
+        self.lua.execute("""
+            node.Level=2; node.TotalLevels=3
+            saved.wh3pt_player_skill_recovery_v1='101|wh_main_emp_lord|safe|3|3|1'
+        """)
+        self.api.start()
+        self.drain_income()
+        self.assertFalse(self.api.auto_skills().busy(101))
+        self.assertEqual((self.g.node.Level, self.g.pts, self.g.restores, self.g.removed), (3, 1, 1, 0))
+        self.assertEqual(self.g.saved.wh3pt_player_skill_recovery_v1, '')
+
     def test_selected_commands_reject_missing_ineligible_and_stale_targets(self):
         def assert_rejected():
             for command,value in [('move_selected','1'),('xp_selected','10000'),('skill_points','10')]:
@@ -2582,6 +2832,47 @@ class InGameTests(unittest.TestCase):
         self.api.click('tab_内政')
         self.assertEqual(self.g.widgets['wh3pt_input_growth'].text,'300')
         self.assertEqual(len(self.g.logs),0)
+
+    def test_preset_undo_preserves_subsequent_manual_map_and_skill_changes(self):
+        for kind, count in [('campaign', 12), ('battle', 11)]:
+            for before in [False, True]:
+                with self.subTest(kind=kind, before=before):
+                    self.new_campaign()
+                    self.api.click('open')
+                    if before:
+                        self.api.command('full_map')
+                    self.api.click('cmd_preset_' + kind)
+                    self.api.click('preset_apply')
+                    self.drain_income()
+                    self.api.click('tab_内政')
+                    self.api.click('cmd_full_map')
+                    self.api.command('points_per_rank', '8')
+                    self.api.click('undo')
+                    self.drain_income()
+                    self.assertEqual(self.api.model.full_map, not before)
+                    self.assertEqual(self.g.saved.wh3pt_player_full_map_enabled, not before)
+                    self.assertEqual(len(self.g.shroud_calls), 1 + int(before))
+                    self.assertEqual(self.api.auto_skills().per_rank(), 8)
+                    self.assertIn(f'恢复 {count} 项', self.api.model.status)
+
+    def test_preset_undo_skips_items_already_matching_or_edited_after_apply(self):
+        self.api.apply('growth', True, '500')
+        self.drain_income()
+        self.api.apply('movement', True, '60')
+        self.drain_income()
+        self.api.click('open')
+        self.api.click('cmd_preset_campaign')
+        self.api.click('preset_apply')
+        self.drain_income()
+        self.api.apply('order', True, '67')
+        self.drain_income()
+        self.api.apply('movement', False, '100')
+        self.drain_income()
+        self.api.click('undo')
+        self.drain_income()
+        state = self.api.snapshot()
+        self.assertEqual((state.features.order, state.features.growth, state.features.movement), (67, 500, None))
+        self.assertIn('恢复 9 项', self.api.model.status)
 
     def test_favourites_are_full_rows_on_the_overview(self):
         self.api.click('open'); self.api.click('tab_内政'); self.api.click('fav_treasury')

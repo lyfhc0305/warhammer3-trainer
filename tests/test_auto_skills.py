@@ -200,6 +200,228 @@ class AutoSkillTests(unittest.TestCase):
             self.assertEqual(self.g.chars[i].points,0)
             self.assertEqual(self.g.chars[i].skills[1].level,2)
 
+    def test_full_tree_transient_lookup_failure_does_not_repeat_removal(self):
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=3,levels=3})},{rank=8})
+            refuse.safe=true; removed=0
+            local remove=cm.remove_skill_point
+            function cm:remove_skill_point(...) removed=removed+1; return remove(self,...) end
+            rank_up(1,1); flush(); no_context=true; flush(); no_context=false
+        """)
+        self.settle()
+        self.assertEqual(self.g.removed, 1)
+        self.assertEqual(self.g.chars[1].skills[1].level, 3)
+        self.assertEqual(self.g.chars[1].points, 1)
+        self.assertEqual(self.g.saved.wh3pt_player_skill_recovery_v1, '')
+        self.assertFalse(self.api.busy(1))
+
+    def test_pending_restore_survives_reset_and_reordered_tree_without_another_deduction(self):
+        self.lua.execute("""
+            hero(1,2,{skill('safe',0,0,{level=3,levels=3}),skill('bg',1,0,{background=true})},{rank=8})
+            rank_up(1,2); flush(); no_context=true
+        """)
+        self.settle()
+        self.assertTrue(self.api.busy(1))
+        self.assertTrue(self.g.last_error)
+        self.assertIn('safe', self.g.saved.wh3pt_player_skill_recovery_v1)
+        self.assertEqual(self.g.chars[1].skills[1].level, 2)
+        self.lua.execute("no_context=false; local s=chars[1].skills; s[1],s[2]=s[2],s[1]")
+        self.api.reset()
+        self.settle()
+        self.assertEqual(self.g.chars[1].skills[2].level, 3)
+        self.assertEqual(self.g.chars[1].points, 2)
+        self.assertEqual(self.g.saved.wh3pt_player_skill_recovery_v1, '')
+        self.assertFalse(self.api.busy(1))
+        self.assertEqual(self.added(), [])
+
+    def test_retained_recovery_requires_same_player_subtype_and_confirmed_selection(self):
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=3,levels=3})},{rank=8})
+            rank_up(1,1); flush(); chars[1].faction='other'
+        """)
+        self.settle()
+        for change in ["chars[1].faction=player; chars[1].subtype='different'",
+                       "chars[1].subtype='wh_main_emp_lord'; chars[1].uncommitted=true"]:
+            self.lua.execute(change)
+            self.g.turn_start('player')
+            self.settle()
+            self.assertEqual(self.g.chars[1].skills[1].level, 2)
+            self.assertTrue(self.api.busy(1))
+        self.g.chars[1].uncommitted = False
+        self.g.turn_start('other')
+        self.settle()
+        self.assertEqual(self.g.chars[1].skills[1].level, 2)
+        self.g.turn_start('player')
+        self.settle()
+        self.assertEqual(self.g.chars[1].skills[1].level, 3)
+        self.assertFalse(self.api.busy(1))
+        self.assertEqual(self.added(), [])
+
+    def test_missing_exclusion_table_disables_both_automatic_adjustments(self):
+        self.lua.execute("""
+            env.data={complete=false,exclusive={}}
+            hero(1,1,{skill('mount_griffon',0,0,{level=1})},{rank=7})
+            hero(2,1,{skill('safe',0,0,{levels=4})},{rank=4})
+        """)
+        self.api = self.lua.execute((SRC / 'ingame/auto_skills.lua').read_text(encoding='utf-8')
+                                    + '\nreturn create_auto_skills')(self.g.env)
+        self.api.set_per_rank(4)
+        self.lua.execute("rank_up(1,1); rank_up(2,1); fire('CharacterSkillPointAllocated',"
+                         "{character=function() return interface(chars[1]) end})")
+        self.settle()
+        self.assertEqual(self.added(), [])
+        self.assertEqual(self.g.chars[1].skills[1].level, 1)
+        self.assertEqual(self.g.chars[2].points, 1)
+        self.assertIn('技能互斥表', self.messages()[-1])
+
+    def test_rank_bonus_noop_grant_never_removes_existing_level(self):
+        self.api.set_per_rank(5)
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=1,levels=10})},{rank=8})
+            attempts,removed=0,0
+            function cm:character_details_add_skill_point(c,key) attempts=attempts+1 end
+            function cm:remove_skill_point(...) removed=removed+1 end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertEqual((self.g.attempts, self.g.removed), (1, 0))
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (1, 1))
+        self.assertTrue(self.g.last_error)
+        self.assertFalse(any('rank bonus:' in s for s in self.g.journal.values()))
+
+    def test_duplicate_variant_nodes_count_once_and_do_not_carry_temporary_levels(self):
+        self.api.set_per_rank(10)
+        self.lua.execute("""
+            hero(1,1,{skill('shared'),skill('shared'),skill('safe',0,0,{level=1,levels=3})},{rank=8})
+            local add=cm.character_details_add_skill_point
+            function cm:character_details_add_skill_point(c,key)
+                used=key
+                return add(self,c,key)
+            end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertEqual(self.g.used, 'safe')
+        self.assertEqual(self.g.chars[1].points, 3)
+        self.assertEqual([s.level for s in self.g.chars[1].skills.values()], [0, 0, 1])
+
+    def test_refused_refund_rolls_back_only_temporary_level_and_stops_batch(self):
+        self.api.set_per_rank(5)
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=1,levels=10})},{rank=8})
+            local remove=cm.remove_skill_point
+            removed={}
+            function cm:remove_skill_point(lookup,key,refund)
+                removed[#removed+1]=refund
+                if refund then return false end
+                return remove(self,lookup,key,refund)
+            end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertEqual(list(self.g.removed.values()), [True, False])
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (1, 1))
+        self.assertTrue(self.g.last_error)
+        self.assertFalse(any('rank bonus:' in s for s in self.g.journal.values()))
+        self.assertFalse(self.api.busy(1))
+
+    def test_rank_bonus_logs_only_verified_points_when_refund_does_not_land(self):
+        self.api.set_per_rank(5)
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=1,levels=10})},{rank=8})
+            local remove=cm.remove_skill_point
+            function cm:remove_skill_point(lookup,key,refund)
+                remove(self,lookup,key,chars[1].points==1)
+                return true
+            end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (1, 2))
+        self.assertTrue(self.g.last_error)
+        self.assertEqual([s for s in self.g.journal.values() if 'rank bonus:' in s], ['rank bonus: character 1 +1'])
+
+    def test_double_refusal_stops_and_retries_compensation_only_if_unchanged(self):
+        self.api.set_per_rank(5)
+        self.lua.execute("""
+            original_remove=cm.remove_skill_point
+            function cm:remove_skill_point(...) return false end
+            for i=1,3 do
+                hero(i,1,{skill('safe',0,0,{level=1,levels=10})},{rank=8})
+                rank_up(i,1)
+            end
+        """)
+        self.settle()
+        self.assertTrue(self.g.last_error)
+        self.assertIn('临时技能未能移除', self.messages()[-1])
+        self.assertFalse(any('rank bonus:' in s for s in self.g.journal.values()))
+        for i in (1, 2, 3):
+            self.assertTrue(self.api.busy(i))
+            self.assertEqual((self.g.chars[i].skills[1].level, self.g.chars[i].points), (2, 1))
+        self.lua.execute("""
+            cm.remove_skill_point=original_remove
+            chars[2].rank=9
+            fire('CharacterSkillPointAllocated',{character=function() return interface(chars[3]) end})
+            turn_start('player')
+        """)
+        self.settle()
+        self.assertFalse(self.api.busy(1))
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (1, 1))
+        for i in (2, 3):
+            self.assertEqual(self.g.chars[i].skills[1].level, 2)
+            self.assertTrue(self.api.busy(i))
+
+    def test_no_write_on_failed_recovery_record_and_no_duplicate_on_failed_remove(self):
+        self.lua.execute("""
+            local save=cm.set_saved_value
+            function cm:set_saved_value(k,v)
+                if k=='wh3pt_player_skill_recovery_v1' then return false end
+                return save(self,k,v)
+            end
+            hero(1,1,{skill('safe',0,0,{level=2,levels=2})},{rank=4})
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertIn('无法保存技能保护记录', self.g.notices[1])
+        self.g.notices = self.lua.table()
+        self.assertFalse(self.api.busy(1))
+        self.assertEqual(self.g.chars[1].skills[1].level, 2)
+        self.assertEqual(self.added(), [])
+        self.lua.execute("""
+            function cm:set_saved_value(k,v) saved[k]=v end
+            calls=0
+            function cm:remove_skill_point(...) calls=calls+1; return false end
+            rank_up(1)
+        """)
+        self.settle()
+        self.assertEqual(self.g.calls, 1)
+        self.assertEqual(self.added(), [])
+        self.assertTrue(self.g.last_error)
+        self.assertFalse(self.api.busy(1))
+
+    def test_rank_bonus_awaits_deferred_engine_and_does_not_overlap_with_auto_picks(self):
+        self.api.toggle(True)
+        self.api.set_per_rank(4)
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{level=1,levels=10})},{rank=8})
+            local add,remove,paid=cm.character_details_add_skill_point,cm.remove_skill_point,cm.add_skill
+            function cm:add_skill(ch,...)
+                paid(self,ch,...)
+                fire('CharacterSkillPointAllocated',{character=function() return ch end})
+            end
+            function cm:character_details_add_skill_point(c,key)
+                env.callback(function() env.callback(function() add(self,c,key) end) end)
+            end
+            function cm:remove_skill_point(lookup,key,refund)
+                env.callback(function() env.callback(function() remove(self,lookup,key,refund) end) end)
+            end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertEqual(self.added(), ['safe'] * 4)
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (5, 0))
+        self.assertIn('rank bonus: character 1 +3', list(self.g.journal.values()))
+
     def test_no_drain_when_unconfirmed_or_not_owned(self):
         self.lua.execute('''
             hero(1,2,{skill('safe',0,0,{level=1})},{rank=4,uncommitted=true})
@@ -211,6 +433,45 @@ class AutoSkillTests(unittest.TestCase):
         for i in (1,2):
             self.assertEqual(self.g.chars[i].points,2)
             self.assertEqual(self.g.chars[i].skills[1].level,1)
+
+    def test_rank_arriving_at_either_half_of_a_bonus_is_counted_once(self):
+        self.api.set_per_rank(5)
+        for tick in range(10):
+            with self.subTest(tick=tick):
+                cqi = tick + 1
+                self.lua.execute(f"""
+                    hero({cqi},1,{{skill('safe',0,0,{{level=1,levels=15}})}},{{rank=8}})
+                    rank_up({cqi},1)
+                    for i=1,{tick} do flush() end
+                    chars[{cqi}].points=chars[{cqi}].points+1
+                    rank_up({cqi}); rank_up({cqi},1)
+                """)
+                self.settle()
+                self.assertFalse(self.api.busy(cqi))
+                self.assertEqual((self.g.chars[cqi].points, self.g.chars[cqi].skills[1].level), (10, 1))
+
+    def test_rank_locked_capacity_is_kept_but_hidden_refunds_are_not_claimed(self):
+        self.api.set_per_rank(5)
+        self.lua.execute("""
+            for i=1,2 do
+                hero(i,1,{skill('safe'),skill('future',1,0,{levels=3,status='locked_due_to_rank'})},{rank=8})
+            end
+            local read=common.get_context_value
+            function common.get_context_value(kind,cqi,expr)
+                if cqi==2 and expr=='SkillPointsAvailable' then
+                    return math.min(chars[cqi].points,1-chars[cqi].skills[1].level)
+                end
+                return read(kind,cqi,expr)
+            end
+            rank_up(1,1); rank_up(2,1)
+        """)
+        self.settle()
+        self.assertEqual(self.g.chars[1].points, 4)
+        self.assertEqual(self.g.chars[2].points, 2)  # stop after one invisible refund
+        for i in (1, 2):
+            self.assertEqual(self.g.chars[i].skills[1].level, 0)
+            self.assertFalse(self.api.busy(i))
+        self.assertEqual([s for s in self.g.journal.values() if 'rank bonus:' in s], ['rank bonus: character 1 +3'])
 
     def test_nearly_full_and_future_unlocks(self):
         self.api.set_per_rank(10)

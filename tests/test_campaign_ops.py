@@ -446,6 +446,67 @@ class CampaignOpsTests(unittest.TestCase):
         self.assertEqual(self.g.regions['reg_ruin'].owner, 'wh_main_emp_empire')
         self.assertIn('废墟', list(self.g.messages.values())[-1])
 
+    def test_respec_skips_all_writes_when_tree_or_points_are_incomplete(self):
+        for damage in ('char_skills[2].Level=nil', 'char_skills[3].Key=char_skills[2].Key',
+                       'char_skills[1].IsBackgroundSkill=nil', 'avail_pts=nil', 'uncommitted=true'):
+            with self.subTest(damage=damage):
+                self.lua.execute("calls=0; function cm:remove_skill_point() calls=calls+1 end")
+                self.lua.execute(damage)
+                with self.assertRaises(Exception):
+                    self.ops.respec_skills()
+                self.assertEqual(self.g.calls, 0)
+                self.lua.execute("char_skills[2].Level=1; char_skills[3].Key='quartermaster'; "
+                                 "char_skills[1].IsBackgroundSkill=true; avail_pts=1; uncommitted=false")
+
+    def test_respec_never_reports_a_refund_on_missing_or_mismatched_readback(self):
+        for damage in ('skill_unreadable=true', 'char_skills[2].Level=nil', "char_skills[3].Key='changed'",
+                       'avail_pts=nil', 'avail_pts=1', 'uncommitted=true', 'table.remove(char_skills,3)'):
+            with self.subTest(damage=damage):
+                self.lua.execute('before_reset={}; for i,s in ipairs(char_skills) do '
+                                 'local t={}; for k,v in pairs(s) do t[k]=v end; before_reset[i]=t end')
+                self.g.reject_ops = damage == 'skill_unreadable=true'
+                self.ops.respec_skills()
+                self.lua.execute(damage)
+                self.g.flush()
+                self.assertIn('洗点结果未确认', list(self.g.errors.values())[-1])
+                self.assertEqual(list(self.g.messages.values()), [])
+                self.assertFalse(self.g.busy)
+                self.lua.execute('char_skills=before_reset; avail_pts=1; uncommitted=false; '
+                                 'skill_unreadable=false; errors={}')
+
+    def test_respec_never_removes_the_same_underlying_skill_twice_for_a_duplicate_node(self):
+        self.lua.execute("""
+            char_skills[4]=char_skills[3]
+            local remove=cm.remove_skill_point
+            calls=0
+            function cm:remove_skill_point(...)
+                calls=calls+1
+                return remove(self,...)
+            end
+        """)
+        self.ops.respec_skills()
+        self.g.flush()
+        self.assertEqual(self.g.calls, 4)
+        self.assertEqual(self.g.avail_pts, 5)
+        self.assertIn('退还 4 点', self.g.messages[1])
+        self.assertEqual(list(self.g.errors.values()), [])
+
+    def test_respec_keyed_readback_survives_reorder_and_reports_partial_success(self):
+        self.lua.execute("""
+            local remove=cm.remove_skill_point
+            function cm:remove_skill_point(lookup,key,refund)
+                if key=='quartermaster' then return false end
+                return remove(self,lookup,key,refund)
+            end
+        """)
+        self.ops.respec_skills()
+        self.lua.execute('char_skills[2],char_skills[3]=char_skills[3],char_skills[2]')
+        self.g.flush()
+        self.assertEqual(self.g.avail_pts, 2)
+        self.assertEqual(self.g.char_skills[2].Level, 3)
+        self.assertIn('部分技能未重置，确认退还 1 点', self.g.messages[1])
+        self.assertEqual(list(self.g.errors.values()), [])
+
     def test_army_heal_revive_wounded_respec_skills_and_clean_traits(self):
         self.ops.heal_army()
         self.g.flush()
@@ -463,6 +524,7 @@ class CampaignOpsTests(unittest.TestCase):
         self.assertEqual(self.g.char_skills[2].Level, 0)
         self.assertEqual(self.g.char_skills[3].Level, 0)
         self.assertEqual(self.g.avail_pts, 5)
+        self.assertIn('退还 4 点', list(self.g.messages.values())[-1])
 
         self.ops.clean_traits()
         self.g.flush()

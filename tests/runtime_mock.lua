@@ -203,6 +203,11 @@ function f:effect_bundles()
     return list(items)
 end
 cm={}
+shroud_calls={}
+function cm:show_shroud(show)
+    assert(type(show)=='boolean')
+    shroud_calls[#shroud_calls+1]=show
+end
 function cm:turn_number() return campaign_turn end
 function cm:is_multiplayer() return multiplayer end
 function cm:is_local_players_turn(force) return true end

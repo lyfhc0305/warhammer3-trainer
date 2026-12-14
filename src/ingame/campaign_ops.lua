@@ -1,6 +1,8 @@
 -- Campaign town/province, army/character deep ops, and diplomacy interventions with model read-back.
 local function create_campaign_ops(env)
     local api, pending, generation = {}, false, 0
+    local respec_cqi
+    function api.respeccing(cqi) return respec_cqi ~= nil and respec_cqi == cqi end
     local selected_region, selected_foreign_faction = nil, nil
     local bad_traits = (env.traits and env.traits.negative) or {}
     local trace = env.journal and env.journal('wh3pt_ops.log', 512 * 1024)
@@ -156,6 +158,7 @@ local function create_campaign_ops(env)
 
     function api.reset()
         selected_region, selected_foreign_faction = nil, nil
+        respec_cqi = nil
         generation = generation + 1
         set_busy(false)
     end
@@ -406,62 +409,82 @@ local function create_campaign_ops(env)
         end)
     end
 
+    -- The list can be reordered by a reset. Match by skill key and reject
+    -- missing or ambiguous data instead of counting unreadable levels as zero.
+    local function respec_snapshot(cqi)
+        local count, points = ask_char(cqi, 'SkillList.Size'), ask_char(cqi, 'SkillPointsAvailable')
+        if type(count) ~= 'number' or count < 1 or count % 1 ~= 0 or type(points) ~= 'number'
+            or points < 0 or points % 1 ~= 0 or ask_char(cqi, 'HasUncommitedSkills') ~= false then return end
+        local tree = {count=count, points=points, levels={}, occurrences={}, learned={}, total=0}
+        for i = 0, count - 1 do
+            local path = 'SkillList.At(' .. i .. ')'
+            local bg = ask_char(cqi, path .. '.IsBackgroundSkill')
+            if type(bg) ~= 'boolean' then return end
+            if not bg then
+                local key, level = ask_char(cqi, path .. '.Key'), ask_char(cqi, path .. '.Level')
+                if type(key) ~= 'string' or key == '' or (tree.levels[key] ~= nil and tree.levels[key] ~= level)
+                    or type(level) ~= 'number' or level < 0 or level % 1 ~= 0 then return end
+                tree.levels[key] = level
+                tree.occurrences[key] = (tree.occurrences[key] or 0) + 1
+                if level > 0 and tree.occurrences[key] == 1 then
+                    local indent = tonumber(ask_char(cqi, path .. '.Indent')) or 0
+                    tree.learned[#tree.learned+1] = {key=key, level=level, indent=indent}
+                    tree.total = tree.total + level
+                end
+            end
+        end
+        return tree
+    end
+
     function api.respec_skills()
         local _, fname = require_turn()
         local ch = require_active_character(fname)
         assert(cm.remove_skill_point, '当前战役环境不支持技能点重置接口')
         local cqi = ch:cqi()
         assert(ask_char(cqi, 'IsPlayerCharacter') ~= false, '只能重置当前玩家角色的技能点')
-        local uncommitted = ask_char(cqi, 'HasUncommitedSkills')
-        assert(uncommitted == false, uncommitted == true
-            and '请先确认或取消原生界面中尚未提交的技能选择'
-            or '无法读取角色技能树状态，请稍后重试')
-        local count = ask_char(cqi, 'SkillList.Size')
-        assert(type(count) == 'number' and count > 0, '无法读取当前角色的技能树')
-        local learned, total_levels = {}, 0
-        for i = 0, count - 1 do
-            local path = 'SkillList.At(' .. i .. ')'
-            if ask_char(cqi, path .. '.IsBackgroundSkill') == false then
-                local key = ask_char(cqi, path .. '.Key')
-                local level = ask_char(cqi, path .. '.Level')
-                if type(key) == 'string' and key ~= '' and type(level) == 'number' and level > 0 then
-                    local indent = tonumber(ask_char(cqi, path .. '.Indent')) or 0
-                    learned[#learned + 1] = {key = key, path = path, level = level, indent = indent}
-                    total_levels = total_levels + level
-                end
-            end
-        end
-        if total_levels == 0 then
+        assert(ask_char(cqi, 'HasUncommitedSkills') ~= true, '请先确认或取消原生界面中尚未提交的技能选择')
+        local before = assert(respec_snapshot(cqi), '无法完整读取技能树和可用点数，已取消洗点')
+        if before.total == 0 then
             env.message('选中角色当前没有已投入的非背景技能点')
             return
         end
-        table.sort(learned, function(a, b)
+        table.sort(before.learned, function(a, b)
             if a.indent ~= b.indent then return a.indent > b.indent end
             return a.key < b.key
         end)
         local lookup = lookup_str(cqi)
-        note('respec_skills cqi=' .. tostring(cqi) .. ' nodes=' .. tostring(#learned) .. ' points=' .. tostring(total_levels))
-        for _, s in ipairs(learned) do
+        note('respec_skills cqi=' .. cqi .. ' nodes=' .. #before.learned .. ' points=' .. before.total)
+        respec_cqi = cqi
+        for _, s in ipairs(before.learned) do
             for _ = 1, s.level do
-                cm:remove_skill_point(lookup, s.key, true)
+                local ok, result = pcall(cm.remove_skill_point, cm, lookup, s.key, true)
+                if not ok or result == false then
+                    note('respec_skills rejected ' .. s.key .. ': ' .. tostring(result))
+                    break
+                end
             end
         end
         defer_readback(function()
-            local ch_now = (cqi and cm.get_character_by_cqi and cm:get_character_by_cqi(cqi)) or ch
+            respec_cqi = nil
+            local ch_now = cm:get_character_by_cqi(cqi)
             assert(ch_now and not ch_now:is_null_interface() and ch_now:faction():name() == fname, '目标角色已失效')
-            local remaining = 0
-            for _, s in ipairs(learned) do
-                local now_lv = ask_char(cqi, s.path .. '.Level')
-                if type(now_lv) == 'number' and now_lv > 0 then
-                    remaining = remaining + now_lv
-                end
+            local unknown = '洗点结果未确认，请核对技能等级和可用点数'
+            local after = assert(respec_snapshot(cqi), unknown)
+            assert(before.count == after.count, unknown)
+            local removed = 0
+            for key, level in pairs(before.levels) do
+                local now = after.levels[key]
+                assert(now ~= nil and now <= level and before.occurrences[key] == after.occurrences[key], unknown)
+                removed = removed + level - now
             end
-            local refunded = total_levels - remaining
-            note('respec_skills readback cqi=' .. tostring(cqi) .. ': refunded=' .. tostring(refunded) .. ' remaining=' .. tostring(remaining))
+            for key in pairs(after.levels) do assert(before.levels[key] ~= nil, unknown) end
+            local refunded = after.points - before.points
+            note('respec_skills readback cqi=' .. cqi .. ': removed=' .. removed .. ' refunded=' .. refunded)
+            assert(removed == refunded, unknown)
             assert(refunded > 0, '技能点洗点未生效（角色可能仅拥有不可移除的初始固有技能）')
-            local avail = ask_char(cqi, 'SkillPointsAvailable')
-            env.message('已重置选中角色技能，退还 ' .. tostring(refunded) .. ' 点'
-                .. (type(avail) == 'number' and ('（当前可用 ' .. tostring(avail) .. ' 点）') or ''))
+            local partial = removed < before.total
+            local text = partial and '部分技能未重置，确认退还 ' or '已重置选中角色技能，退还 '
+            env.message(text .. refunded .. ' 点（当前可用 ' .. after.points .. ' 点）', partial)
         end)
     end
 
