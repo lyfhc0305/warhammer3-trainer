@@ -18,7 +18,8 @@ def native_income_files(game, strategic):
         versions[table] = version
         tables[table].extend(rows)
     effects = {r['effect']: r for r in tables['effects_tables']}
-    assert 'wh_main_effect_economy_gdp_mod_all' in effects, 'wh_main_effect_economy_gdp_mod_all'
+    if 'wh_main_effect_economy_gdp_mod_all' not in effects:
+        raise ValueError('wh_main_effect_economy_gdp_mod_all')
     factors = {r['unique_id']: r for r in tables['pooled_resource_factor_junctions_tables']}
     recurring = {}
     for row in tables['effect_bonus_value_pooled_resource_factor_junctions_tables']:
@@ -29,6 +30,8 @@ def native_income_files(game, strategic):
             recurring.setdefault(factor['resource'], set()).add(row['resource_factor'])
     new_effects, junctions = [], []
     for resource in strategic['resources']:
+        if resource.get('faction_only'):
+            continue
         factor_keys = recurring.get(resource['id'], set())
         if not factor_keys:
             continue

@@ -71,6 +71,7 @@ local BATTLE_PRESET = {
 -- title followed by catalog or command ids; a test keeps this list complete.
 local PAGES = {
     {name='总览', title='总览'},
+    {name='阵营专属', short='阵营', title='阵营专属'},
     {name='内政', title='内政与经济', sections={
         {'资金与收入', 'treasury', 'income', 'upkeep'},
         {'建设与科技', 'growth', 'construction', 'auto_upgrade', 'research'},
@@ -86,7 +87,7 @@ local PAGES = {
     }},
     {name='战斗', title='手动战斗加成', sections={
         {'恢复', 'healing', 'revive', 'ammo'},
-        {'魔法', 'battle_magic', 'battle_cooldown'},
+        {'魔法与技能', 'battle_magic', 'battle_cooldown', 'army_refresh'},
         {'敌方', 'battle_silence'},
         {'指挥', 'battle_general'},
         {'特性', 'vigour', 'unbreakable', 'vanguard', 'chainsword'},
@@ -150,54 +151,85 @@ local function effect_spec(def, value)
     return def.effect, value * def.sign
 end
 
+-- Resolve a fixed native bar only for the human faction currently in this
+-- campaign. Never save its key in a preset or carry it into a different save.
+function extra.bundle_additions(def, name)
+    local bar = def.charge_by_faction and def.charge_by_faction[name]
+    if def.early_passives and not bar then
+        local f = faction()
+        bar = f.subculture and def.early_passives[f:subculture()]
+    end
+    if not bar then return def.also or {} end
+    local rows = {{effect=bar, scope=def.scope, amount=1}}
+    for _, row in ipairs(def.also or {}) do rows[#rows+1] = row end
+    return rows
+end
+
 -- Read model state, never turn saved UI preferences into a success indicator.
-local function read_model(def)
-    local list = faction():effect_bundles()
-    for i = 0, list:num_items() - 1 do
-        local bundle = list:item_at(i)
-        if bundle:key() == PREFIX .. def.id then
-            local effects, values = bundle:effects(), {}
-            for j = 0, effects:num_items() - 1 do
-                local e = effects:item_at(j)
-                values[e:key() .. '|' .. e:scope()] = e:value()
-            end
-            if def.effects then
-                for index, key in ipairs(def.effects) do
-                    local value = values[key .. '|' .. def.scope]
-                    if value and math.abs(value - 1) < 0.001 then return true, index end
-                end
-            else
-                local value = values[def.effect .. '|' .. def.scope]
-                -- A feature made of several effects counts only when every one carries the value.
-                for _, extra in ipairs(def.also or {}) do
-                    if value and values[extra.effect .. '|' .. extra.scope] ~= value then value = nil end
-                end
-                if value then return true, value / def.sign end
-            end
-            error(def.label .. '：已存在效果包，但数据无法识别')
+local function read_model(def, bundle_map)
+    local bundle = bundle_map and bundle_map[PREFIX .. def.id]
+    if not bundle and not bundle_map then
+        local list = faction():effect_bundles()
+        for i = 0, list:num_items() - 1 do
+            local item = list:item_at(i)
+            if item:key() == PREFIX .. def.id then bundle = item; break end
         end
+    end
+    if bundle then
+        local effects, values = bundle:effects(), {}
+        for j = 0, effects:num_items() - 1 do
+            local e = effects:item_at(j)
+            values[e:key() .. '|' .. e:scope()] = e:value()
+        end
+        if def.effects then
+            for index, key in ipairs(def.effects) do
+                local value = values[key .. '|' .. def.scope]
+                if value and math.abs(value - 1) < 0.001 then return true, index end
+            end
+        else
+            local value = values[def.effect .. '|' .. def.scope]
+            -- Check every component, including independent use and charge modifiers.
+            for _, row in ipairs(extra.bundle_additions(def, faction_name)) do
+                if value and values[row.effect .. '|' .. row.scope] ~= (row.amount or value) then value = nil end
+            end
+            if value then return true, value / def.sign end
+        end
+        error(def.label .. '：已存在效果包，但数据无法识别')
     end
     return false, nil
 end
 
-local function read(def)
+local function read(def, bundle_map)
     if def.income then return income_actions.read() end
     if def.manual_battle then return manual_battle.read(def) end
-    return read_model(def)
+    return read_model(def, bundle_map)
 end
 
 local function active_items(states)
     local items = {}
-    local ok_f = pcall(faction)
+    local ok_f, f = pcall(faction)
     if not ok_f then return items end
+    local bundle_map = {}
+    local ok_b, list = pcall(function() return f:effect_bundles() end)
+    if ok_b and list then
+        for i = 0, list:num_items() - 1 do
+            local b = list:item_at(i)
+            bundle_map[b:key()] = b
+        end
+    else
+        bundle_map = nil
+    end
     for _, def in ipairs(CATALOG) do
-        local ok, active, actual = pcall(read, def)
+        local ok, active, actual = pcall(read, def, bundle_map)
         if states then states[def.id] = {ok, active, actual} end
         if ok and active then
             local val_str = def.toggle and '保持生效'
                 or (tostring(def.choices and def.choices[actual] or actual) .. def.unit)
             items[#items + 1] = {def = def, actual = actual, text = (def.manual_battle and '手动战斗 · ' or '') .. val_str}
         end
+    end
+    if extra.faction and extra.faction.count() > 0 then
+        items[#items+1] = {def={id='faction_special', label='阵营专属'}, text=extra.faction.count() .. ' 项'}
     end
     if extra.buffs and extra.buffs.count() > 0 then
         items[#items+1] = {def={id='buffs', label='特殊 Buff'}, text=extra.buffs.count() .. ' 项已选'}
@@ -312,8 +344,8 @@ local function apply_model_bundle(f, def, value)
     if not b or b:is_null_interface() then error('缺少内置效果定义：' .. def.id) end
     local key, amount = effect_spec(def, value)
     if not b:add_effect(key, def.scope, amount) then error('游戏拒绝此效果：' .. key) end
-    for _, extra in ipairs(def.also or {}) do
-        if not b:add_effect(extra.effect, extra.scope, amount) then error('游戏拒绝此效果：' .. extra.effect) end
+    for _, row in ipairs(extra.bundle_additions(def, f:name())) do
+        if not b:add_effect(row.effect, row.scope, row.amount or amount) then error('游戏拒绝此效果：' .. row.effect) end
     end
     b:set_duration(0)
     cm:apply_custom_effect_bundle_to_faction(b, f)
@@ -374,7 +406,7 @@ local function pre_battle_open()
 end
 
 income_actions = create_income_actions({faction=faction, guard=guarded, message=message, refresh_ui=refresh_native_income_ui,
-    paused=pre_battle_open, resources=STRATEGIC.resources, resource=function(def) return resource_interface(def) end})
+    callback=player_callback, paused=pre_battle_open, resources=STRATEGIC.resources, resource=function(def) return resource_interface(def) end})
 
 local function apply_single_bundle(f, def, value)
     if def.income then income_actions.set(value)
@@ -525,6 +557,7 @@ local function clear_all()
     if mortarch_actions then mortarch_actions.toggle(false) end
     if auto_upgrade then auto_upgrade.toggle(false) end
     extra.buffs.apply({})
+    extra.faction.apply({})
     local town_ok, town_error = pcall(extra.towns.ensure)
     if auto_skills then
         auto_skills.toggle(false)
@@ -654,7 +687,12 @@ end
 resource_interface = function(def)
     local f = faction()
     if def.faction and def.faction ~= f:name() then return nil end
+    if def.race and (not f.subculture or f:subculture():match('_sc_(%a%a%a)_') ~= def.race) then return nil end
     if def.kind == 'sigils' then return sigil_resource(f, def) end
+    if def.kind == 'influence' then
+        if f.influence and cm.change_influence then return {value=function() return f:influence() end} end
+        return nil
+    end
     local manager
     if def.region_group then
         local system = cm:model():world():region_group_pooled_resource_managers_system()
@@ -675,40 +713,7 @@ local function regiment_belongs_to_faction(def, f)
     return false
 end
 local function set_resource(index, raw)
-    if M.busy then error('请等待上一次操作回读完成') end
-    local def = assert(STRATEGIC.resources[index], '未知资源')
-    local resource = assert(resource_interface(def), '当前阵营没有此资源')
-    local value = tonumber(raw)
-    if not value or value ~= math.floor(value) or not (value >= def.min and value <= def.max) then
-        error('请输入 ' .. def.min .. '～' .. def.max .. ' 的整数')
-    end
-    local before = resource:value()
-    if value == before then message('资源已是目标值'); return end
-    local rollback
-    if def.kind == 'sigils' then
-        rollback = resource:set_value(value)
-    elseif value - before < def.factor_min or value - before > def.factor_max then
-        error('此资源不支持该方向或幅度的修改')
-    elseif def.region_group then
-        cm:pooled_resource_factor_transaction(resource, def.factor, value - before)
-    else
-        cm:faction_add_pooled_resource(faction_name, def.id, def.factor, value - before)
-    end
-    M.busy = true
-    local function finish_res()
-        M.busy = false
-        guarded(function()
-            local ok, current = pcall(function() return assert(resource_interface(def), '资源已失效'):value() end)
-            if not ok or current ~= value then
-                if rollback then rollback() end
-                if not ok then error(current) end
-                error('游戏限制了资源修改：目标 ' .. value .. '，实际 ' .. current)
-            end
-            message(strategic_name(def) .. '：' .. before .. ' → ' .. current)
-        end)
-        if render then guarded(render) end
-    end
-    if pre_battle_open() then finish_res() else player_callback(finish_res, 0.1) end
+    extra.faction.set_resource(index, raw)
 end
 -- Native recruitment owns army creation, payment, cards and detailed tooltips.
 -- Only our isolated main-unit records are modified; vanilla pools remain intact.
@@ -722,16 +727,49 @@ local function pool_units()
     assert(pool and not pool:is_null_interface(), '当前势力没有可用的原生招募池')
     return pool:mercenary_pool_units()
 end
+-- The campaign HUD checks the chieftain alert even with no panel open.
+-- The native UI can keep the first pool entry after an append moves the array.
+-- Publish numbers only, from the same fresh enumeration used by both writers.
+local function publish_chieftain_stock(entries)
+    if faction_name ~= 'wh3_dlc25_nur_tamurkhan' then return end
+    local keys = STRATEGIC.chieftain_units
+    assert(keys and keys[1] and common and common.set_context_value, '酋长库存接口不可用')
+    for _, key in ipairs(keys) do
+        local count = entries[key] and entries[key].count or 0
+        if elite.chief_stock[key] ~= count then
+            common.set_context_value('wh3pt_chief_' .. key, count)
+            elite.chief_stock[key] = count
+        end
+    end
+end
 local function pool_entries()
     local list, result, ready = pool_units(), {}, {}
     for i = 0, list:num_items() - 1 do
         local entry = list:item_at(i)
         local key, count, max = entry:unit_record():key(), entry:unit_count(), entry:current_max_units()
-        result[key] = {count=count, max=max, index=i}
+        result[key] = {count=count, max=max, index=i, duplicate=result[key] ~= nil}
         if count == POOL_STOCK and max == POOL_STOCK then ready[key] = true end
     end
+    publish_chieftain_stock(result)
     M.native_ready = ready
     return result
+end
+local function register_empty(f, key, reason)
+    if faction_name == 'wh3_dlc25_nur_tamurkhan' and not elite.chief_checked then
+        -- A conflicting UI mod can shadow the CCO override. Verify the exact
+        -- numeric lookup before the first append, never probe the native list.
+        local unit = STRATEGIC.chieftain_units[1]
+        local value = common.get_context_value('CcoCampaignFaction', f:command_queue_index(),
+            'Chieftains.Wh3ptAvailableCount(DatabaseRecordContext("CcoMainUnitRecord", "' .. unit .. '"))')
+        assert(type(value) == 'number' and value == elite.chief_stock[unit],
+            '酋长库存界面未通过校验，已暂停新增精英空位，请检查界面模组')
+        elite.chief_checked = true
+        elite_trace('chieftain stock verified', unit, value)
+    end
+    elite.attempted[key] = true
+    elite_trace(reason, key)
+    cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
+        0, 0, 0, 0, '', '', '', false, key)
 end
 local function set_pool_capacity(key, entry, target)
     if entry.max ~= target then
@@ -822,10 +860,7 @@ local function sync_native_pool()
         local wanted = native_wanted(def)
         if wanted and not entries[def.native_key] then
             local key = def.native_key
-            elite_trace('register empty', key)
-            elite.attempted[key] = true
-            cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
-                0, 0, 0, 0, '', '', '', false, key)
+            register_empty(f, key, 'register empty')
             elite.registering, elite.checks = def, 0
             return nil
         end
@@ -1024,21 +1059,24 @@ schedule_native_preseed = function(delay)
         end
         local index = next_preseed_index(entries, elite.next_index)
         if index then
-            elite.next_index = index + 1
             local def = STRATEGIC.units[index]
             local key = def.native_key
-            elite.attempted[key] = true
-            elite.registering, elite.checks = def, 0
-            elite_trace('preseed empty', key)
-            local ok_add = pcall(function()
-                cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
-                    0, 0, 0, 0, '', '', '', false, key)
-            end)
-            if not ok_add then elite.registering, elite.checks = nil, 0 end
+            local ok_add, err = pcall(register_empty, f, key, 'preseed empty')
+            if not ok_add then
+                elite_trace('preseed failed', key, tostring(err))
+                if not elite.attempted[key] then
+                    message(short_error(err), true)
+                    return
+                end
+            else
+                elite.registering, elite.checks = def, 0
+            end
+            elite.next_index = index + 1
             schedule_native_preseed(0.2)
             return
         end
         elite_trace('preseed: done')
+        if views and views.ui.group == '阵营专属' then views.refresh() end
     end, delay or 0.2)
 end
 local function maybe_start_preseed()
@@ -1337,7 +1375,8 @@ local function snapshot(with_inputs)
         auto_upgrade_reserve = auto_upgrade and auto_upgrade.reserve() or 0,
         points_per_rank = auto_skills.per_rank(),
         auto_skills = auto_skills and auto_skills.enabled() or false}
-    if with_inputs then snap.inputs = {auto_upgrade = cmd_draft.auto_upgrade} end
+    if with_inputs then snap.inputs = {auto_upgrade = cmd_draft.auto_upgrade}
+    else snap.faction_special = extra.faction.snapshot() end
     for _, def in ipairs(CATALOG) do
         local ok, active, actual = pcall(read, def)
         if with_inputs then
@@ -1394,6 +1433,7 @@ local function restore_switches(snap, loading)
         switch_changed = switch_changed + 1
     end
     if snap.buffs and extra.buffs.apply(snap.buffs, loading) then switch_changed = switch_changed + 1 end
+    if snap.faction_special and extra.faction.apply(snap.faction_special) then switch_changed = switch_changed + 1 end
     if extra.towns then extra.towns.ensure() end
     if extra.slots then extra.slots.ensure() end
     if auto_upgrade then
@@ -1532,7 +1572,7 @@ end
 local K = create_kit({prefix = PREFIX, fonts = UI_FONTS, controls = controls, pages = #PAGES})
 elite_tabs = create_elite_tabs({units = STRATEGIC.units, prefix = PREFIX, px = K.px, make = K.make})
 views = create_views({
-    buffs = function() return extra.buffs end,
+    buffs = function() return extra.buffs end, faction_actions = function() return extra.faction end,
     prefix = PREFIX, kit = K, model = M, pages = PAGES, commands = COMMANDS, strategic = STRATEGIC,
     presets = {campaign = CAMPAIGN_PRESET, battle = BATTLE_PRESET},
     definitions = definitions, command_defs = command_defs, draft = draft, cmd_draft = cmd_draft,
@@ -1563,9 +1603,11 @@ reset_player_context = function(starting)
     player_epoch = player_epoch + 1
     M.status, M.status_error = '已匹配当前玩家阵营', false
     if extra.buffs then guarded(extra.buffs.reset) end
+    if extra.faction then guarded(extra.faction.reset) end
     if extra.towns then guarded(extra.towns.reset) end
     if extra.slots then guarded(extra.slots.reset) end
     manual_battle.migrate()
+    if income_actions.reset then income_actions.reset() end
     income_actions.migrate()
     if target_actions then target_actions.reset() end
     if mortarch_actions and mortarch_actions.reset then mortarch_actions.reset() end
@@ -1579,6 +1621,7 @@ reset_player_context = function(starting)
     elite.pending, elite.waiting, elite.announce = false, false, false
     elite.registering, elite.checks = nil, 0
     elite.preseeding, elite.next_index, elite.attempted, elite.fresh = false, 1, {}, {}
+    elite.chief_stock, elite.chief_checked, elite.chief_pending = {}, false, false
     elite.revision = elite.revision + 1
     for _, def in ipairs(CATALOG) do
         definitions[def.id] = def
@@ -1615,16 +1658,28 @@ reset_player_context = function(starting)
     maybe_start_preseed()
 end
 
+local F = {
+    buffs=create_buffs, faction=create_faction_actions, towns=create_town_tiers,
+    profile=create_profile, auto_skills=create_auto_skills, target_actions=create_target_actions,
+    mortarchs=create_mortarch_actions, auto_upgrade=create_auto_upgrade, teleport=create_teleport,
+    ancillaries=create_ancillaries, ops=create_campaign_ops, skills=SKILL_DATA, traits=TRAIT_DATA,
+}
+
 local function start()
     if cm:is_multiplayer() then out('[WH3PT] Disabled in multiplayer'); return end
     faction_name = cm:get_local_faction_name(true)
     faction()
-    extra.buffs = create_buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
-    extra.towns = create_town_tiers({data=STRATEGIC.town_tiers, faction=faction, setting=setting,
-        message=message, guard=guarded})
+    extra.buffs = F.buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
+    extra.faction = F.faction({data=STRATEGIC, model=M, faction=faction, setting=setting,
+        resource=resource_interface, entries=pool_entries, owned=regiment_owned, paused=pre_battle_open,
+        region=function() return extra.ops and extra.ops.selected_region() end,
+        syncing=function() return M.native_syncing or elite.preseeding or elite.registering ~= nil end,
+        callback=player_callback, guard=guarded, message=message, render=function() views.refresh() end})
+    extra.towns = F.towns({data=STRATEGIC.town_tiers, faction=faction, setting=setting,
+        callback=player_callback, message=message, guard=guarded})
     if STRATEGIC.slot_locks then
-        extra.slots = create_town_tiers({data={installed=true, locks=STRATEGIC.slot_locks},
-            expansion=true, faction=faction, guard=guarded})
+        extra.slots = F.towns({data={installed=true, locks=STRATEGIC.slot_locks},
+            expansion=true, faction=faction, callback=player_callback, guard=guarded})
     end
     reset_player_context(true)
     -- Both the end-turn sequence and campaign cutscenes can restore the shroud.
@@ -1641,13 +1696,17 @@ local function start()
             if render then guarded(render) end
         end
     end
+    core:remove_listener('wh3pt_faction_turn')
+    core:add_listener('wh3pt_faction_turn', 'FactionTurnStart', function(c)
+        return not cm:is_multiplayer() and c:faction():name() == cm:get_local_faction_name(true)
+    end, function() guarded(extra.faction.turn) end, true)
     core:remove_listener('wh3pt_map_turn')
     core:add_listener('wh3pt_map_turn', 'FactionTurnStart', function(c)
         return c:faction():name() == cm:get_local_faction_name(true)
     end, refresh_full_map, true)
     core:remove_listener('wh3pt_map_cutscene')
     core:add_listener('wh3pt_map_cutscene', 'ScriptEventCampaignCutsceneCompleted', true, refresh_full_map, true)
-    extra.profile = create_profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction, command_defs.points_per_rank)
+    extra.profile = F.profile(CATALOG, STRATEGIC.units, command_defs.auto_upgrade, validate, regiment_belongs_to_faction, command_defs.points_per_rank)
     manual_battle.start()
     income_actions.start()
     local function current_char() return M.selected_cqi and cm:get_character_by_cqi(M.selected_cqi) or nil end
@@ -1681,24 +1740,25 @@ local function start()
             end)
         end, true)
     end
-    auto_skills = create_auto_skills({faction=faction, setting=setting, message=message, data=SKILL_DATA,
+    auto_skills = F.auto_skills({faction=faction, setting=setting, message=message, data=F.skills,
         respeccing=function(cqi) return extra.ops and extra.ops.respeccing(cqi) end,
         journal=file_journal, callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    target_actions = create_target_actions({faction=faction, message=message, adjust_points=auto_skills.adjust_points,
+    target_actions = F.target_actions({faction=faction, message=message, adjust_points=auto_skills.adjust_points,
         character=current_char,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    mortarch_actions = create_mortarch_actions({faction=faction, message=message, callback=player_callback, guard=guarded})
-    auto_upgrade = create_auto_upgrade({faction=faction, setting=setting, message=message, journal=file_journal,
+    mortarch_actions = F.mortarchs({faction=faction, message=message, callback=player_callback, guard=guarded})
+    auto_upgrade = F.auto_upgrade({faction=faction, setting=setting, message=message, journal=file_journal,
         permits=extra.towns.permits,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     cmd_draft.points_per_rank = tostring(auto_skills.per_rank())
-    extra.teleport = create_teleport({faction=faction, message=message, journal=file_journal, character=current_char,
+    extra.teleport = F.teleport({faction=faction, message=message, journal=file_journal, character=current_char,
         reselect=function(cqi) M.selected_cqi = cqi end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    extra.ancillaries = create_ancillaries({items=STRATEGIC.ancillaries or {}, faction=faction, message=message,
+    extra.ancillaries = F.ancillaries({items=STRATEGIC.ancillaries or {}, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
-    extra.ops = create_campaign_ops({traits=TRAIT_DATA, town_tiers=STRATEGIC.town_tiers.routes,
+    extra.ops = F.ops({traits=F.traits, town_tiers=STRATEGIC.town_tiers.routes,
+        town_tiers_enabled=function() return extra.towns and extra.towns.enabled() end,
         skipped_towns=STRATEGIC.town_tiers.skipped,
         permits=extra.towns.permits, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
@@ -1714,6 +1774,10 @@ local function start()
         local ok, owner = pcall(function()
             if c.faction then
                 local f = c:faction()
+                if f and not f:is_null_interface() then return f:name() end
+            end
+            if c.performing_faction then
+                local f = c:performing_faction()
                 if f and not f:is_null_interface() then return f:name() end
             end
             if c.unit then
@@ -1733,6 +1797,25 @@ local function start()
             return nil
         end)
         return not ok or owner == nil or owner == faction_name
+    end
+    -- Purchases and recruitment also change vanilla stock with elite mode off.
+    -- Read at the event and once after the campaign has consumed queued changes.
+    for _, event in ipairs({'RitualCompletedEvent', 'UnitTrained', 'RecruitmentItemIssuedByPlayer',
+                            'FactionTurnStart', 'PanelOpenedCampaign', 'PanelClosedCampaign'}) do
+        local name = PREFIX .. 'chief_' .. event
+        core:remove_listener(name)
+        core:add_listener(name, event, function(c)
+            return faction_name == 'wh3_dlc25_nur_tamurkhan' and context_belongs_to_player(c)
+        end, function()
+            guarded(pool_entries)
+            if elite.chief_pending then return end
+            elite.chief_pending = true
+            player_callback(function()
+                elite.chief_pending = false
+                guarded(pool_entries)
+                if not elite.chief_checked then maybe_start_preseed() end
+            end, 0.1)
+        end, true)
     end
     for _, event in ipairs({'UnitTrained', 'UnitCreated', 'RecruitmentItemIssuedByPlayer', 'FactionTurnStart', 'CharacterSelected', 'PanelOpenedCampaign'}) do
         local name = PREFIX .. 'native_' .. event
@@ -1813,7 +1896,7 @@ return {
     elite_tabs=function() return elite_tabs end,
     regiment_belongs=regiment_belongs_to_faction, resource_interface=resource_interface,
     click=function(id) return views.click(id) end, command=run_command_action, catalog=CATALOG, commands=COMMANDS, pages=PAGES,
-    buffs=function() return extra.buffs end, manual=manual_battle,
+    buffs=function() return extra.buffs end, faction_actions=function() return extra.faction end, manual=manual_battle,
     snapshot=snapshot, restore=restore, views=views, model=M,
     layout=function() return views.layout_info() end,
 }

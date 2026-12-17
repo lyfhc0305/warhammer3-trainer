@@ -104,8 +104,9 @@ local function create_auto_upgrade(env)
                         seen.slots = seen.slots + 1
                         local level, key = only_option(cqi, slot)
                         if level then
-                            found[#found + 1] = {cqi = cqi, region = region,
-                                region_name = region.name and region:name() or nil, index = index, slot = slot,
+                            local rname = region.name and region:name() or nil
+                            found[#found + 1] = {cqi = cqi, region = (not rname) and region or nil,
+                                region_name = rname, index = index, slot = slot,
                                 level = level, key = key, built = ask(cqi, slot .. '.BuildingContext.BuildingLevelRecordContext.Key')}
                         else
                             why = 'options'
@@ -278,7 +279,8 @@ local function create_auto_upgrade(env)
     core:remove_listener('wh3pt_auto_upgrade_turn')
     core:add_listener('wh3pt_auto_upgrade_turn', 'FactionTurnStart', true, function(c)
         env.guard(function()
-            if enabled and c:faction():name() == env.faction():name() then
+            local f = c:faction()
+            if enabled and f and (not f.is_human or f:is_human()) and f:name() == env.faction():name() then
                 -- Let finished buildings and the new income land first.
                 env.callback(function() env.guard(function() api.check() end) end, 0.5)
             end

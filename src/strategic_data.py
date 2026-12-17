@@ -1,6 +1,8 @@
 """Read the installed game's faction resources and Regiments of Renown."""
 from pathlib import Path
+import re
 import struct
+import faction_data
 from database import decode, encode, table_version
 from pack_io import read_pack
 
@@ -26,6 +28,11 @@ SOURCE_TABLES = CATALOG_TABLES | set(ROR_JUNCTION_FIELDS) | {
 }
 
 
+_UI_PACK_RE = re.compile(r'ui\d*(?:_[a-z0-9]+)?\.pack', re.I)
+_LABELS_CACHE = {}
+_IMAGES_CACHE = {}
+
+
 def localisation_path(game):
     path = Path(game) / 'data/local_cn.pack'
     if path.is_file():
@@ -34,10 +41,15 @@ def localisation_path(game):
 
 
 def chinese_labels(game):
-    labels = {}
     path = localisation_path(game)
     if path is None:
-        return labels
+        return {}
+    st = path.stat()
+    cache_key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+    cached = _LABELS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    labels = {}
     for data in read_pack(path, lambda n: n.endswith('.loc')).values():
         if data[:6] != b'\xff\xfeLOC\x00':
             raise ValueError('Unsupported localisation header')
@@ -53,26 +65,39 @@ def chinese_labels(game):
             labels[fields[0]] = fields[1]
         if pos != len(data):
             raise ValueError('Localisation length mismatch')
+    _LABELS_CACHE[cache_key] = labels
     return labels
 
 
 def native_image_paths(game):
     # Read only Pack indexes; game textures stay in the game's own archives.
+    data_dir = Path(game) / 'data'
+    if not data_dir.is_dir():
+        return set()
+    packs = sorted(p for p in data_dir.iterdir() if p.is_file() and _UI_PACK_RE.fullmatch(p.name))
+    sig = tuple((str(p.resolve()), p.stat().st_mtime_ns, p.stat().st_size) for p in packs)
+    cached = _IMAGES_CACHE.get(sig)
+    if cached is not None:
+        return cached
     names = set()
-    for path in (Path(game) / 'data').glob('*ui*.pack'):
-        with path.open('rb') as stream:
-            header = stream.read(28)
-            if header[:4] != b'PFH5':
-                continue
-            flags, _, dependencies_size, count, index_size, _ = struct.unpack('<6I', header[4:])
-            stream.seek(dependencies_size, 1)
-            index = stream.read(index_size)
-            pos = 0
-            for _ in range(count):
-                pos += 5 + (4 if flags & 64 else 0)
-                end = index.index(0, pos)
-                names.add(index[pos:end].decode('utf-8').replace('\\', '/'))
-                pos = end + 1
+    for path in packs:
+        try:
+            with path.open('rb') as stream:
+                header = stream.read(28)
+                if len(header) != 28 or header[:4] != b'PFH5':
+                    continue
+                flags, _, dependencies_size, count, index_size, _ = struct.unpack('<6I', header[4:])
+                stream.seek(dependencies_size, 1)
+                index = stream.read(index_size)
+                pos = 0
+                for _ in range(count):
+                    pos += 5 + (4 if flags & 64 else 0)
+                    end = index.index(0, pos)
+                    names.add(index[pos:end].decode('utf-8').replace('\\', '/'))
+                    pos = end + 1
+        except (OSError, struct.error, ValueError):
+            continue
+    _IMAGES_CACHE[sig] = names
     return names
 
 
@@ -82,29 +107,7 @@ def strategic_catalog(game):
         tables[name.split('\\')[1]].extend(decode(name.split('\\')[1], data)[1])
     labels = chinese_labels(game)
     images = native_image_paths(game)
-    factors = {}
-    for row in tables['pooled_resource_factor_junctions_tables']:
-        if not row['specific_faction_set']:
-            factors.setdefault(row['resource'], []).append(row)
-    resources = []
-    for row in tables['pooled_resources_tables']:
-        regional = row['key'] == 'wh3_dlc29_nag_necromantic_energy'
-        label = labels.get('pooled_resources_display_name_' + row['key'], '')
-        if not label or '{{' in label or not row['optional_icon_path']:
-            continue
-        if (row['scope'] != 'FACTION' and not regional) or row['reset_before_income']:
-            continue
-        candidates = factors.get(row['key'], [])
-        # Use a real resource/factor junction, never an invented universal factor.
-        candidates.sort(key=lambda r: (not (r['minimum'] < 0 < r['maximum']), r['factor'] != row['default_factor'], r['factor'] not in ('other', 'events'), r['factor']))
-        if not candidates:
-            continue
-        factor = candidates[0]
-        resources.append(dict(id=row['key'], factor=factor['factor'], factor_min=factor['minimum'], factor_max=factor['maximum'], min=row['minimum'], max=row['maximum'],
-                              loc='pooled_resources_display_name_' + row['key'], label=label,
-                              region_group='land_of_the_dead' if regional else None,
-                              faction='wh3_dlc29_nag_host_of_nagash' if regional else None,
-                              icon='ui/skins/default/' + row['optional_icon_path']))
+    resources, chiefs = faction_data.resources(tables, labels, images)
     sigil_icon = 'ui/skins/default/dlc29_nag_black_pyramid/icon_mystic_sigil.png'
     if sigil_icon in images:
         resources.append(dict(id='wh3_dlc29_pyramid_initiative_set', kind='sigils',
@@ -190,7 +193,16 @@ def strategic_catalog(game):
             if suffix:
                 unit['label'] = f"{unit['label']} · {suffix}"
 
-    return dict(resources=sorted(resources, key=lambda r: r['id']), units=sorted(units, key=lambda r: r['id']))
+    # The chieftain ritual UI uses main unit keys, not the sometimes different
+    # mercenary group keys. Include absent entries so a new game resets them to 0.
+    chieftains = sorted({key for key in groups.values() if key.startswith('wh3_dlc25_nur_chieftain_')})
+    return dict(resources=sorted(resources, key=lambda r: r['id']), units=sorted(units, key=lambda r: r['id']),
+                chieftain_units=chieftains, chieftains=chiefs,
+                faction_pools=faction_data.reinforcement_pools(tables, groups, pool_factions),
+                faction_names={k.removeprefix('factions_screen_name_'): v for k, v in labels.items()
+                               if k.startswith('factions_screen_name_wh') and v and '{{' not in v},
+                subculture_names={k.removeprefix('cultures_subcultures_name_'): v for k, v in labels.items()
+                                  if k.startswith('cultures_subcultures_name_wh') and v and '{{' not in v})
 
 
 def native_recruitment_files(game, strategic):
@@ -213,7 +225,8 @@ def native_recruitment_files(game, strategic):
         table = name.split('\\')[1]
         version, rows = decode(table, data)
         if table in versions:
-            assert versions[table] == version, 'Conflicting native table versions'
+            if versions[table] != version:
+                raise ValueError('Conflicting native table versions')
         else:
             versions[table] = version
         raw_by_table[table].extend(rows)
@@ -239,7 +252,8 @@ def native_recruitment_files(game, strategic):
             elif table == 'unit_missile_weapon_junctions_tables':
                 while next_mw_id in used_mw_ids:
                     next_mw_id += 1
-                assert next_mw_id <= 2_147_483_647, 'Missile weapon junction ID overflow'
+                if next_mw_id > 2_147_483_647:
+                    raise ValueError('Missile weapon junction ID overflow')
                 used_mw_ids.add(next_mw_id)
                 mw_id_map[row['id']] = next_mw_id
                 copy['id'] = next_mw_id

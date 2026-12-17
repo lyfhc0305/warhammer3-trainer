@@ -66,9 +66,9 @@ def _auto(name):
 def _campaign_key(source):
     # The file suffix combines the turn and a session number. Read the
     # persistent identifier from the outer ESF instead of splitting digits.
+    check(source.stat().st_size >= 20, '存档文件过小或为空')
     with source.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as view:
-        doc = CampaignESF(view)
-        try:
+        with CampaignESF(view) as doc:
             faction, label = doc.header()
             if not _auto(doc.string(label)):
                 return None
@@ -77,8 +77,6 @@ def _campaign_key(source):
             identifier = doc.string(next(doc.children(session)))
             check(identifier and identifier != '0', '缺少战役标识')
             return identifier, faction, doc.string(list(doc.children(header))[12])
-        finally:
-            doc.data.release()
 
 
 def _ordinary(path):
@@ -91,7 +89,7 @@ def preview():
     if not snapshot:
         return ResumePlan((), None, (), ())
     recent = snapshot[0][1]
-    errors, selected, groups, blocked = [], [], {}, set()
+    errors, selected, groups, blocked, failed_sources = [], [], {}, set(), set()
     if len(snapshot) > 1 and snapshot[0][0] == snapshot[1][0]:
         errors.append('多个存档时间并列，无法唯一确定「继续战役」，仅处理时间明确的自动档')
         recent = None
@@ -113,10 +111,13 @@ def preview():
             # An unreadable newer autosave could belong to the same campaign.
             # Do not silently migrate an older turn in its place.
             blocked.add(name.casefold())
+            failed_sources.add(source)
             errors.append(f'{source.name}：{exc}')
     paths = {p for _, p in groups.values() if p}
-    if recent:
+    if recent and recent not in failed_sources:
         paths.add(recent)
+    elif recent in failed_sources:
+        recent = None
     for _, path in snapshot:
         if path not in paths:
             continue
@@ -258,6 +259,12 @@ def adapt_saves(plan, capital, minor, *, cache_key=None):
         details.insert(0, f'已核对 {hits} 份存档的 SHA-256，跳过重复解压。')
     if plan.recent:
         details.insert(0, '最近本地存档：' + plan.recent.name)
+    if folder and changed == 0:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+        folder = None
     if folder:
         details.append('原档备份：' + str(folder))
     if not plan.snapshot and not errors:

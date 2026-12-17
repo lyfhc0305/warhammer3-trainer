@@ -27,7 +27,9 @@ local function create_views(ctx)
     local gen, timer_seq = 0, 0
     local homes = {}
     local ui_root, create_ui, cached_items, row_states
+    local D = {}
     local function root_key(root)
+        if not root then return nil end
         return root.Address and tostring(root:Address()) or root
     end
     local skill_editor
@@ -54,6 +56,9 @@ local function create_views(ctx)
 
     local function row_detail(def, ok)
         if not ok then return '读取失败，请重新打开面板' end
+        if def.charge_by_faction and not def.charge_by_faction[ctx.faction_name()] then
+            return '免冷却、次数 +999，特殊机制按原进度快速充能'
+        end
         if def.hint and def.hint ~= '' then return def.hint end
         return '范围 ' .. tostring(def.min or 0) .. '～' .. tostring(def.max) .. def.unit
     end
@@ -100,7 +105,7 @@ local function create_views(ctx)
 
     -- One strip of context above a list page: what the page acts on right now,
     -- with the favourites filter and search on its right.
-    local function draw_strip(parent)
+    function D.strip(parent)
         if ui.search_open then return draw_search(parent, true) end
         local main, sub, lit = '', '', false
         local ok_f, f = pcall(ctx.faction)
@@ -432,7 +437,7 @@ local function create_views(ctx)
     -- Catalog pages: sections of the current page, or every page when the
     -- favourites filter or a search is on.
     -- ------------------------------------------------------------------
-    local function draw_catalog()
+    function D.catalog()
         local entries, total = {}, 0
         local cross = ui.query ~= '' or ui.only_favourites
         for _, page in ipairs(PAGES) do
@@ -521,12 +526,12 @@ local function create_views(ctx)
         local key = 'resource_' .. item.index
         card(holder, 'home_resource_card', CX, y, ROW_W, 64, '', 'active')
         local icon = K.icon(holder, 'home_resource_icon', CX + 8, y + 16, 32, 32)
-        icon:SetImagePath(item.def.icon, 0, false)
+        if item.def.icon and item.def.icon ~= '' then icon:SetImagePath(item.def.icon, 0, false) end
         icon:SetTooltipText(ctx.strategic_name(item.def) .. '：当前 ' .. item.value ..
             (item.def.kind == 'sigils' and '\n设置剩余可用数量；保留已强化的符印' or ''), true)
         label(holder, 'home_resource_name', CX + 48, y + 2, ROW_W - 140, 24, ctx.strategic_name(item.def), 'body')
-        local value = input(holder, 'home_resource_value', CX + 48, y + 30, 88, 26,
-            strategic_draft[key] or tostring(item.value))
+        local initial = strategic_draft[key] or tostring(item.value)
+        local value = input(holder, 'home_resource_value', CX + 48, y + 30, 88, 26, initial)
         label(holder, 'home_resource_current', CX + 142, y + 30, ROW_W - 220, 26, '当前 ' .. item.value, 'quiet')
         button(holder, 'resource_do_' .. item.index, CX + ROW_W - 68, y + 30, 60, 26, '设置', 'accent'):SetDisabled(M.busy)
         if #resources > 1 then
@@ -535,7 +540,7 @@ local function create_views(ctx)
                 ui.home_resource_page .. '/' .. #resources, 'center')
             button(holder, 'resource_next', CX + ROW_W - 24, y + 2, 24, 24, '›', 'active')
         end
-        return {resource_key = key, input = value}
+        return {resource_key = key, input = {widget = value, initial = initial}}
     end
 
     local function draw_quick_block(holder, y)
@@ -549,12 +554,8 @@ local function create_views(ctx)
         end
     end
 
-    local function draw_home(act_list)
-        local resources = {}
-        for index, def in ipairs(STRATEGIC.resources) do
-            local resource = ctx.resource_interface(def)
-            if resource then resources[#resources + 1] = {index = index, def = def, value = resource:value()} end
-        end
+    function D.home(act_list)
+        local resources = ctx.faction_actions().resources(false)
         if #resources > 0 then ui.home_resource_page = math.max(1, math.min(ui.home_resource_page, #resources)) end
         local favs = favourite_defs()
         local shown = math.min(#act_list, 6)
@@ -636,7 +637,7 @@ local function create_views(ctx)
     -- ------------------------------------------------------------------
     -- Sheet: everything in effect, from any page, with the two-step clear.
     -- ------------------------------------------------------------------
-    local function draw_active_sheet(act_list)
+    function D.active_sheet(act_list)
         button(rows_parent, 'sheet_close', CX, 62, 72, 28, '‹ 返回', 'chip')
         label(rows_parent, 'sheet_count', CX + 80, 62, CW - 80, 28, '共 ' .. tostring(#act_list) .. ' 项', 'quiet_right')
         local bottom = K.CONTENT_BOTTOM - 44
@@ -664,7 +665,7 @@ local function create_views(ctx)
     -- ------------------------------------------------------------------
     -- Elite recruitment: filters stay put, the cards scroll.
     -- ------------------------------------------------------------------
-    local function draw_strategic()
+    function D.strategic()
         local parent = rows_parent
         local matches_, f, categories, category_counts, total = {}, ctx.faction(), {}, {}, 0
         if ui.search_open then
@@ -777,7 +778,7 @@ local function create_views(ctx)
         {id = 'rare', label = '稀有蓝装'},
     }
 
-    local function draw_ancillaries()
+    function D.ancillaries()
         local parent = rows_parent
         local f = ctx.faction()
         local anc = ctx.ancillaries and ctx.ancillaries() or nil
@@ -900,7 +901,7 @@ local function create_views(ctx)
         return items
     end
 
-    local function draw_preset_overlay(kind)
+    function D.preset_overlay(kind)
         local title = kind == 'campaign' and '战役发育预设' or '精锐战斗预设'
         local items = preset_items(kind)
         local top, bottom = 60, K.CONTENT_BOTTOM
@@ -934,7 +935,7 @@ local function create_views(ctx)
         overlay_parent:PropagatePriority(230)
     end
 
-    local function draw_scale_overlay()
+    function D.scale_overlay()
         local top, mh = 52, 6 + 2 * 36 + 34
         overlay_parent = label(panel, 'scale_overlay', CX, top, CW, mh, '')
         card(overlay_parent, 'scale_background', CX, top, CW, mh, '', 'raise')
@@ -949,7 +950,7 @@ local function create_views(ctx)
         overlay_parent:PropagatePriority(230)
     end
 
-    local function draw_skill_editor()
+    function D.skill_editor()
         local e, parent = skill_editor, rows_parent
         local bottom = K.CONTENT_BOTTOM
         label(parent, 'route_title', CX, 60, CW, 26, '加点模板 · ' .. e.character_name, 'title')
@@ -986,7 +987,7 @@ local function create_views(ctx)
     -- ------------------------------------------------------------------
     local buff_groups = {'全部','近战','远程','冲锋','防御','抗性','士气','已选',
                          '机动','隐蔽','魔法','治疗','复活','经济','内政','军务'}
-    local function draw_buffs()
+    function D.buffs()
         close_list()
         if #STRATEGIC.buffs == 0 then
             label(rows_parent, 'buff_unavailable', CX, 100, CW, 32, '特殊 Buff 暂停，已保留原有选择', 'quiet_center')
@@ -1031,11 +1032,14 @@ local function create_views(ctx)
         end
     end
 
+    local faction_view = create_faction_view(ctx, {section=section, number=group_digits, open=open_list,
+        row=list_row, inside=in_list})
     local function render(navigation)
         if not panel then return end
         if root_key(core:get_ui_root()) ~= ui_root then create_ui(); return end
         ctx.faction()
         V.capture()
+        faction_view.detach()
         K.set_origin(panel:Position())   -- the player may have dragged the panel
         if rows_parent then rows_parent:Destroy(); rows_parent = nil end
         if overlay_parent then overlay_parent:Destroy(); overlay_parent = nil end
@@ -1081,34 +1085,40 @@ local function create_views(ctx)
         end
         if ui.overlay == 'skill_template' and skill_editor then
             close_list()
-            draw_skill_editor()
+            D.skill_editor()
         elseif ui.sheet then
-            draw_active_sheet(act_list)
+            D.active_sheet(act_list)
         elseif ui.group == '总览' then
-            draw_home(act_list)
+            D.home(act_list)
+        elseif ui.group == '阵营专属' then
+            faction_view.draw(rows_parent)
         elseif ui.group == '精英' then
-            draw_strategic()
+            D.strategic()
         elseif ui.group == '特殊Buff' then
-            draw_buffs()
+            D.buffs()
         elseif ui.group == '神器' then
-            draw_ancillaries()
+            D.ancillaries()
         else
-            draw_strip(rows_parent)
-            draw_catalog()
+            D.strip(rows_parent)
+            D.catalog()
         end
-        if ui.overlay == 'preset_campaign' then draw_preset_overlay('campaign')
-        elseif ui.overlay == 'preset_battle' then draw_preset_overlay('battle')
-        elseif ui.overlay == 'scale' then draw_scale_overlay() end
+        if ui.overlay == 'preset_campaign' then D.preset_overlay('campaign')
+        elseif ui.overlay == 'preset_battle' then D.preset_overlay('battle')
+        elseif ui.overlay == 'scale' then D.scale_overlay() end
     end
     V.render = render
 
     -- Remember typed text before the components holding it are rebuilt.
     function V.capture()
-        for key, u in pairs(strategic_inputs) do
-            strategic_draft[key] = u:GetStateText()
-            local index = tonumber(string.match(key, '^resource_(%d+)$'))
-            local def = index and STRATEGIC.resources[index]
-            if def then cm:set_saved_value(ctx.setting('resource_' .. def.id, 'target'), strategic_draft[key]) end
+        faction_view.capture()
+        for key, entry in pairs(strategic_inputs) do
+            local text = entry.widget:GetStateText()
+            if text ~= entry.initial then
+                strategic_draft[key] = text
+                local index = tonumber(string.match(key, '^resource_(%d+)$'))
+                local def = index and STRATEGIC.resources[index]
+                if def then cm:set_saved_value(ctx.setting('resource_' .. def.id, 'target'), text) end
+            end
         end
         if search then ui.search_text = search:GetStateText() end
         for _, row in ipairs(current_rows) do
@@ -1196,6 +1206,7 @@ local function create_views(ctx)
     end
 
     function V.detach()
+        faction_view.detach()
         ui_root, cached_items, row_states = nil, nil, nil
         gen = gen + 1
         panel, launcher, rows_parent, overlay_parent, title_ui, rail_count_ui = nil, nil, nil, nil, nil, nil
@@ -1208,6 +1219,7 @@ local function create_views(ctx)
 
     create_ui = function()
         local root = core:get_ui_root()
+        if not root then return end
         local current = root_key(root)
         if ui_root == current then
             if panel then left_home(panel, 'panel'); V.capture(); panel:Destroy() end
@@ -1232,8 +1244,9 @@ local function create_views(ctx)
         card(panel, 'rail_bg', FRAME_INSET, FRAME_INSET, RAIL_W - FRAME_INSET * (ui.collapsed and 2 or 1), inner_h, '', 'rail_bg')
         card(panel, 'logo_box', (RAIL_W - 34) / 2, 10, 34, 34, '◆', 'logo')
         for i, item in ipairs(PAGES) do
-            button(panel, 'tab_' .. item.name, 8, 56 + (i - 1) * 36, RAIL_W - 16, 32, item.short or item.name,
+            local tab = button(panel, 'tab_' .. item.name, 8, 56 + (i - 1) * 36, RAIL_W - 16, 32, item.short or item.name,
                 (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost')
+            if item.short then K.tooltip(tab, item.title) end
         end
         if ui.collapsed then
             rail_count_ui = button(panel, 'rail_count', 8, K.RAIL_H - 86, RAIL_W - 16, 30, '0 项', 'active')
@@ -1362,6 +1375,10 @@ local function create_views(ctx)
         elseif id == 'search_open' then
             V.capture()
             ui.search_open = true
+        elseif substring(id,1,4) == 'fac_' and ui.group == '阵营专属' and not ui.sheet and (not ui.overlay or ui.overlay == 'scale') then
+            ui.overlay = nil
+            V.capture()
+            faction_view.click(id)
         elseif substring(id,1,5) == 'buff_' and ui.group == '特殊Buff' and not ui.sheet then
             V.capture()
             if id == 'buff_next' then ui.buff_page = ui.buff_page + 1
@@ -1412,7 +1429,10 @@ local function create_views(ctx)
         elseif substring(id, 1, 4) == 'off_' then
             local key = substring(id, 5)
             if definitions[key] then ctx.apply(key, false, draft[key]); return end
-            if key == 'buffs' and not M.busy then ctx.buffs().apply({})
+            if key == 'faction_special' and not M.busy then
+                ctx.faction_actions().apply({})
+                ctx.message('已关闭阵营保底和加成，一次性修改保留')
+            elseif key == 'buffs' and not M.busy then ctx.buffs().apply({})
             elseif key == 'native_ror' then ctx.native_toggle(false)
             elseif key == 'full_map' then ctx.command(key, false); return
             elseif key == 'auto_upgrade' and ctx.auto_upgrade() then ctx.auto_upgrade().toggle(false)
@@ -1431,7 +1451,13 @@ local function create_views(ctx)
         elseif substring(id, 1, 12) == 'resource_do_' then
             V.capture()
             local index = tonumber(substring(id, 13))
-            ctx.set_resource(index, strategic_draft['resource_' .. index]); return
+            local key = 'resource_' .. index
+            local entry = strategic_inputs[key]
+            local raw = strategic_draft[key] or (entry and entry.initial)
+            strategic_draft[key] = nil
+            local def = STRATEGIC.resources[index]
+            if def then cm:clear_saved_value(ctx.setting('resource_' .. def.id, 'target')) end
+            ctx.set_resource(index, raw); return
         elseif id == 'strategy_filter' then
             V.capture(); ui.own_regiments = not ui.own_regiments
             ui.strategic_category, ui.overlay = 'all', nil
@@ -1614,6 +1640,7 @@ local function create_views(ctx)
 
     -- A new player faction gets a fresh UI state; saved drafts are the model's.
     function V.reset()
+        faction_view.reset()
         cached_items, row_states = nil, nil
         skill_editor = nil
         ui.buff_page, ui.buff_group = 1, '全部'

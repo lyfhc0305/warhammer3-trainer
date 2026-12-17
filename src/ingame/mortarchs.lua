@@ -96,7 +96,11 @@ local function create_mortarch_actions(env)
         end
         if enabled then
             cm:set_saved_value(setting('enabled'), true)
-            sync()
+            local ok, err = pcall(sync)
+            if not ok then
+                cm:set_saved_value(setting('enabled'), was_enabled)
+                error(err)
+            end
         else
             local f = env.faction()
             cm:remove_effect_bundle(bundle_key, owner)

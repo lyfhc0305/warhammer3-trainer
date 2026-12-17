@@ -45,11 +45,12 @@ class BattleCase(unittest.TestCase):
                 function u:initial_number_of_men() return self.initial end
                 function u:unary_hitpoints() return self.hp end
                 function u:is_deployed() return self.deployed end
-                function u:heal_hitpoints_unary(target,resurrect)
+                function u:heal_hitpoints_unary(delta,resurrect)
+                    assert(delta>0 and delta<=1,'expected positive unary delta')
                     self.calls=self.calls+1
                     if self.reject then return end
-                    self.hp=target
-                    if resurrect and not self.unsupported then self.men=math.floor(self.initial*target+.00001) end
+                    self.hp=math.min(1,self.hp+delta)
+                    if resurrect and not self.unsupported then self.men=math.floor(self.initial*self.hp+.00001) end
                 end
                 function u:starting_ammo() return 20 end
                 function u:ammo_left() return self.ammo end
@@ -696,6 +697,14 @@ class BattleTests(BattleCase):
         self.assertEqual(self.g.enemy.calls, 0)
         self.assertTrue(self.g.own.disabled['wh3pt_revive_2'])
         self.assertIsNone(self.g.own.disabled['native_other_heal'])
+
+    def test_unary_heal_uses_delta_not_absolute_target(self):
+        self.g.own.abilities = self.lua.table_from(['wh3pt_revive_1'])
+        self.g.own.hp = 0.50
+        self.g.own.men = 50
+        restored, missing, failures = self.api.tick(False)
+        self.assertEqual((restored, missing, failures), (1, 49, 0))
+        self.assertAlmostEqual(self.g.own.hp, 0.51)
 
     def test_mode_on_off_and_final_phase(self):
         self.api.start()

@@ -140,7 +140,7 @@ local function new_battle_trainer(manager)
     local fatigued = {threshold_active=true, threshold_winded=true, threshold_tired=true,
         threshold_very_tired=true, threshold_exhausted=true}
     local api = {}
-    local general, buffs
+    local general, buffs, quick
     local function allowed()
         return not stopped and not manager:is_multiplayer() and not manager:is_replay()
     end
@@ -693,8 +693,13 @@ local function new_battle_trainer(manager)
                 if not active(entry) or not u:is_deployed() then return end
                 affected = affected + 1
                 local before = u:number_of_men_alive()
-                local target = full and 1 or math.min(1, u:unary_hitpoints() + (entry.rate > 0 and entry.rate or 0.05))
-                u:heal_hitpoints_unary(target, true)
+                local hp = u:unary_hitpoints()
+                local step = entry.rate > 0 and entry.rate or 0.05
+                local delta = full and 1 or math.min(math.max(0, 1 - hp), step)
+                local target = full and 1 or math.min(1, hp + step)
+                if full or delta > 0 or before < u:initial_number_of_men() then
+                    u:heal_hitpoints_unary(delta > 0 and delta or step, true)
+                end
                 local after = u:number_of_men_alive()
                 if after <= before and after < u:initial_number_of_men() and target >= 1 then
                     -- Keep native recovery available if this unit cannot be
@@ -993,6 +998,7 @@ local function new_battle_trainer(manager)
         local saved_x, saved_y = string.match(core:svr_load_string('wh3pt_battle_launcher') or '', '^(%d+),(%d+)$')
         local saved_px, saved_py = string.match(core:svr_load_string('wh3pt_battle_panel') or '', '^(%d+),(%d+)$')
         launcher_s, placed = s, saved_x ~= nil
+        if quick then guard(function() quick.bind(make,root,w/s,h/s,fit_text,set_help) end) end
         ui.panel_placed = saved_px ~= nil
         ui.panel_x, ui.panel_y = tonumber(saved_px), tonumber(saved_py)
         local default_x = math.max(0, w - 400 * s - 8 * s - lw * s)
@@ -1096,6 +1102,10 @@ local function new_battle_trainer(manager)
                     buffs.load()
                     magic_on = core:svr_load_bool('wh3pt_magic_enabled') == true
                     cooldown_on = core:svr_load_bool('wh3pt_cooldown_enabled') == true
+                    if core:svr_load_bool('wh3pt_quick_enabled') == true and QUICK_DATA and QUICK_DATA.casts then
+                        quick = new_quick_charge(manager, QUICK_DATA, owner,
+                            core:svr_load_bool('wh3pt_quick_fixed') == true, command, report)
+                    end
                     silence_on = core:svr_load_bool('wh3pt_silence_enabled') == true
                     if core:svr_load_bool('wh3pt_general_enabled') == true then general.set_mode('all') end
                     fatigue_on = core:svr_load_bool('wh3pt_vigour_enabled') == true
@@ -1109,6 +1119,7 @@ local function new_battle_trainer(manager)
             end
         end)
         core:add_listener('wh3pt_battle_click', 'ComponentLClickUp', function(c)
+            if quick and type(c.string)=='string' and c.string:match('^wh3pt_battle_quick_') then return true end
             return (type(c.string) == 'string' and c.string:match('^wh3pt_battle_buff_') ~= nil) or c.string == 'wh3pt_battle_open' or c.string == 'wh3pt_battle_close'
                 or c.string == 'wh3pt_battle_mode' or c.string == 'wh3pt_battle_revive'
                 or c.string == 'wh3pt_battle_heal' or c.string == 'wh3pt_battle_ammo'
@@ -1118,7 +1129,9 @@ local function new_battle_trainer(manager)
                 or c.string == 'wh3pt_battle_doctrine' or c.string == 'wh3pt_battle_general_pick'
                 or c.string == 'wh3pt_battle_general_key' or c.string == 'wh3pt_battle_general_fire'
         end, function(c) guard(function()
-            if c.string == 'wh3pt_battle_open' then
+            if quick and c.string:match('^wh3pt_battle_quick_') then
+                if allowed() and not final_phase then quick.click((c.string:gsub('^wh3pt_battle_quick_', ''))) end
+            elseif c.string == 'wh3pt_battle_open' then
                 if not drop_launcher() then toggle_panel() end
                 start_watching()
             elseif c.string == 'wh3pt_battle_close' then toggle_panel()
@@ -1165,6 +1178,10 @@ local function new_battle_trainer(manager)
             guard(function() api.tick(final_phase) end)
             guard(api.fatigue_tick)
             guard(api.silence_tick)
+            if quick and allowed() and not final_phase and not guard(quick.tick) then
+                guard(quick.stop)
+                quick=nil
+            end
             if allowed() then guard(buffs.tick) end
             if shield.on and allowed() then guard(shield.update) end
         end, 1000, 'wh3pt_battle_revival')
@@ -1180,10 +1197,12 @@ local function new_battle_trainer(manager)
         end
         manager:register_phase_change_callback('VictoryCountdown', function()
             final_phase = true
+            if quick then guard(quick.stop) end
             general.victory()
             guard(function() api.tick(true) end)
         end)
         manager:register_phase_change_callback('Complete', function()
+            if quick then guard(quick.stop); quick=nil end
             guard(buffs.stop)
             shield.on = false
             if next(shield.changed) then guard(shield.sync) end

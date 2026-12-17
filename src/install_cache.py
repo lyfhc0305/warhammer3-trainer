@@ -74,6 +74,7 @@ def pack_key(game, selected, reference):
         if path:
             sources['mod/' + mod] = path
     return fingerprint([VERSION, game_compat.game_version(game), game_compat.steam_build(game),
+                        game_compat.ui_file_fingerprints(game),
                         selected, {name: file_hash(path) for name, path in sources.items()}])
 
 

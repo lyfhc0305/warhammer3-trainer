@@ -121,17 +121,22 @@ local function create_buffs(env)
         end
         cm:set_saved_value(owner_key, f:name())
         api.apply(saved_selection(), true)
+        if cm:get_saved_value(env.setting('buffs', 'battle_pending')) == true then api.collect() end
     end
     function api.publish()
         if #catalog == 0 then return end
         api.ensure()
         core:svr_save_bool('wh3pt_buff_changed', false)
         link.write('wh3pt_buff_in_', selected)
+        cm:set_saved_value(env.setting('buffs', 'battle_pending'), true)
         published = env.faction():name()
     end
     function api.collect()
-        if not published or published ~= env.faction():name() then return end
-        if core:svr_load_bool('wh3pt_buff_changed') and core:svr_load_string('wh3pt_magic_owner') == published then
+        local f = env.faction()
+        local pending_key = env.setting('buffs', 'battle_pending')
+        if published ~= f:name() and cm:get_saved_value(pending_key) ~= true then return end
+        cm:clear_saved_value(pending_key)
+        if core:svr_load_bool('wh3pt_buff_changed') and core:svr_load_string('wh3pt_magic_owner') == f:name() then
             local changes = assert(link.read('wh3pt_buff_out_'), '战斗 Buff 记录不完整')
             local want = api.snapshot()
             for _, def in ipairs(catalog) do

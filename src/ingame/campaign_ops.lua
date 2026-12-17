@@ -171,11 +171,14 @@ local function create_campaign_ops(env)
         if selected_region then
             parts[#parts + 1] = '城镇：' .. region_label(selected_region)
         end
-        if selected_foreign_faction then
-            local ok, tf = pcall(function() return cm:get_faction(selected_foreign_faction) end)
+        local ok_f, pf = pcall(env.faction)
+        local ui_key = ok_f and pf and diplomacy_ui_faction(pf:name()) or nil
+        local foreign = ui_key or selected_foreign_faction
+        if foreign then
+            local ok, tf = pcall(function() return cm:get_faction(foreign) end)
             if ok and tf and (not tf.is_null_interface or not tf:is_null_interface())
                 and not (tf.is_dead and tf:is_dead()) then
-                parts[#parts + 1] = '外交：' .. faction_label(selected_foreign_faction)
+                parts[#parts + 1] = '外交：' .. faction_label(foreign)
             end
         end
         return #parts > 0 and table.concat(parts, ' · ') or nil
@@ -235,7 +238,9 @@ local function create_campaign_ops(env)
                 env.message('已将 ' .. rname .. ' 主城设为 ' .. tostring(after) .. ' 级')
             elseif env.skipped_towns and env.skipped_towns[chain] then
                 env.message(rname .. ' 升级路线不兼容，保留游戏原有规则，当前 ' .. tostring(after) .. ' 级')
-            elseif not env.town_tiers and after < level and after >= before
+            elseif not (env.town_tiers_enabled and env.town_tiers_enabled()
+                    or (env.town_tiers_enabled == nil and env.town_tiers))
+                and after < level and after >= before
                 and ((reg_now.is_province_capital and not reg_now:is_province_capital())
                     or (st_now.is_province_capital and not st_now:is_province_capital())) then
                 local result = after > before and ' 主城升至当前上限 ' or ' 主城仍为 '
@@ -339,22 +344,27 @@ local function create_campaign_ops(env)
             end
         end
         assert(#units > 0, '当前军队没有可恢复的部队')
+        local expected_count = #units
+        local fallback_units = (not cm.get_character_by_cqi) and units or nil
+        units = nil
         local cqi = ch.cqi and ch:cqi() or nil
-        note('heal_army cqi=' .. tostring(cqi) .. ' units=' .. tostring(#units))
+        note('heal_army cqi=' .. tostring(cqi) .. ' units=' .. tostring(expected_count))
         defer_readback(function()
-            local check_units = units
-            local ch_now = (cqi and cm.get_character_by_cqi and cm:get_character_by_cqi(cqi)) or nil
-            if ch_now and (not ch_now.is_null_interface or not ch_now:is_null_interface())
-                and ch_now.has_military_force and ch_now:has_military_force() then
-                local mf = ch_now:military_force()
-                local ul = mf and (not mf.is_null_interface or not mf:is_null_interface()) and mf.unit_list and mf:unit_list() or nil
-                if ul and ul.num_items then
-                    local fresh = {}
-                    for i = 0, ul:num_items() - 1 do
-                        local u = ul:item_at(i)
-                        if u and (not u.is_null_interface or not u:is_null_interface()) then fresh[#fresh + 1] = u end
+            local check_units = fallback_units or {}
+            if cqi and cm.get_character_by_cqi then
+                local ch_now = cm:get_character_by_cqi(cqi)
+                if ch_now and (not ch_now.is_null_interface or not ch_now:is_null_interface())
+                    and ch_now.has_military_force and ch_now:has_military_force() then
+                    local mf = ch_now:military_force()
+                    local ul = mf and (not mf.is_null_interface or not mf:is_null_interface()) and mf.unit_list and mf:unit_list() or nil
+                    if ul and ul.num_items then
+                        local fresh = {}
+                        for i = 0, ul:num_items() - 1 do
+                            local u = ul:item_at(i)
+                            if u and (not u.is_null_interface or not u:is_null_interface()) then fresh[#fresh + 1] = u end
+                        end
+                        check_units = fresh
                     end
-                    check_units = fresh
                 end
             end
             local healed = 0
@@ -368,8 +378,8 @@ local function create_campaign_ops(env)
                 end)
                 if ok and type(pct) == 'number' and pct >= 99 then healed = healed + 1 end
             end
-            note('heal_army readback: ' .. tostring(healed) .. '/' .. tostring(#units))
-            assert(healed == #units, '全军满血恢复未完全生效（' .. tostring(healed) .. '/' .. tostring(#units) .. ' 队满编）')
+            note('heal_army readback: ' .. tostring(healed) .. '/' .. tostring(expected_count))
+            assert(healed == expected_count, '全军满血恢复未完全生效（' .. tostring(healed) .. '/' .. tostring(expected_count) .. ' 队满编）')
             env.message('已将选中军队全部 ' .. tostring(healed) .. ' 支兵牌恢复至满血满编')
         end)
     end

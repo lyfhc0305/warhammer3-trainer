@@ -14,7 +14,7 @@ from ui_engine import FONT_SIZES, compensate, engine_rgb
 
 RESOLUTIONS = [(1280, 720), (1920, 1080), (2560, 1440)]
 TEXT_SCALES = [1.0, 1.5, 2.0]
-VIEWS = ['总览', '内政', '军队', '战斗', '精英', '神器', '特殊Buff', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
+VIEWS = ['总览', '阵营专属', '内政', '军队', '战斗', '精英', '神器', '特殊Buff', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
 
 
 @requires_game
@@ -491,6 +491,98 @@ class InGameTests(unittest.TestCase):
             row = self.g.native_pool[key]
             self.assertEqual((row.count, row.max), (20, 20))
         self.assertEqual(self.g.army_count, 1)
+
+    def chieftain_fixture(self):
+        self.lua.execute("""
+            local f = cm:get_faction('player')
+            function f:name() return 'wh3_dlc25_nur_tamurkhan' end
+            function cm:get_local_faction_name() return f:name() end
+            function cm:get_faction(name) assert(name==f:name() or name=='player'); return f end
+            local remove = cm.remove_effect_bundle
+            function cm:remove_effect_bundle(key,name)
+                assert(name==f:name())
+                remove(self,key,'player')
+            end
+            chief_values, chief_reads = {}, 0
+            local original = common.get_context_value
+            function common.set_context_value(k, v)
+                assert(type(v)=='number')
+                chief_values[k]=v
+            end
+            function common.get_context_value(kind, cqi, expr)
+                if expr:find('Chieftains.') == 1 then
+                    assert(kind=='CcoCampaignFaction' and cqi==17)
+                    chief_reads = chief_reads + 1
+                    if shadowed then return nil end
+                    local key=assert(expr:match('^Chieftains%.Wh3ptAvailableCount%(DatabaseRecordContext%("CcoMainUnitRecord", "([%w_]+)"%)%)$'))
+                    return chief_values['wh3pt_chief_'..key]
+                end
+                return original(kind,cqi,expr)
+            end
+            chariot='wh3_dlc25_nur_chieftain_cav_chaos_chariot_mnur'
+            table.insert(regiment_group_keys,1,chariot)
+            native_pool[chariot]={count=2,max=4}
+        """)
+
+    def test_chieftain_bindings_use_numeric_stock_in_hud_and_both_panel_conditions(self):
+        rules = self.files[r'ui\cco\dlc25tamurkhan.cco'].decode()
+        panel = ET.fromstring(self.files[r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'])
+        expressions = [e.get('context_function_id', '') for e in panel.iter()]
+        self.assertEqual(sum('Chieftains.Wh3ptAvailableCount(this)' in s for s in expressions), 2)
+        self.assertFalse(any('MercenaryUnitFromMainUnit' in s or 'merc.AvailableUnitCount' in s for s in expressions))
+        self.assertIn('CampaignRoot.IsMultiplayer => Chieftains.MercenaryUnitFromMainUnit(unit).AvailableUnitCount', rules)
+        self.assertIn('RoundFloat(ScriptObjectContext("wh3pt_chief_" + unit.Key).NumericValue)', rules)
+        self.assertEqual(rules.count('Chieftains.MercenaryUnitFromMainUnit('), 1)
+        self.assertIn('Chieftains.Wh3ptAvailableCount(unit)', rules)
+        self.assertIn('PlayersFaction.ExNumUnitsRecruited(unit) + merc)', rules)
+        self.assertIn('ritual.CanPerformRitual && ritual.IsAvailable', rules)
+
+    def test_chieftain_full_preseed_and_vanilla_stock_updates_without_elite_toggle(self):
+        self.chieftain_fixture()
+        units = list(self.api.strategic.units.values())
+        self.assertGreater(len(units), 73)
+        for u in units:
+            self.g.missing_groups[u.native_key] = True
+        self.g.first_tick()
+        key = 'wh3pt_chief_' + self.g.chariot
+        self.assertEqual(self.g.chief_values[key], 2)
+        self.assertEqual(len(list(self.g.chief_values.keys())), len(self.api.strategic.chieftain_units))
+        for i in range(len(units) + 3):
+            self.g.flush()
+            if i == 72:
+                self.assertEqual(len(self.g.registrations), 73)
+                self.lua.execute("native_pool[chariot]={count=3,max=4}; core:trigger_event('RitualCompletedEvent', {})")
+                self.assertEqual(self.g.chief_values[key], 3)
+        self.assertCountEqual(self.g.registrations.values(), [u.native_key for u in units])
+        self.assertEqual(self.g.chief_reads, 1)
+        self.assertFalse(self.api.model.native_enabled)
+        self.lua.execute("core:trigger_event('RecruitmentItemIssuedByPlayer', {}); native_pool[chariot].count=1")
+        self.g.flush()
+        self.assertEqual(self.g.chief_values[key], 1)
+        self.g.missing_groups[self.g.chariot] = True
+        self.g.first_tick()
+        self.assertEqual(self.g.chief_values[key], 0)
+        self.assertEqual(len(self.g.logs), 0)
+
+    def test_chieftain_conflicting_ui_blocks_both_writers_and_allows_retry(self):
+        self.chieftain_fixture()
+        i, unit = next((i, u) for i, u in self.api.strategic.units.items() if '_tmb_' in u.id)
+        self.g.missing_groups[unit.native_key] = True
+        self.g.shadowed = True
+        self.g.first_tick()
+        self.g.flush()
+        self.assertEqual(len(self.g.registrations), 0)
+        self.assertTrue(self.api.model.status_error)
+        self.api.native_select(i)
+        self.g.flush()
+        self.assertEqual(len(self.g.registrations), 0)
+        self.assertGreaterEqual(self.g.chief_reads, 2)
+        self.g.shadowed = False
+        self.api.native_sync(True)
+        for _ in range(8):
+            self.g.flush()
+        self.assertEqual(list(self.g.registrations.values()), [unit.native_key])
+        self.assertEqual(self.g.native_pool[unit.native_key].count, 20)
 
     def test_legacy_save_preseeds_empty_slots_on_load_for_instant_future_selection(self):
         self.strategic_fixture()
@@ -1664,7 +1756,9 @@ class InGameTests(unittest.TestCase):
         self.api.click('tab_军队')
         self.assertIn('全军免疫战役非战斗损耗',self.g.widgets['wh3pt_info_attrition'].text)
         self.api.click('tab_战斗')
-        self.assertEqual(len(self.list_rows()),25)
+        battle_rows = self.list_rows()
+        self.assertEqual(len(battle_rows),26)
+        self.assertIn('army_refresh',battle_rows)
         self.api.click('search_open')
         self.g.widgets['wh3pt_search'].text='不存在的功能'
         self.api.click('search_go')
@@ -1680,14 +1774,14 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(self.list_rows(),{'order'})  # search reaches every page too
         self.api.click('search_clear')
         self.assertEqual(self.g.widgets['wh3pt_search'].text,'')
-        self.assertEqual(len(self.list_rows()),25)
+        self.assertEqual(self.list_rows(),battle_rows)
         self.api.click('search_clear')  # a second clear closes the bar
         self.assertTrue(self.g.widgets['wh3pt_search'].dead)
         self.api.click('favourites_only')
         self.api.click('fav_ward')
         self.assertIn('收藏夹还是空的',self.g.widgets['wh3pt_empty_t1'].text)
         self.api.click('clear_filter')
-        self.assertEqual(len(self.list_rows()),25)
+        self.assertEqual(self.list_rows(),battle_rows)
         self.api.click('rail_count')
         self.assertEqual(self.g.widgets['wh3pt_title'].text,'正在生效')
         self.api.click('sheet_close')
@@ -2384,6 +2478,153 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(self.g.svr.wh3pt_magic_enabled)
         self.assertTrue(self.g.svr.wh3pt_cooldown_enabled)
 
+    def test_army_refresh_player_toggle_and_bar_resolution(self):
+        from tests.test_faction import MOCK, HUMAN
+        self.lua.execute(MOCK)
+        definition = self.feature('army_refresh')
+        begin = "core:trigger_event('BattleBeingFought',{is_autoresolved=function() return false end})"
+        for faction in ('wh3_dlc25_nur_tamurkhan', 'wh3_main_dae_daemon_prince',
+                        'wh2_main_skv_clan_skryre', 'wh3_main_tze_oracles_of_tzeentch',
+                        'wh2_main_def_naggarond', 'wh2_dlc09_tmb_exiles_of_nehek','wh3_dlc29_nag_host_of_nagash'):
+            with self.subTest(faction=faction):
+                self.g.mock_faction(faction, HUMAN[faction])
+                self.api.start()
+                self.api.click('open')
+                self.api.click('tab_战斗')
+                self.assertEqual(self.api.read(definition), (False, None))
+                expected = {'wh3pt_army_recharge': -100, 'wh3pt_army_uses': 999, 'wh3pt_quick_enable': 1}
+                bar = {'wh3_dlc25_nur_tamurkhan': 'nur', 'wh3_main_tze_oracles_of_tzeentch': 'tze'}.get(faction)
+                if bar:
+                    expected['wh3pt_bar_' + bar] = 1
+                if '_def_' in faction:
+                    expected['wh3pt_early_def'] = 1
+                if '_tmb_' in faction or '_nag_' in faction:
+                    expected['wh3pt_early_tmb'] = 1
+                self.assertIn('10%' if bar else '快速充能', self.g.widgets.wh3pt_info_army_refresh.text)
+                self.api.click('toggle_army_refresh')
+                self.assertEqual(self.api.read(definition), (True, 1))
+                self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+                self.lua.execute("core:trigger_event('BattleBeingFought',{is_autoresolved=function() return true end})")
+                self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+                self.lua.execute(begin)
+                self.assertFalse(self.g.svr.wh3pt_cooldown_enabled)
+                self.assertTrue(self.g.svr.wh3pt_quick_enabled)
+                self.assertEqual(self.g.svr.wh3pt_quick_fixed, bool(bar))
+                bundle = self.g.bundles.wh3pt_army_refresh
+                self.assertEqual({e.key(e): e.value(e) for e in bundle.entries.values()}, expected)
+                self.assertTrue(all(e.scope(e) == 'faction_to_force_own' for e in bundle.entries.values()))
+                self.assertEqual(self.api.read_model(definition), (True, 1))
+                self.lua.execute("core:trigger_event('BattleCompleted', {})")
+                self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+                self.assertFalse(self.g.svr.wh3pt_quick_enabled)
+                self.api.click('toggle_army_refresh')
+                self.lua.execute(begin)
+                self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+                self.lua.execute("core:trigger_event('BattleConflictFinished', {})")
+
+    def test_army_refresh_rejects_incomplete_bundle_and_nonhuman(self):
+        from tests.test_faction import MOCK, HUMAN
+        self.lua.execute(MOCK)
+        name = 'wh3_dlc25_nur_tamurkhan'
+        self.g.mock_faction(name, HUMAN[name])
+        self.api.start()
+        self.api.apply('army_refresh', True, '1')
+        self.lua.execute("""
+            local apply = cm.apply_custom_effect_bundle_to_faction
+            function cm:apply_custom_effect_bundle_to_faction(b,f)
+                if b:key() == 'wh3pt_army_refresh' then
+                    attempts = (attempts or 0)+1
+                    for i,e in ipairs(b.entries) do
+                        if e:key() == 'wh3pt_bar_nur' then table.remove(b.entries,i);break end
+                    end
+                end
+                apply(self,b,f)
+            end
+            function start_manual()
+                core:trigger_event('BattleBeingFought',{is_autoresolved=function() return false end})
+            end
+            start_manual()
+        """)
+        self.assertEqual(self.g.attempts, 1)
+        self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+        self.assertFalse(self.g.svr.wh3pt_magic_pending)
+        self.lua.execute("multiplayer=true; start_manual(); multiplayer=false")
+        self.lua.execute("cm:get_faction(actor_key).is_human=function() return false end; start_manual()")
+        self.assertEqual(self.g.attempts, 1)
+
+    def test_army_refresh_tables_are_additive_and_costs_are_private(self):
+        import army_refresh as ar
+        from shop_addon import decode_loc
+        from database import fields_of
+        from collections import defaultdict
+        native, private = defaultdict(list), {}
+        for path, blob in read_pack(Path(GAME)/'data/db.pack',
+                                     lambda n: n.startswith('db\\') and n.split('\\')[1] in ar.SOURCE_TABLES).items():
+            table = path.split('\\')[1]
+            native[table].extend(decode(table, blob)[1])
+        for name, data in self.files.items():
+            if not name.endswith('\\wh3pt_army'):
+                continue
+            table = name.split('\\')[1]
+            ver, rows = decode(table, data)
+            keys = [f['name'] for f in fields_of(table, ver) if f.get('is_key')]
+            self.assertTrue(keys, table)
+            def primary(items):
+                return {tuple(r[k] for k in keys) for r in items}
+            self.assertEqual(len(primary(rows)), len(rows), table)
+            self.assertFalse(primary(rows) & primary(native[table]), table)
+            private[table] = rows
+        self.assertEqual(set(private), ar.BAR_TABLES - {ar.FACTIONS})
+        self.assertFalse(any('battle_secondary_currency_sources' in name for name in self.files))
+        abilities = {r['army_special_ability']: r['unit_special_ability'] for r in native[ar.ARMY]}
+        special = {r['key']: r for r in native[ar.SPECIAL]}
+        ui = {r['key']: r for r in native[ar.UNIT]}
+        groups = defaultdict(set)
+        for row in private[ar.BONUS]:
+            groups[row['effect'], row['bonus_value_id']].add(row['force_ability'])
+        self.assertEqual(set(groups), {(ar.CD, 'recharge_mod'), (ar.USES, 'uses_mod')} |
+                         {('wh3pt_bar_'+r, b) for r in ar.BARS for b in ('disable','enable')})
+        cd, uses = groups[ar.CD, 'recharge_mod'], groups[ar.USES, 'uses_mod']
+        self.assertGreater(len(cd), 190)
+        self.assertGreater(len(uses), 180)
+        self.assertTrue({'wh3_dlc25_army_abilities_pandemicium','wh2_main_army_abilities_the_menace_below'} <= cd & uses)
+        for key in uses | cd:
+            v = special[abilities[key]]
+            self.assertFalse(v['passive'] or ui[abilities[key]]['is_hidden_in_ui'] or '_qb' in key)
+            self.assertEqual(key in uses, v['num_uses'] > 0)
+            self.assertEqual(key in cd, v['recharge_time'] > 0)
+        prices = {r['item_type']: r['cost_value'] for r in private[ar.COST]}
+        clones = {r['key']: r for r in private[ar.SPECIAL]}
+        self.assertEqual(len(prices), 15)
+        self.assertEqual(set(clones), set(prices))
+        self.assertEqual(set(clones), {r['army_special_ability'] for r in private[ar.ARMY]})
+        self.assertEqual(set(clones), {r['key'] for r in private[ar.UNIT] if r['requires_effect_enabling']})
+        names = dict((k, v) for k,v,_ in decode_loc(self.files[r'text\db\wh3pt_army.loc']))
+        rosters = defaultdict(set)
+        for r in native[ar.FACTIONS]:
+            if not r['is_hidden_in_ui']:
+                rosters[r['faction']].add(r['army_special_ability'])
+        for faction, group in self.feature('army_refresh').charge_by_faction.items():
+            self.assertEqual(rosters[faction], groups[group, 'disable'])
+            self.assertEqual(len(rosters[faction]), 3)
+        for race, suffixes in ar.BARS.items():
+            group = 'wh3pt_bar_' + race
+            for i, suffix in enumerate(suffixes,1):
+                clone = group + '_' + str(i)
+                key = next(k for k in groups[group, 'disable'] if k.endswith('_' + suffix))
+                self.assertIn(clone, groups[group, 'enable'])
+                self.assertTrue(names['unit_abilities_onscreen_name_'+clone])
+                self.assertEqual(prices[clone], 10*i)
+                self.assertEqual(clones[clone], dict(special[abilities[key]], key=clone,
+                                                     unique_id=clones[clone]['unique_id'], recharge_time=0))
+                for tab, field in ar.LINKS.items():
+                    self.assertEqual([v for v in private[tab] if v[field]==clone],
+                                     [dict(r, **{field:clone}) for r in native[tab] if r[field]==key])
+        ids = [r['unique_id'] for n,b in self.files.items() if n.startswith('db\\')
+               and n.split('\\')[1] in (ar.SPECIAL, ar.ARMY) for r in decode(n.split('\\')[1],b)[1]]
+        self.assertEqual(len(ids),len(set(ids)))
+        self.assertFalse(set(ids) & {r['unique_id'] for t in (ar.SPECIAL,ar.ARMY) for r in native[t]})
+
     def test_enemy_silence_is_published_to_the_manual_battle(self):
         battle = "core:trigger_event('BattleBeingFought', {is_autoresolved=function() return false end})"
         self.api.apply('battle_silence', True, '1')
@@ -2535,8 +2776,13 @@ class InGameTests(unittest.TestCase):
                 restores=restores+1
                 cm:callback(function() node.Level=node.Level+1 end,0.1)
             end
-            function cm:add_skill(c,key)
+            function cm:add_skill(c,key,ignore_requirements,ignore_points)
                 assert(c==ch and key==node.Key)
+                if ignore_points then
+                    assert(ignore_requirements)
+                    cm:callback(function() node.Level=node.Level+1 end,0.1)
+                    return
+                end
                 paid=paid+1; node.Level=node.Level+1; pts=pts-1
             end
             function cm:remove_skill_point(lookup,key,refund)
@@ -3094,8 +3340,8 @@ class InGameTests(unittest.TestCase):
         self.api.click('open')
         self.assertIn('查看全部',self.g.widgets['wh3pt_sheet_open'].text)
         self.api.click('sheet_open')
-        self.assertIn('39 项',self.g.widgets['wh3pt_sheet_count'].text)
-        self.assertEqual(len(self.list_rows()),39)
+        self.assertIn('40 项',self.g.widgets['wh3pt_sheet_count'].text)
+        self.assertEqual(len(self.list_rows()),40)
         self.api.click('sheet_close')
         self.assertTrue(self.g.widgets['wh3pt_sheet_count'].dead)
         self.assertFalse(any(r.startswith('sheet_') for r in self.list_rows()))
@@ -3213,7 +3459,7 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(any('campaign_difficulty_handicap' in n or '_kv_' in n for n in self.files))
         self.assertTrue(any('wh3pt_town_tiers' in n for n in self.files))
         self.assertFalse(self.api.snapshot().town_tiers)
-        self.assertEqual(len(self.report['features']),40)
+        self.assertEqual(len(self.report['features']),41)
         self.assertIn('chainsword',[f['id'] for f in self.report['features']])
         self.assertIn('siege_supplies',[f['id'] for f in self.report['features']])
         self.assertEqual(self.feature('health').scope,'faction_to_character_own')
@@ -3223,12 +3469,20 @@ class InGameTests(unittest.TestCase):
         for n,b in self.files.items():
             if n.endswith('.xml'):
                 root=ET.fromstring(b)
+                if n == r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml':
+                    # Preserve every original layout attribute, including its fixed-size images.
+                    original = read_pack(Path(GAME)/'data/ui3.pack', lambda path: path == n)[n]
+                    self.assertEqual(b, original.replace(b'Chieftains.MercenaryUnitFromMainUnit(this)',
+                                                         b'Chieftains.Wh3ptAvailableCount(this)')
+                                                .replace(b'merc.AvailableUnitCount', b'merc'))
+                    continue
                 for img in root.findall('.//image'):
                     self.assertEqual(img.attrib.get('canresizewidth'),'true',n)
                     self.assertEqual(img.attrib.get('canresizeheight'),'true',n)
             if n.startswith('db\\unit_special_abilities_tables'):
                 rows=decode('unit_special_abilities_tables',b)[1]
-                expected = 12 if n.endswith('wh3pt_runtime') else sum(bool(d.ability) for d in self.api.strategic.buffs.values())
+                expected = {'wh3pt_runtime': 12, 'wh3pt_army': 15, 'wh3pt_quick': 54,
+                            'wh3pt_buffs': sum(bool(d.ability) for d in self.api.strategic.buffs.values())}[n.split('\\')[-1]]
                 self.assertEqual(len(rows),expected)
                 self.assertEqual(len({r['unique_id'] for r in rows}),expected)
             if n.startswith('db\\special_ability_phases_tables'):
@@ -3532,6 +3786,67 @@ class InGameTests(unittest.TestCase):
         self.drain_income()
         self.assertEqual(b.count(),2)
         self.assertTrue(b.has(defs[1]))
+
+    def test_buff_battle_round_trip_survives_campaign_vm_reload(self):
+        b = self.api.buffs()
+        defs = self.api.strategic.buffs
+        b.toggle(1)
+        self.api.manual.begin(self.lua.eval('{is_autoresolved=function() return false end}'))
+        self.lua.execute('''
+            for k,v in pairs(svr) do
+                if k:match('^wh3pt_buff_in_') then svr[k:gsub('_in_', '_out_')] = v end
+            end
+            svr.wh3pt_buff_out_1='01'..svr.wh3pt_buff_in_1:sub(3)
+            svr.wh3pt_buff_changed=true
+        ''')
+        saved_snap = dict(self.g.saved.items())
+        svr_snap = dict(self.g.svr.items())
+        # Simulate WH3 destroying Campaign Lua VM and booting a fresh one post-battle
+        self.new_campaign()
+        for k, v in saved_snap.items():
+            self.g.saved[k] = v
+        for k, v in svr_snap.items():
+            self.g.svr[k] = v
+        self.g.first_tick()
+        b2 = self.api.buffs()
+        defs2 = self.api.strategic.buffs
+        self.assertFalse(b2.has(defs2[1]))
+        self.assertTrue(b2.has(defs2[2]))
+        self.assertEqual(b2.count(), 1)
+        self.assertIsNone(self.g.saved.wh3pt_player_buffs_battle_pending)
+        self.assertFalse(self.g.svr.wh3pt_buff_changed)
+
+        # Older disk save without battle_pending must ignore stale wh3pt_buff_changed in SVR
+        self.new_campaign()
+        self.g.svr.wh3pt_buff_changed = True
+        self.g.svr.wh3pt_magic_owner = 'player'
+        self.g.svr.wh3pt_buff_out_1 = svr_snap['wh3pt_buff_out_1']
+        self.g.first_tick()
+        self.assertEqual(self.api.buffs().count(), 0)
+
+    def test_profile_load_ignores_missing_new_catalog_fields(self):
+        import re
+        self.api.click('open')
+        self.api.apply('attack', True, '55')
+        self.api.click('profile_save')
+        header = self.g.registry['wh3pt_profile_v1']
+        slot, count, _ = header.split(':')
+        chunks = [self.g.registry[f'wh3pt_profile_v1{slot}{i}'] for i in range(1, int(count) + 1)]
+        text = ''.join(chunks)
+        # Strip newer catalog fields (e.g. army_refresh) to simulate an older profile
+        text = re.sub(r'(?:active|input)\.army_refresh=[^;]+;', '', text)
+        n = 0
+        for ch in text:
+            n = (n * 131 + ord(ch)) % 2147483647
+        new_count = (len(text) + 199) // 200
+        for i in range(1, new_count + 1):
+            self.g.registry[f'wh3pt_profile_v1{slot}{i}'] = text[(i - 1) * 200:i * 200]
+        self.g.registry['wh3pt_profile_v1'] = f'{slot}:{new_count}:{n}'
+        self.api.apply('attack', False)
+        self.api.click('profile_load')
+        self.drain_income()
+        self.assertFalse(self.api.model.status_error, self.api.model.status)
+        self.assertEqual(self.api.snapshot().features.attack, 55)
 
     def test_restoration_variants_have_only_their_selected_mechanics_and_matching_ui(self):
         tables={}

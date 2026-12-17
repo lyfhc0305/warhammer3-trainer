@@ -46,10 +46,11 @@ local function create_teleport(env)
             if token ~= generation then return end
             pending = false
             env.guard(function()
-                assert(valid_mover(mover, owner), '传送目标角色已失效')
+                local mover_now = cm.get_character_by_cqi and cm:get_character_by_cqi(cqi) or mover
+                assert(valid_mover(mover_now, owner), '传送目标角色已失效')
                 if env.reselect then env.reselect(cqi) end
-                local after_x = mover.logical_position_x and mover:logical_position_x() or nil
-                local after_y = mover.logical_position_y and mover:logical_position_y() or nil
+                local after_x = mover_now.logical_position_x and mover_now:logical_position_x() or nil
+                local after_y = mover_now.logical_position_y and mover_now:logical_position_y() or nil
                 note('readback character ' .. tostring(cqi) .. ': (' .. tostring(after_x) .. ',' .. tostring(after_y) .. ')')
                 if after_x ~= x or after_y ~= y then
                     error('传送未生效（当前角色可能处于围城或锁定姿态，请先解除围城或切回普通姿态）')

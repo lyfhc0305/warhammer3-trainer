@@ -65,6 +65,10 @@ function cm:set_saved_value(k,v) saved[k]=v end
 function cm:is_local_players_turn(force) assert(force==true); return players_turn end
 function cm:get_character_by_cqi(cqi) local c=chars[cqi]; return c and interface(c) or nil end
 function cm:add_skill(ch,key,ignore_requirements,ignore_points)
+    if ignore_points==true then
+        assert(ignore_requirements==true)
+        return self:character_details_add_skill_point(ch:character_details(),key)
+    end
     assert(ignore_requirements==true and ignore_points==false,'auto allocation must pay; the tree was checked by the script')
     added[#added+1]=key
     pending[#pending+1]={cqi=ch:cqi(),key=key}
@@ -273,6 +277,74 @@ class AutoSkillTests(unittest.TestCase):
         self.assertEqual(self.g.chars[1].skills[1].level, 1)
         self.assertEqual(self.g.chars[2].points, 1)
         self.assertIn('技能互斥表', self.messages()[-1])
+
+    def test_saved_tamurkhan_and_kayzk_keep_skills_and_accept_next_rank_once(self):
+        self.lua.execute(r"""
+            local lord,hero_type='wh3_dlc25_nur_tamurkhan','wh3_dlc25_nur_kayzk_the_befouled'
+            local march,training='wh_main_skill_all_lord_campaign_route_marcher','wh2_main_skill_all_hero_assist_army_training'
+            saved.wh3pt_player_points_per_rank_value=3
+            saved.wh3pt_player_skill_recovery_v1='12|'..lord..'|'..march..'|0|1|1\n1517|'..hero_type..'|'..training..'|0|3|4'
+            hero(12,0,{skill(march,0,0,{level=1}),skill('other',0,1,{levels=6})},{rank=6,subtype=lord})
+            hero(1517,0,{skill(training,0,0,{level=1,levels=3}),skill('other',0,1,{levels=6})},{rank=7,subtype=hero_type})
+            free,refunds,details=0,0,0
+            local grant,remove=cm.character_details_add_skill_point,cm.remove_skill_point
+            function cm:character_details_add_skill_point(c,key)
+                details=details+1
+                grant(self,c,key)
+                c.points=c.points-1
+            end
+            function cm:add_skill(ch,key,ignore_requirements,ignore_points)
+                assert(ignore_requirements and ignore_points)
+                free=free+1
+                env.callback(function() grant(self,ch:character_details(),key) end)
+            end
+            function cm:remove_skill_point(lookup,key,refund)
+                assert(refund)
+                refunds=refunds+1
+                return remove(self,lookup,key,refund)
+            end
+        """)
+        self.api.reset()
+        self.settle()
+        self.assertEqual(self.g.saved.wh3pt_player_skill_recovery_v1, '')
+        for _ in range(3):
+            self.g.turn_start('player')
+            self.settle()
+        self.assertEqual((self.g.free, self.g.refunds, self.g.details), (0, 0, 0))
+        self.assertFalse(any('rank bonus:' in s for s in self.g.journal.values()))
+        for i in (12, 1517):
+            self.assertFalse(self.api.busy(i))
+            self.assertEqual(self.g.chars[i].points, 0)
+            self.g.chars[i].points = 1
+            self.g.rank_up(i)
+            self.g.rank_up(i, 1)
+        self.settle()
+        self.assertEqual((self.g.free, self.g.refunds, self.g.details), (4, 4, 0))
+        for i in (12, 1517):
+            self.assertEqual([s.level for s in self.g.chars[i].skills.values()], [1, 0])
+            self.assertEqual(self.g.chars[i].points, 3)
+            self.assertFalse(self.api.busy(i))
+        self.assertEqual(self.g.saved.wh3pt_player_skill_recovery_v1, '')
+
+    def test_unexpected_point_change_during_grant_does_not_repeat_or_remove_on_recovery(self):
+        self.api.set_per_rank(3)
+        self.lua.execute("""
+            hero(1,1,{skill('safe',0,0,{levels=8})},{rank=2})
+            local add=cm.add_skill
+            function cm:add_skill(ch,...)
+                add(self,ch,...)
+                chars[1].points=0
+            end
+            rank_up(1,1)
+        """)
+        self.settle()
+        self.assertTrue(self.api.busy(1))
+        self.assertIn('phase added observed level 1 points 0', self.g.journal[1])
+        self.g.turn_start('player')
+        self.settle()
+        self.assertFalse(self.api.busy(1))
+        self.assertEqual((self.g.chars[1].skills[1].level, self.g.chars[1].points), (1, 0))
+        self.assertFalse(any('rank bonus:' in s for s in self.g.journal.values()))
 
     def test_rank_bonus_noop_grant_never_removes_existing_level(self):
         self.api.set_per_rank(5)

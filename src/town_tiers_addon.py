@@ -272,13 +272,16 @@ def _extend(data, out, levels, skipped=None):
     return copies, routes
 
 
-def _copy_links(data, out, copies, labels, *, prefix_side=SIDE, first_id=2100000000):
+def _copy_links(data, out, copies, labels, *, prefix_side=SIDE, first_id=2100000000, skip_cross_prereqs=False):
     names = []
+    taken_display = {r['key'] for r in data[DISPLAY]}
     for table, field in LINKS.items():
         id_field = {GARRISON: 'id', UNITS: 'key', FACTORIAL: 'key'}.get(table)
         taken = {r[id_field] for r in data[table]} if id_field else set()
         next_id = first_id
         for original in data[table]:
+            if skip_cross_prereqs and table == 'building_level_required_buildings_tables' and original.get('required') in copies:
+                continue
             source = original[field]
             for key, tier in copies.get(source, ()):
                 row = dict(original)
@@ -289,7 +292,13 @@ def _copy_links(data, out, copies, labels, *, prefix_side=SIDE, first_id=2100000
                     row[id_field] = next_id
                     next_id += 1
                 elif table == DISPLAY:
-                    row['key'] = key
+                    base_key = key if original['key'] == source else (prefix_side + original['key'])
+                    candidate, suffix_idx = base_key, 1
+                    while candidate in taken_display:
+                        candidate = f'{base_key}_{suffix_idx}'
+                        suffix_idx += 1
+                    taken_display.add(candidate)
+                    row['key'] = candidate
                 elif table == VARIANTS:
                     suffix = ''.join(row[k] or '' for k in ('culture', 'subculture', 'faction'))
                     prefix = 'building_culture_variants_name_'

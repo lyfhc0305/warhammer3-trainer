@@ -36,19 +36,31 @@ def unlocks(data, levels, capital, minor, routes):
     # Preserve progression before the natural final level and never lower a
     # vanilla unlock. Extended minor tiers must retain the same capacity.
     existing = {(r['building_chain'], r['level']): r['active_slot_count'] for r in data[t.SLOTS]}
+    chain_max = {}
+    for (c, l), n in existing.items():
+        if l > 0:
+            chain_max[c] = max(chain_max.get(c, 0), n)
     wanted = {}
     for row in data[t.ITEMS]:
         chain = row['chain']
         if not chain or row['remove'] or chain in t.SKIP or (chain, -1) in existing:
             continue
-        if row['set'] == 'wh3_main_primary_core_generic_major':
+        s = row['set']
+        if '_primary_' in s and '_major' in s:
+            base = chain_max.get(chain, 7)
+            if base < 7:
+                continue
             limit = capital
-        elif row['set'] == 'wh3_main_primary_core_generic_minor':
+        elif '_primary_' in s and '_minor' in s:
+            base = chain_max.get(chain, 3)
+            if base < 3:
+                continue
             limit = minor
         else:
             continue
         tier = max((r['level'] for r in levels[chain]), default=0)
-        if tier < 3 or limit <= (8 if row['set'].endswith('_major') else 4):
+        min_tier = 1 if chain == 'wh_dlc05_settlement_wef_outpost' else 3
+        if tier < min_tier or limit - 1 <= base:
             continue
         for level in range(tier, max(tier, len(routes.get(chain, ()))) + 1):
             key = chain, level
@@ -77,7 +89,8 @@ def building_files(game, capital, minor, routes, town_files):
     t._clone_secondary(data, out, levels, set.union(*groups.values()), {}, copies, PREFIX)
     for row in out[t.LEVELS]:
         row['can_convert'] = False
-    names = t._copy_links(data, out, copies, chinese_labels(game), prefix_side=PREFIX, first_id=2000000000)
+    names = t._copy_links(data, out, copies, chinese_labels(game), prefix_side=PREFIX,
+                          first_id=2000000000, skip_cross_prereqs=True)
     names.append(('wh3pt_slots_locked', '扩容建筑仅供当前单人战役玩家建造。', False))
     files = {'text\\db\\wh3pt_slots.loc': encode_loc(names)}
     for table, rows in out.items():

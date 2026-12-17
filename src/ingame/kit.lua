@@ -47,7 +47,13 @@ local function create_kit(env)
     function K.set_size(u, w, h)
         u:Resize(w, h)
         local m = metadata(u)
-        if m then m.w, m.h = w, h end
+        if m then
+            m.w, m.h = w, h
+            if m.base_y then
+                local x = u:Position()
+                u:MoveTo(x, m.base_y)
+            end
+        end
     end
 
     function K.layout(panel_h)
@@ -250,7 +256,7 @@ local function create_kit(env)
         end
         u:MoveTo(x, y)
         if kind then
-            local record = {kind = kind, base = state, cur = state, w = w, h = h}
+            local record = {kind = kind, base = state, cur = state, w = w, h = h, base_y = y}
             meta[u] = record
             local address = mkey(u)
             if address then by_address[address] = record end

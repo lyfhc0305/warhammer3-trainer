@@ -368,13 +368,21 @@ class Switch(tk.Label):
         self.variable = variable
         self.command = command
         self.hover = False
+        self.enabled = True
         self.bind('<Enter>', lambda _e: self._set_hover(True))
         self.bind('<Leave>', lambda _e: self._set_hover(False))
         self.bind('<ButtonRelease-1>', self._click)
         self._trace = variable.trace_add('write', lambda *_: self._render())
         self._render()
 
+    def set_enabled(self, enabled):
+        self.enabled = bool(enabled)
+        self.hover = False if not self.enabled else self.hover
+        self.configure(cursor='hand2' if self.enabled else '')
+
     def _set_hover(self, value):
+        if not self.enabled:
+            return
         self.hover = value
         self._render()
 
@@ -386,10 +394,12 @@ class Switch(tk.Label):
         self.configure(image=switch_image(self, on, self.hover))
 
     def _click(self, event):
-        if 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
+        if self.enabled and 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
             self.toggle()
 
     def toggle(self):
+        if not self.enabled:
+            return
         self.variable.set(not self.variable.get())
         if self.command:
             self.command()
@@ -472,6 +482,8 @@ class EllipsisLabel(tk.Label):
         super().__init__(parent, width=1, **kw)
         self.full_text = text
         self._last_w = None
+        self._font_spec = None
+        self._measure_font = None
         self.bind('<Configure>', self._fit)
         self.configure(text=text)
 
@@ -489,7 +501,11 @@ class EllipsisLabel(tk.Label):
                 self.configure(text=self.full_text)
             return
         self._last_w = w
-        f = tkfont.Font(font=self.cget('font'))
+        spec = self.cget('font')
+        if self._measure_font is None or self._font_spec != spec:
+            self._font_spec = spec
+            self._measure_font = tkfont.Font(self, font=spec)
+        f = self._measure_font
         text = self.full_text
         if f.measure(text) <= w - 2:
             self.configure(text=text)
@@ -746,24 +762,32 @@ class AddonGrid(tk.Frame):
     def __init__(self, parent, specs, variables, columns=2, values=None, owners=None):
         super().__init__(parent, bg=bg_of(parent))
         self.fields = {}
+        self._switches = []
+        self._title_labels = []
+        self._variables = variables
+        self._owners = owners or {}
+        self._enabled = True
         values = values or {}
         for idx, (key, title, desc) in enumerate(specs):
             r, c = divmod(idx, columns)
             cell = tk.Frame(self, bg=bg_of(parent), padx=px(4), pady=px(8))
             span = columns if c == 0 and idx == len(specs) - 1 else 1
             cell.grid(row=r, column=c, columnspan=span, sticky='nsew', padx=(0 if c == 0 else px(18), 0))
-            Switch(cell, variables[key]).pack(side='left', anchor='n', pady=(px(1), 0))
+            sw = Switch(cell, variables[key])
+            sw.pack(side='left', anchor='n', pady=(px(1), 0))
+            self._switches.append(sw)
             text = tk.Frame(cell, bg=bg_of(parent))
             text.pack(side='left', anchor='n', fill='x', expand=True, padx=(px(12), 0))
             title_lbl = tk.Label(text, text=title, font=font(self, 'body_b'), bg=bg_of(parent), fg=THEME['ink'], anchor='w', cursor='hand2')
             title_lbl.pack(anchor='w')
-            title_lbl.bind('<Button-1>', lambda _e, v=variables[key]: v.set(not v.get()))
+            title_lbl.bind('<Button-1>', lambda _e, v=variables[key]: self._enabled and v.set(not v.get()))
+            self._title_labels.append(title_lbl)
             desc_lbl = tk.Label(text, text=desc, font=font(self, 'sm'), bg=bg_of(parent), fg=THEME['quiet'],
                                 anchor='w', justify='left', wraplength=px(260))
             desc_lbl.pack(anchor='w', fill='x', pady=(px(2), 0))
             text.bind('<Configure>', lambda e, l=desc_lbl: l.configure(wraplength=max(px(120), e.width - px(4))))
             for field_key, (var, spec) in values.items():
-                if (owners or {}).get(field_key, field_key) != key:
+                if self._owners.get(field_key, field_key) != key:
                     continue
                 row = tk.Frame(text, bg=bg_of(parent))
                 row.pack(anchor='w', pady=(px(6), 0))
@@ -774,10 +798,20 @@ class AddonGrid(tk.Frame):
                 field.pack(side='left')
                 self.fields[field_key] = field
                 switch = variables[key]
-                switch.trace_add('write', lambda *_, f=field, v=switch: f.set_enabled(bool(v.get())))
+                switch.trace_add('write', lambda *_, f=field, v=switch: f.set_enabled(self._enabled and bool(v.get())))
                 field.set_enabled(bool(switch.get()))
         for c in range(columns):
             self.columnconfigure(c, weight=1, uniform='addons')
+
+    def set_enabled(self, enabled):
+        self._enabled = bool(enabled)
+        for sw in self._switches:
+            sw.set_enabled(self._enabled)
+        for lbl in self._title_labels:
+            lbl.configure(cursor='hand2' if self._enabled else '')
+        for field_key, field in self.fields.items():
+            owner = self._owners.get(field_key, field_key)
+            field.set_enabled(self._enabled and bool(self._variables[owner].get()))
 
 
 def center_window(win, width, height):

@@ -2,6 +2,7 @@
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -13,13 +14,15 @@ from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, bui
 from trainer_core import MARKER, MARKER_FILE, allocate_ability_id, native_ability_ids
 from database import encode, decode, table_version
 from friendly_fire_addon import friendly_fire_entries
-from game_compat import MANIFEST, addon_record, check_startup_tables, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest
+from game_compat import MANIFEST, addon_record, check_startup_tables, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest, ui_file_fingerprints
 from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, SOURCE_TABLES as GENERAL_TABLES, general_data
 from pack_io import read_pack, write_pack
 from shop_addon import SHOP_FILENAME
 from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, siege_supply_entries
 from skill_data import SOURCE_TABLES as SKILL_TABLES, skill_data
 from trait_data import SOURCE_TABLES as TRAIT_TABLES, negative_traits
+from faction_data import SOURCE_TABLES as FACTION_TABLES, faction_files
+from army_refresh import SOURCE_TABLES as ARMY_TABLES, army_refresh
 from ballistic_addon import BALLISTIC_FILENAME
 from ui_engine import FONT_SIZES, on_screen
 
@@ -464,7 +467,7 @@ def trait_tables(game):
 FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
 
-def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None, town_tiers=False):
+def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None, town_tiers=False, quick=None):
     """Everything in the pack that defines the look of the panel."""
     battle_buffs = [r for r in (strategic or {}).get('buffs', []) if r.get('attr') or r.get('ability')]
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
@@ -489,6 +492,9 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
         + (ROOT / 'ingame/profile.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/elite_tabs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/kit.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/faction_mechanics.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/faction_actions.lua').read_text(encoding='utf-8') + '\n'
+        + (ROOT / 'ingame/faction_view.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/views.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/panel.lua').read_text(encoding='utf-8')
     ).encode('utf-8')}
@@ -497,6 +503,8 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
         + 'local GENERAL_DATA = ' + lua(dict(general_tables(game), friendly_fire_off=friendly_fire_off,
                                              siege_supply_rate=siege_supply_rate, version=VERSION)) + '\n'
         + 'local BUFF_DATA = ' + lua(battle_buffs) + '\n'
+        + 'local QUICK_DATA = ' + lua(quick or {}) + '\n'
+        + (ROOT / 'ingame/quick_charge.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/battle_buffs.lua').read_text(encoding='utf-8') + '\n'
         + (ROOT / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
@@ -510,6 +518,45 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
     files['ui\\wh3pt\\icon.twui.xml'] = icon_template()
     files['ui\\wh3pt\\list.twui.xml'] = (ROOT / 'ingame/list.twui.xml').read_bytes()
     return files
+
+
+def chieftain_ui(game, warnings=None):
+    """Keep Tamurkhan's HUD and two panel bindings off cached pool-entry pointers."""
+    cco = r'ui\cco\dlc25tamurkhan.cco'
+    panel = r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'
+    data = Path(game) / 'data'
+    try:
+        rules = read_pack(data / 'ui.pack', lambda n: n == cco).get(cco, b'')
+        layout = read_pack(data / 'ui3.pack', lambda n: n == panel).get(panel, b'')
+    except (OSError, ValueError) as exc:
+        if warnings is not None:
+            warnings.append(f'无法读取塔木尔可酋长界面，已跳过界面适配：{exc}')
+        return {}
+    # A CCO match selects one branch. GetIfElse may evaluate both arguments,
+    # including the stale native list. The trainer is disabled in multiplayer.
+    anchor = b'  CanPurchaseMercenaryUnit(CcoCampaignRitual ritual)'
+    numeric = (
+        b'  Wh3ptAvailableCount(CcoMainUnitRecord unit)\r\n'
+        b'  {\r\n'
+        b'    unit\r\n'
+        b'    | CampaignRoot.IsMultiplayer => Chieftains.MercenaryUnitFromMainUnit(unit).AvailableUnitCount\r\n'
+        b'    | RoundFloat(ScriptObjectContext("wh3pt_chief_" + unit.Key).NumericValue)\r\n'
+        b'  }\r\n\r\n'
+    )
+    lookup = b'Chieftains.MercenaryUnitFromMainUnit('
+    count = b'merc.AvailableUnitCount'
+    if rules.count(anchor) != 1 or any(
+        blob.count(lookup) != expected or blob.count(count) != expected
+        for blob, expected in ((rules, 1), (layout, 2))
+    ):
+        if warnings is not None:
+            warnings.append('塔木尔可酋长界面结构已变化或缺失，已跳过精英预注册界面适配')
+        return {}
+
+    def patch(blob):
+        return blob.replace(lookup, b'Chieftains.Wh3ptAvailableCount(').replace(count, b'merc')
+
+    return {cco: patch(rules).replace(anchor, numeric + anchor), panel: patch(layout)}
 
 
 def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
@@ -680,6 +727,9 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
              default=1, step=1, toggle=True, unit='', manual_battle=True, battle_setting='general',
              hint='开战自动托管全军；战斗面板可改，部队仍可手动指挥'),
     ])
+    army_files, army_toggle, quick = army_refresh(game, occupied_ids)
+    files.update(army_files)
+    catalog.append(army_toggle)
     bundles = [
         dict(
             key='wh3pt_' + f['id'], localised_title=f['label'], localised_description='',
@@ -688,6 +738,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         )
         for f in catalog if not f.get('income') and not f.get('battle_setting')
     ]
+    bundles.append(dict(bundles[0], key='wh3pt_faction', localised_title='阵营专属'))
     bundles.append(dict(bundles[0], key='wh3pt_special', localised_title='特殊 Buff'))
     bundles.append(dict(key='wh3pt_native_ror', localised_title='精英无限招募',
         localised_description='', bundle_target='faction', priority=0, ui_icon='',
@@ -752,6 +803,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
     import special_buffs
     strategic = strategic_catalog(game)
+    files.update(faction_files(game, strategic))
     strategic['buffs'], buff_scan = special_buffs.scan(game, ability_tables, occupied_ids, files)
     if not buff_scan['enabled']:
         warnings.append('特殊 Buff 暂停，原有选择已保留。' + buff_scan['reason'])
@@ -783,9 +835,10 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     from income_data import SOURCE_TABLES as INCOME_TABLES, native_income_files
     files.update(native_income_files(game, strategic))
     files.update(native_recruitment_files(game, strategic))
+    files.update(chieftain_ui(game, warnings=warnings))
     files.update(native_ancillary_files(game, strategic['ancillaries']))
     files.update(ui_files(
-        catalog, strategic, game,
+        catalog, strategic, game, quick=quick,
         town_tiers='town_tiers' in enabled_addons,
         friendly_fire_off=bool(FRIENDLY_FIRE_ADDONS & set(enabled_addons)),
         siege_supply_rate=addon_values.get('siege_supply_value'),
@@ -798,8 +851,9 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     if buff_scan["enabled"]:
         shipped.update(special_buffs.SOURCE_TABLES)
     files[MANIFEST] = make_manifest(
-        game, shipped | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
+        game, shipped | ARMY_TABLES | FACTION_TABLES | STRATEGIC_TABLES | ANCILLARY_TABLES | INCOME_TABLES | SKILL_TABLES | TRAIT_TABLES | GENERAL_TABLES | TOWN_TABLES,
         VERSION, addon_record(enabled_addons, addon_values), skipped_towns=skipped_towns, buff_scan=buff_scan,
+        ui_files=ui_file_fingerprints(game),
     )
     if startpos:
         manifest = json.loads(files[MANIFEST])
@@ -824,9 +878,20 @@ def rebuild_ui_only(pack_path):
     if not current.startswith(head):
         raise ValueError('现有 Pack 中找不到功能目录')
     catalog_line = current[:current.index('\n')]
+    if '["chieftain_units"]' not in catalog_line:
+        raise ValueError('旧包没有酋长库存目录，请完整重建 Pack')
+    if '["faction_perks"]' not in catalog_line:
+        raise ValueError('旧包没有阵营专属目录，请完整重建 Pack')
+    if '["charge_by_faction"]' not in catalog_line:
+        raise ValueError('旧包没有军队技能刷新数据，请完整重建 Pack')
+    files.update(chieftain_ui(GAME, warnings=[]))
     if 'text\\db\\wh3pt_town_tiers.loc' not in files or '["town_tiers"]' not in catalog_line:
         raise ValueError('旧包没有玩家专用小城建筑，请完整重建 Pack')
     battle_path = 'script\\battle\\mod\\wh3pt_battle.lua'
+    quick_prefix = b'local QUICK_DATA = '
+    quick_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(quick_prefix)), None)
+    if not quick_line or b'["casts"]' not in quick_line or '["early_passives"]' not in catalog_line:
+        raise ValueError('旧包没有特殊充能数据，请完整重建 Pack')
     prefix = b'local BUFF_DATA = '
     buff_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(prefix)), None)
     if not buff_line or (b'["native_phases"]' not in buff_line and buff_line != prefix + b'{}') or '["buffs"]' not in catalog_line:
@@ -843,15 +908,24 @@ def rebuild_ui_only(pack_path):
         siege_supply_rate=values.get('siege_supply_value') if 'siege_supply' in enabled else None,
     ))
     files[battle_path] = files[battle_path].replace(prefix + lua([]).encode(), buff_line, 1)
+    files[battle_path] = files[battle_path].replace(quick_prefix + b'{}', quick_line, 1)
     fresh = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
-    files['script\\campaign\\mod\\wh3pt_panel.lua'] = (catalog_line + fresh[fresh.index('\n'):]).encode('utf-8')
+    updated_catalog = re.sub(
+        r'(\["build"\]=\{[^}]*\["trainer"\]=")[^"]*(")',
+        rf'\g<1>{VERSION}\g<2>',
+        catalog_line,
+    )
+    files['script\\campaign\\mod\\wh3pt_panel.lua'] = (updated_catalog + fresh[fresh.index('\n'):]).encode('utf-8')
     if MANIFEST in files:
         manifest = json.loads(files[MANIFEST])
+        if manifest.get('database_sha256') != database_digest(GAME):
+            raise ValueError('游戏数据库已更新，请完整重建 Pack')
         files[MARKER_FILE] = MARKER
         if not GENERAL_TABLES.issubset(manifest['tables']):
-            if manifest.get('database_sha256') != database_digest(GAME):
-                raise ValueError('游戏数据已更新，请完整重建 Pack 以更新 AI 将军的依赖记录')
             manifest['tables'].update(table_fingerprints(GAME, GENERAL_TABLES))
+        ui_fp = ui_file_fingerprints(GAME)
+        if ui_fp:
+            manifest['ui_files'] = ui_fp
         manifest['trainer_version'] = VERSION
         files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
         seal_manifest(files)
@@ -869,22 +943,34 @@ def write_previews(payload):
 
 
 if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ui-only', action='store_true')
+    parser.add_argument('--reference-dir')
+    parser.add_argument('--no-workshop', action='store_true')
+    parser.add_argument('--no-previews', action='store_true')
+    args = parser.parse_args()
     target = OUTPUT / 'ingame' / PACK_NAME
-    if '--ui-only' in sys.argv:
+    if args.ui_only:
         payload = rebuild_ui_only(target)
         atomic_write(target, payload)
         report_path = OUTPUT / 'ingame/build-report.json'
         report = json.loads(report_path.read_text(encoding='utf-8'))
         report['sha256'] = sha(payload)
         atomic_write(report_path, json.dumps(report, ensure_ascii=False, indent=2).encode('utf-8'))
-        write_previews(payload)
+        if not args.no_previews:
+            write_previews(payload)
         print('Rebuilt panel UI only:', len(payload), 'bytes')
         raise SystemExit
-    payload, report = build_ingame()
+    payload, report = build_ingame(
+        local_dir=args.reference_dir,
+        workshop=Path('__disabled_workshop__') if args.no_workshop else None,
+    )
     atomic_write(target, payload)
     atomic_write(
         OUTPUT / 'ingame/build-report.json',
         json.dumps(report, ensure_ascii=False, indent=2).encode('utf-8'),
     )
-    write_previews(payload)
+    if not args.no_previews:
+        write_previews(payload)
     print('Built in-game panel:', len(report['features']), 'features,', len(payload), 'bytes')

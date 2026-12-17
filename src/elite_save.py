@@ -70,45 +70,65 @@ WIDTH = {1:1, 2:1, 3:2, 4:4, 5:8, 6:1, 7:2, 8:4, 9:8, 10:4, 11:8,
 class CampaignESF:
     def __init__(self, data, root_name='CAMPAIGN_SAVE_GAME'):
         self.data = memoryview(data)
-        check(len(data) >= 20 and data[:4] in (b'\xcb\xab\0\0', b'\xca\xab\0\0'), '不支持的战役存档格式')
-        self.size_fmt = '<I' if data[0] == 0xcb else '<H'
-        self.strings_start = struct.unpack_from('<I', data, 12)[0]
-        check(16 < self.strings_start < len(data), '存档索引越界')
-        pos = self.strings_start
+        try:
+            check(len(data) >= 20 and data[:4] in (b'\xcb\xab\0\0', b'\xca\xab\0\0'), '不支持的战役存档格式')
+            self.size_fmt = '<I' if data[0] == 0xcb else '<H'
+            self.strings_start = struct.unpack_from('<I', data, 12)[0]
+            check(16 < self.strings_start < len(data), '存档索引越界')
+            pos = self.strings_start
 
-        def integer(fmt):
-            nonlocal pos
-            value = struct.unpack_from(fmt, data, pos)[0]
-            pos += struct.calcsize(fmt)
-            return value
+            def integer(fmt):
+                nonlocal pos
+                value = struct.unpack_from(fmt, data, pos)[0]
+                pos += struct.calcsize(fmt)
+                return value
 
-        def string(size, encoding):
-            nonlocal pos
-            check(pos + size <= len(data), '存档字符串被截断')
-            value = bytes(self.data[pos:pos + size]).decode(encoding)
-            pos += size
-            return value
+            def string(size, encoding):
+                nonlocal pos
+                check(pos + size <= len(data), '存档字符串被截断')
+                value = bytes(self.data[pos:pos + size]).decode(encoding)
+                pos += size
+                return value
 
-        self.names = [string(integer('<H'), 'utf-8') for _ in range(integer('<H'))]
-        self.tables = {}
-        self.next_string_id = {}
-        for tag, encoding, width in ((14, 'utf-16-le', 2), (15, 'utf-8', 1)):
-            start = pos
-            count = integer('<I')
-            check(count <= (len(data) - pos) // (4 + struct.calcsize(self.size_fmt)), '存档字符串数量异常')
-            ids = {}
-            for _ in range(count):
-                value = string(integer(self.size_fmt) * width, encoding)
-                index = integer('<I')
-                check(index not in ids, '存档字符串索引重复')
-                ids[index] = value
-            self.tables[tag] = (start, pos, ids, {v:k for k,v in ids.items()}, [])
-        self.tail = pos
-        self.root = self._node(16, self.strings_start, None)
-        check(self.root.end == self.strings_start and self.root.name == root_name,
-              '请选择单人战役存档')
-        self.changed = {}
-        self.branches = defaultdict(dict)
+            self.names = [string(integer('<H'), 'utf-8') for _ in range(integer('<H'))]
+            self.tables = {}
+            self.next_string_id = {}
+            for tag, encoding, width in ((14, 'utf-16-le', 2), (15, 'utf-8', 1)):
+                start = pos
+                count = integer('<I')
+                check(count <= (len(data) - pos) // (4 + struct.calcsize(self.size_fmt)), '存档字符串数量异常')
+                ids = {}
+                for _ in range(count):
+                    value = string(integer(self.size_fmt) * width, encoding)
+                    index = integer('<I')
+                    check(index not in ids, '存档字符串索引重复')
+                    ids[index] = value
+                self.tables[tag] = (start, pos, ids, {v:k for k,v in ids.items()}, [])
+            self.tail = pos
+            self.root = self._node(16, self.strings_start, None)
+            check(self.root.end == self.strings_start and self.root.name == root_name,
+                  '请选择单人战役存档')
+            self.changed = {}
+            self.branches = defaultdict(dict)
+        except (struct.error, IndexError) as exc:
+            self.close()
+            raise ValueError('存档格式异常或已损坏') from exc
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        if self.data is not None:
+            try:
+                self.data.release()
+            finally:
+                self.data = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def _node(self, start, limit, parent):
         data = self.data
@@ -334,20 +354,24 @@ def compatible_save_copy(source, keys):
     while True:
         counter = '' if index == 1 else f' {index}'
         target = source.with_name(stem + counter + suffix)
-        for doc, node in ((inner, inner_name), (outer, name_node)):
-            doc.replace(node, doc.string_field(label + counter, node.tag))
-        new_inner = inner.serialize()
         if target == source:
             index += 1
             continue
         if not target.exists():
+            for doc, node in ((inner, inner_name), (outer, name_node)):
+                doc.replace(node, doc.string_field(label + counter, node.tag))
+            new_inner = inner.serialize()
             break
         # Reuse only a copy of exactly this campaign state. A player may
         # have continued playing and subsequently saved over an older copy.
         try:
             prior, campaign, *_ = unpack_campaign(target.read_bytes())
-            if campaign.data == new_inner and prior.string(prior.header()[1]) == label + counter:
-                return target, count
+            if prior.string(prior.header()[1]) == label + counter:
+                for doc, node in ((inner, inner_name), (outer, name_node)):
+                    doc.replace(node, doc.string_field(label + counter, node.tag))
+                new_inner = inner.serialize()
+                if campaign.data == new_inner:
+                    return target, count
         except (ValueError, OSError, IndexError, struct.error, lzma.LZMAError):
             pass
         index += 1

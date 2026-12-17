@@ -89,7 +89,24 @@ def manifest_addons(manifest):
                                             if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
 
-def make_manifest(game, tables, version, addons=None, *, skipped_towns=None, buff_scan=None):
+def ui_file_fingerprints(game):
+    cco = r'ui\cco\dlc25tamurkhan.cco'
+    panel = r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'
+    data = Path(game) / 'data'
+    result = {}
+    for pack_name, entry in (('ui.pack', cco), ('ui3.pack', panel)):
+        pack = data / pack_name
+        if pack.is_file():
+            try:
+                blob = read_pack(pack, lambda n, target=entry: n == target).get(entry)
+                if blob is not None:
+                    result[f'{pack_name}:{entry}'] = hashlib.sha256(blob).hexdigest()
+            except (OSError, ValueError):
+                pass
+    return result
+
+
+def make_manifest(game, tables, version, addons=None, *, skipped_towns=None, buff_scan=None, ui_files=None):
     """What this Pack was generated from, stored inside the Pack.
 
     addons: addon_record() of the modules built in; None for a pack that does
@@ -108,6 +125,8 @@ def make_manifest(game, tables, version, addons=None, *, skipped_towns=None, buf
         manifest['buff_scan'] = buff_scan
     if skipped_towns:
         manifest['skipped_towns'] = skipped_towns
+    if ui_files:
+        manifest['ui_files'] = ui_files
     return json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
 
 
@@ -190,6 +209,11 @@ def check(game, pack):
             path = Path(game) / 'data/campaigns' / key / 'startpos.esf'
             if not path.is_file() or manifest.get('startpos', {}).get(key) != hashlib.sha256(path.read_bytes()).hexdigest():
                 return Compatibility('stale', manifest, ['战役地图已变化：' + key])
+    if 'ui_files' in manifest:
+        live_ui = ui_file_fingerprints(game)
+        for key, digest in manifest['ui_files'].items():
+            if live_ui.get(key) != digest:
+                return Compatibility('stale', manifest, ['酋长界面文件已变化：' + key.split(':', 1)[0]])
     same_db = manifest.get('database_sha256') == database_digest(game)
     if 'buff_scan' in manifest:
         # A restored optional table is absent from the previous fingerprints.

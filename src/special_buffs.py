@@ -8,7 +8,7 @@ import struct
 
 from database import decode, encode
 from pack_io import read_pack
-from strategic_data import chinese_labels
+from strategic_data import chinese_labels, localisation_path
 from trainer_core import allocate_ability_id
 
 PHASE = 'special_ability_phases_tables'
@@ -116,6 +116,7 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
     if missing := SOURCE_TABLES - versions.keys():
         raise ValueError('缺少特殊 Buff 数据表 ' + ', '.join(sorted(missing)))
     loc = chinese_labels(game)
+    use_cjk = (localisation_path(game) or Path()).name == 'local_cn.pack'
 
     def clean(key):
         text = loc.get(key, '')
@@ -186,7 +187,7 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
             if key not in skills or key not in native or phase in invalid:
                 raise ValueError('无效技能或属性值')
             title = clean('unit_abilities_onscreen_name_' + key)
-            if not title or not re.search('[一-鿿]', title):
+            if not title or (use_cjk and not re.search('[一-鿿]', title)):
                 reject((key, phase), '无法识别技能名称')
                 continue
             raw = phases[phase]

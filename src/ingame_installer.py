@@ -5,6 +5,7 @@ import math
 import re
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import threading
@@ -12,8 +13,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from attributes import ATTRIBUTES
-from trainer_core import (BUNDLE, CAP_VALUE_RANGE, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION, Options,
-                          atomic_write, discover_game, install, uninstall, game_path, owned, steam_game_dir,
+from trainer_core import (BUNDLE, CAP_VALUE_RANGE, FROZEN, GAME, HOME, PACK_NAME, REFERENCE, RESOURCE_DIR, VERSION,
+                          Options, atomic_write, discover_game, install, uninstall, game_path, owned, steam_game_dir,
                           pack_target, quarantine_conflict, newer_version, user_data_dir)
 from game_compat import ADDON_KEYS, ADDON_VALUES, addon_record, check as check_compatibility, check_startup_tables, manifest_addons, read_manifest, verify_contents
 from pack_io import read_pack, db_header, write_pack
@@ -24,6 +25,7 @@ import ui_kit as ui
 from ui_kit import THEME, px
 
 SETTINGS = user_data_dir() / 'settings.json'
+HISTORY_DIR = (user_data_dir() if FROZEN else HOME) / 'history'
 
 ADDON_SPECS = [
     ('cap', '全局战斗回血上限', '累计回血池为单位最大生命的若干倍，并非无限，也影响敌方'),
@@ -117,7 +119,7 @@ def previous_buff_ids(path):
         header = files.get(panel, b'').partition(b'\n')[0]
         catalog = header.partition(b'["buffs"]=')[2].partition(b'["build"]=')[0]
         return set(i.decode() for i in re.findall(rb'\["id"\]="([acp]_[a-zA-Z0-9_]+)"', catalog)) or None
-    except (ValueError, OSError, AttributeError, KeyError):
+    except (ValueError, OSError, AttributeError, KeyError, struct.error):
         return None
 
 
@@ -171,17 +173,16 @@ def _prepare_payload(game, addons=None, package=BUNDLE):
     from build_ingame import build_ingame
     game = game_path(game)
     key = None
-    if addons:
-        try:
-            cache = install_cache.cache_path('pack', game)
-            key = install_cache.pack_key(game, addons, REFERENCE)
-            cached = install_cache.read(cache, key)
-            if cached:
-                return _verified_cached_pack(game, cached, addons)
-        except Exception:
-            # An unreadable entry or an incompatible pack is a cache miss.
-            # Normal generation and its validation below must still succeed.
-            pass
+    try:
+        cache = install_cache.cache_path('pack', game)
+        key = install_cache.pack_key(game, addons or {}, REFERENCE)
+        cached = install_cache.read(cache, key)
+        if cached:
+            return _verified_cached_pack(game, cached, addons)
+    except Exception:
+        # An unreadable entry or an incompatible pack is a cache miss.
+        # Normal generation and its validation below must still succeed.
+        pass
     payload, report = build_ingame(game, addons=addons or None, local_dir=REFERENCE)
     payload = verify_game(game, payload)
     if key and report.get('buff_scan', {}).get('enabled'):
@@ -194,6 +195,7 @@ def _prepare_payload(game, addons=None, package=BUNDLE):
 
 
 def _verified_cached_pack(game, payload, addons):
+    addons = addons or {}
     expected = dict(addons)
     for field, spec in ADDON_VALUE_SPECS.items():
         if VALUE_OWNERS.get(field, field) in addons:
@@ -225,6 +227,15 @@ def smoke_test(report_path, game_dir=None):
             data.mkdir(parents=True)
             (test_game / 'Warhammer3.exe').touch()
             shutil.copyfile(game / 'data/db.pack', data / 'db.pack')
+            for ui_pack, ui_entry in (
+                ('ui.pack', r'ui\cco\dlc25tamurkhan.cco'),
+                ('ui3.pack', r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'),
+            ):
+                src_ui = game / 'data' / ui_pack
+                if src_ui.is_file():
+                    entries = read_pack(src_ui, lambda n, target=ui_entry: n == target)
+                    if entries:
+                        (data / ui_pack).write_bytes(write_pack(entries))
             from slot_expansion import CAMPAIGNS
             for campaign in CAMPAIGNS:
                 map_path = Path('campaigns') / campaign / 'startpos.esf'
@@ -478,9 +489,12 @@ class Installer(tk.Tk):
         addon_head.pack(fill='x')
         self._addon_toggle_btn = ui.Button(addon_head, '展开', self.toggle_addons, variant='ghost', size='sm')
         self._addon_toggle_btn.pack(side='right')
-        tk.Label(addon_head, text='附加模块（可选）', font=ui.font(self, 'body_b'), bg=THEME['card'], fg=THEME['ink']).pack(side='left')
+        addon_title = tk.Label(addon_head, text='附加模块（可选）', font=ui.font(self, 'body_b'), bg=THEME['card'], fg=THEME['ink'])
+        addon_title.pack(side='left')
         self.addon_summary = ui.Badge(addon_head, '纯净面板', 'neutral', style='xs')
         self.addon_summary.pack(side='left', padx=(px(10), 0))
+        for w in (addon_head, addon_title, self.addon_summary):
+            w.bind('<Button-1>', lambda _e: not self._busy and self.toggle_addons())
         self._addon_body = tk.Frame(addon_card, bg=THEME['card'])
         tk.Frame(self._addon_body, bg=THEME['divider'], height=1).pack(fill='x', pady=(px(10), px(4)))
         self.addon_grid = ui.AddonGrid(self._addon_body, ADDON_SPECS, self.addons, owners=VALUE_OWNERS,
@@ -512,14 +526,17 @@ class Installer(tk.Tk):
         self._path_body = tk.Frame(path_card, bg=THEME['card'])
         row = tk.Frame(self._path_body, bg=THEME['card'])
         row.pack(fill='x', pady=(px(10), px(4)))
-        ui.Button(row, '自动查找', self.rediscover, variant='ghost').pack(side='right', padx=(px(6), 0))
-        ui.Button(row, '浏览…', self.browse, variant='secondary').pack(side='right', padx=(px(10), 0))
+        self._rediscover_btn = ui.Button(row, '自动查找', self.rediscover, variant='ghost')
+        self._rediscover_btn.pack(side='right', padx=(px(6), 0))
+        self._browse_btn = ui.Button(row, '浏览…', self.browse, variant='secondary')
+        self._browse_btn.pack(side='right', padx=(px(10), 0))
         field = tk.Frame(row, bg=THEME['input_bg'], highlightthickness=1, highlightbackground=THEME['border'],
                          highlightcolor=THEME['sel_line'])
         field.pack(side='left', fill='x', expand=True)
         entry = tk.Entry(field, textvariable=self.path, bd=0, relief='flat', bg=THEME['input_bg'], fg=THEME['ink'],
                          insertbackground=THEME['gold'], font=ui.font(self, 'body'), highlightthickness=0)
         entry.pack(fill='x', padx=px(10), pady=px(8))
+        self.path_entry = entry
         entry.bind('<FocusOut>', lambda *_: not self._busy and self.refresh_status())
         entry.bind('<Return>', lambda *_: not self._busy and self.refresh_status())
         ui.label(self._path_body, '需包含 Warhammer3.exe 与 data/db.pack', 'sm', anchor='w').pack(fill='x')
@@ -678,8 +695,11 @@ class Installer(tk.Tk):
 
     def _set_busy(self, busy):
         self._busy = bool(busy)
-        for btn in (self.primary_cta_btn, self.reinstall_cta_btn, self.uninstall_btn, self.slot_copy_btn):
+        for btn in (self.primary_cta_btn, self.reinstall_cta_btn, self.uninstall_btn,
+                    self.slot_copy_btn, self._addon_toggle_btn, self._browse_btn, self._rediscover_btn):
             btn.set_enabled(not self._busy)
+        self.path_entry.configure(state='disabled' if self._busy else 'normal')
+        self.addon_grid.set_enabled(not self._busy)
 
     # -------------------------------------------------------------- actions
     def open_backups(self):
@@ -721,6 +741,8 @@ class Installer(tk.Tk):
                 outcome['error'] = str(exc)
 
         def poll():
+            if not self.winfo_exists():
+                return
             if thread.is_alive():
                 self.after(150, poll)
                 return
@@ -804,12 +826,6 @@ class Installer(tk.Tk):
         except ValueError as exc:
             messagebox.showerror('附加模块参数', str(exc))
             return
-        plan = None
-        if chosen.get('slots'):
-            try:
-                plan = slot_resume.preview()
-            except Exception as exc:
-                plan = slot_resume.ResumePlan((), None, (), (str(exc),))
         game_dir = self.path.get()
         saved_snap = (
             {k: v.get() for k, v in self.addons.items()},
@@ -820,9 +836,10 @@ class Installer(tk.Tk):
 
         def worker():
             try:
-                outcome['target'] = install(game_dir, prepare_payload(game_dir, chosen), HOME / 'history')
-                if plan is not None:
+                outcome['target'] = install(game_dir, prepare_payload(game_dir, chosen), HISTORY_DIR)
+                if chosen.get('slots'):
                     try:
+                        plan = slot_resume.preview()
                         outcome['resume'] = slot_resume.resume_after_install(
                             game_dir, plan, chosen['capital_slots'], chosen['minor_slots'])
                     except Exception as exc:
@@ -841,7 +858,7 @@ class Installer(tk.Tk):
             finish()
             return
         self._set_busy(True)
-        progress = '正在校验安装包和存档，自动备份需要扩容的存档…' if plan else '正在后台校验游戏数据并生成修改器包…'
+        progress = '正在校验安装包和存档，自动备份需要扩容的存档…' if chosen.get('slots') else '正在后台校验游戏数据并生成修改器包…'
         self.hero.set_state('info', '正在编译并安装…', progress + '请勿关闭窗口或启动游戏。')
         threading.Thread(target=worker, daemon=True).start()
 
@@ -861,7 +878,7 @@ class Installer(tk.Tk):
             return
         try:
             saved = quarantine_conflict(self.path.get())
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             self.refresh_status()
             messagebox.showerror('隔离失败', str(exc))
             return
@@ -882,7 +899,7 @@ class Installer(tk.Tk):
         ):
             return
         try:
-            removed = uninstall(self.path.get(), HOME / 'history')
+            removed = uninstall(self.path.get(), HISTORY_DIR)
             self._draw_badge(InstallStatus('info', '已卸载修改器' if removed else '未找到已安装文件',
                                            '已安全移除并备份配置包。' if removed else '当前游戏目录未找到本修改器的包。'))
             self.log('卸载完成' if removed else '无需卸载')

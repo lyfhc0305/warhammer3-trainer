@@ -153,9 +153,11 @@ local function create_town_tiers(env)
         end
     end
     local function check_transfer(c, target, by_region)
+        if cm:is_multiplayer() then return end
         if by_region then
             local key = c:region():name()
-            cm:callback(function()
+            local cb = env.callback or function(fn, delay) cm:callback(fn, delay) end
+            cb(function()
                 env.guard(function() clear_ai_region(cm:get_region(key)) end)
             end, 0.2)
         elseif not target:is_human() then

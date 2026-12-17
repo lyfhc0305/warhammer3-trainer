@@ -171,3 +171,24 @@ class OwnershipTests(unittest.TestCase):
         values = dict(capital_slots=12, minor_slots=8)
         self.assertEqual(addon_record(['slots'], values)['values'], values)
         self.assertEqual(addon_record([], values)['values'], {})
+
+    @requires_game
+    def test_non_generic_unlocks_and_bretonnia_prereqs_and_display_keys(self):
+        files, settings = town.town_tier_entries(GAME)
+        extras, _ = buildings.building_files(GAME, 12, 6, settings['routes'], files)
+        def rows(table, group=extras):
+            return [r for key, raw in group.items() if key.startswith('db\\' + table + '\\')
+                    for r in decode(table, raw)[1]]
+        unlocks = {(r['building_chain'], r['level']): r['active_slot_count']
+                   for r in rows(town.SLOTS) + rows(town.SLOTS, files)}
+        self.assertEqual(unlocks['wh3_dlc20_settlement_woc_dark_fortress', 5], 11)
+        self.assertEqual(unlocks['wh3_main_ogr_settlement_minor', 3], 5)
+        self.assertEqual(unlocks['wh2_main_special_settlement_colony_minor_hef', 3], 5)
+        self.assertGreaterEqual(unlocks['wh_dlc05_settlement_wef_outpost', 1], 5)
+        self.assertEqual(unlocks['wh2_dlc15_special_settlement_tor_yvresse_hef', 5], 11)
+        self.assertEqual(unlocks['wh3_main_ksl_kislev_city', 5], 11)
+        prereq_rows = rows('building_level_required_buildings_tables')
+        self.assertFalse(any('wh_main_brt_farm' in r['building_level'] or 'wh_main_brt_industry' in r['building_level']
+                             for r in prereq_rows))
+        display_rows = rows(town.DISPLAY)
+        self.assertEqual(len({r['key'] for r in display_rows}), len(display_rows))

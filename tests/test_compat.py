@@ -367,14 +367,124 @@ class GameDataTests(unittest.TestCase):
     def test_every_effect_named_in_lua_exists_in_the_game(self):
         source = ''.join(path.read_text(encoding='utf-8') for path in (SRC / 'ingame').glob('*.lua'))
         names = set(re.findall(r"'(wh[0-9a-z_]*_effect[a-z0-9_]*)'", source))
-        names |= {'wh3_dlc29_nag_mortarch_ritual_unlock_' + n for n in re.search(
-            r"names = \{([^}]*)\}", source)[1].replace("'", '').split(',')}
+        # Read the nine ritual suffixes only from their owning module. A
+        # different table such as corruption_names is not a list of mortarchs.
+        mortarchs = (SRC / 'ingame/mortarchs.lua').read_text(encoding='utf-8')
+        block = re.search(r"\blocal\s+names\s*=\s*\{([^}]*)\}", mortarchs)
+        self.assertIsNotNone(block)
+        suffixes = set(re.findall(r"'([a-z_]+)'", block[1]))
+        self.assertEqual(len(suffixes), 9)
+        names |= {'wh3_dlc29_nag_mortarch_ritual_unlock_' + n for n in suffixes}
+        self.assertGreaterEqual(len(names), 15)
+        from faction_data import PERKS
+        names.update(perk[2] for perk in PERKS)
         rows = []
         for name, data in read_pack(Path(GAME) / 'data/db.pack', lambda n: n.startswith('db\\effects_tables\\')).items():
             rows += decode('effects_tables', data)[1]
         missing = names - {r['effect'] for r in rows}
-        self.assertGreaterEqual(len(names), 15)
         self.assertEqual(missing, set())
+
+
+class LuaBytecodeLimitTests(unittest.TestCase):
+    @staticmethod
+    def _audit_dump(blob):
+        import struct
+        if blob[:4] != b'\x1bLua' or blob[4] != 0x51:
+            raise ValueError('Not a Lua 5.1 bytecode chunk')
+        endian = '<' if blob[6] == 1 else '>'
+        int_sz, size_sz, instr_sz, num_sz = blob[7], blob[8], blob[9], blob[10]
+        int_fmt = endian + ({4: 'I', 8: 'Q'}[int_sz])
+        size_fmt = endian + ({4: 'I', 8: 'Q'}[size_sz])
+        pos = 12
+        results = []
+
+        def read_fmt(fmt, n):
+            nonlocal pos
+            val = struct.unpack_from(fmt, blob, pos)[0]
+            pos += n
+            return val
+
+        def skip_str():
+            nonlocal pos
+            n = read_fmt(size_fmt, size_sz)
+            pos += n
+
+        def walk_proto():
+            nonlocal pos
+            skip_str()  # source
+            linedef = read_fmt(int_fmt, int_sz)
+            read_fmt(int_fmt, int_sz)  # lastlinedef
+            nups, _nparams, _vararg, maxstack = blob[pos], blob[pos + 1], blob[pos + 2], blob[pos + 3]
+            pos += 4
+            ncode = read_fmt(int_fmt, int_sz)
+            pos += ncode * instr_sz
+            nconst = read_fmt(int_fmt, int_sz)
+            for _ in range(nconst):
+                ctype = blob[pos]
+                pos += 1
+                if ctype == 1:
+                    pos += 1
+                elif ctype == 3:
+                    pos += num_sz
+                elif ctype == 4:
+                    skip_str()
+            nprotos = read_fmt(int_fmt, int_sz)
+            for _ in range(nprotos):
+                walk_proto()
+            nlines = read_fmt(int_fmt, int_sz)
+            pos += nlines * int_sz
+            nlocvars = read_fmt(int_fmt, int_sz)
+            events = []
+            for _ in range(nlocvars):
+                skip_str()
+                startpc = read_fmt(int_fmt, int_sz)
+                endpc = read_fmt(int_fmt, int_sz)
+                events.append((startpc, 1))
+                events.append((endpc, -1))
+            events.sort(key=lambda item: (item[0], item[1]))
+            cur = peak_locals = 0
+            for _, delta in events:
+                cur += delta
+                if cur > peak_locals:
+                    peak_locals = cur
+            nupvals = read_fmt(int_fmt, int_sz)
+            for _ in range(nupvals):
+                skip_str()
+            results.append((linedef, nups, peak_locals, maxstack))
+
+        walk_proto()
+        return results
+
+    def test_lua51_bytecode_limits(self):
+        from lupa import lua51
+        runtime = lua51.LuaRuntime(encoding=None)
+        dumper = runtime.eval('function(src, name) local fn, err = loadstring(src, name); assert(fn, err); return string.dump(fn) end')
+        panel_parts = [
+            'local CATALOG = {}; local STRATEGIC = {town_tiers={routes={}, skipped={}, locks={}}, factions={}, resources={}, units={}, ancillaries={}}',
+            'local UI_FONTS = {}; local SKILL_DATA = {}; local TRAIT_DATA = {}',
+        ]
+        for name in (
+            'buff_link.lua', 'buffs.lua', 'manual_battle.lua', 'target_actions.lua',
+            'mortarchs.lua', 'town_tiers.lua', 'auto_upgrade.lua', 'auto_skills.lua',
+            'teleport.lua', 'ancillaries.lua', 'campaign_ops.lua', 'income.lua',
+            'profile.lua', 'elite_tabs.lua', 'kit.lua', 'faction_mechanics.lua',
+            'faction_actions.lua', 'faction_view.lua', 'views.lua', 'panel.lua',
+        ):
+            panel_parts.append((SRC / 'ingame' / name).read_text(encoding='utf-8'))
+        battle_parts = [
+            'local ENEMY_SUMMONS = {}; local GENERAL_DATA = {}; local BUFF_DATA = {}; local QUICK_DATA = {}',
+            (SRC / 'ingame/buff_link.lua').read_text(encoding='utf-8'),
+            (SRC / 'ingame/quick_charge.lua').read_text(encoding='utf-8'),
+            (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8'),
+            (SRC / 'ingame/battle.lua').read_text(encoding='utf-8'),
+        ]
+        for chunk_name, parts in (('wh3pt_panel.lua', panel_parts), ('wh3pt_battle.lua', battle_parts)):
+            with self.subTest(chunk=chunk_name):
+                blob = dumper('\n'.join(parts).encode('utf-8'), chunk_name.encode('utf-8'))
+                for linedef, nups, peak_locals, maxstack in self._audit_dump(bytes(blob)):
+                    self.assertLessEqual(nups, 45, f'{chunk_name} line {linedef}: nups={nups}')
+                    self.assertLessEqual(peak_locals, 170, f'{chunk_name} line {linedef}: peak_locals={peak_locals}')
+                    self.assertLessEqual(maxstack, 220, f'{chunk_name} line {linedef}: maxstack={maxstack}')
 
 
 if __name__ == '__main__':

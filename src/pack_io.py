@@ -73,14 +73,17 @@ def write_pack(files, pack_type=4):
 
 
 def db_header(data):
-    pos, version = 0, 0
-    if data[:4] == b'\xfd\xfe\xfc\xff':
-        length = struct.unpack_from('<H', data, 4)[0]
-        pos = 6 + length * 2
-    if data[pos:pos+4] == b'\xfc\xfd\xfe\xff':
-        version = struct.unpack_from('<I', data, pos + 4)[0]
-        pos += 8
-    if data[pos:pos+1] != b'\x01':
-        raise ValueError('不支持的 DB 表头')
-    rows = struct.unpack_from('<I', data, pos + 1)[0]
-    return version, rows, pos + 5
+    try:
+        pos, version = 0, 0
+        if data[:4] == b'\xfd\xfe\xfc\xff':
+            length = struct.unpack_from('<H', data, 4)[0]
+            pos = 6 + length * 2
+        if data[pos:pos+4] == b'\xfc\xfd\xfe\xff':
+            version = struct.unpack_from('<I', data, pos + 4)[0]
+            pos += 8
+        if data[pos:pos+1] != b'\x01':
+            raise ValueError('不支持的 DB 表头')
+        rows = struct.unpack_from('<I', data, pos + 1)[0]
+        return version, rows, pos + 5
+    except (struct.error, IndexError) as exc:
+        raise ValueError('DB 表头被截断或格式损坏') from exc

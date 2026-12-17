@@ -309,7 +309,8 @@ def native_ancillary_files(game, ancillaries):
         table = name.split('\\')[1]
         version, rows = decode(table, data)
         if table in versions:
-            assert versions[table] == version, f'Conflicting native table versions for {table}'
+            if versions[table] != version:
+                raise ValueError(f'Conflicting native table versions for {table}')
         else:
             versions[table] = version
         raw[table].extend(rows)

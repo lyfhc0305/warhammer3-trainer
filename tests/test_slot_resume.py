@@ -197,3 +197,32 @@ class ResumeTests(unittest.TestCase):
             self.expand.assert_not_called()
             self.assertFalse(resume.resume_after_install(game, resume.preview(), 12, 6)[2])
             self.expand.assert_called_once_with(b'manual', 12, 6)
+
+
+class RealMmapAndCleanupTests(unittest.TestCase):
+    def test_empty_truncated_and_invalid_esf_never_leak_and_cleanup_empty_backup(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        saves = root / 'saves'
+        backups = root / 'backups'
+        saves.mkdir()
+        empty = saves / 'a_自动保存.save'
+        empty.write_bytes(b'')
+        short = saves / 'b_自动保存.save'
+        short.write_bytes(b'\xcb\xab\0\0' + b'\0' * 10)
+        bad_esf = saves / 'c_自动保存.save'
+        bad_esf.write_bytes(b'\xcb\xab\0\0' + b'\0' * 8 + b'\x14\0\0\0' + b'\0' * 16)
+        with patch.object(resume, 'saves_dir', return_value=saves), \
+                patch.object(resume, 'backups_dir', return_value=backups), \
+                patch.object(resume, 'running', return_value=False):
+            plan = resume.preview()
+            self.assertEqual(len(plan.errors), 3)
+            self.assertFalse(plan.selected)
+            with patch.object(resume, 'expand', side_effect=RuntimeError('boom')):
+                manual = saves / 'manual.save'
+                manual.write_bytes(b'x' * 24)
+                plan2 = resume.preview()
+                _, _, failed = resume.adapt_saves(plan2, 10, 6)
+                self.assertTrue(failed)
+                self.assertFalse(list(backups.iterdir()) if backups.exists() else [])

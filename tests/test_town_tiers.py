@@ -121,6 +121,9 @@ class TownTierTests(unittest.TestCase):
             data.mkdir(parents=True)
             (game/'Warhammer3.exe').touch()
             shutil.copyfile(Path(GAME)/'data/local_cn.pack',data/'local_cn.pack')
+            for archive, entry in (('ui.pack', r'ui\cco\dlc25tamurkhan.cco'),
+                                   ('ui3.pack', r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml')):
+                (data/archive).write_bytes(write_pack(read_pack(Path(GAME)/'data'/archive, lambda n: n == entry)))
             db = read_pack(Path(GAME)/'data/db.pack')
             second, third = self.routes[self.KHO][1:3]
             for name, raw in db.items():

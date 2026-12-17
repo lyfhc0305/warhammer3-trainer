@@ -95,6 +95,10 @@ class TargetTests(unittest.TestCase):
                 if not reject_skill_points then s.Level=s.Level+1 end
             end
             function cm:add_skill(c,key,ignore_requirements,ignore_points)
+                if ignore_points==true then
+                    assert(c==ch and ignore_requirements==true)
+                    return self:character_details_add_skill_point(cd,key)
+                end
                 assert(c==ch and ignore_requirements==true and ignore_points==false)
                 local s=assert(find_skill(key))
                 assert((s.Status=='active' or s.Level>0) and s.Level<s.TotalLevels and raw_points>0)

@@ -47,10 +47,13 @@ local function create_income_actions(env)
         local ok,value=pcall(function() return f:income() end)
         if ok and type(value)=='number' then return value end
     end
+    local function defer(fn, delay)
+        if env.callback then env.callback(fn, delay) else cm:callback(fn, delay) end
+    end
     -- The forecast settles a moment after the bundle does. Show what the engine
     -- now predicts, never a figure worked out here.
     local function report(token,before,percent,tries)
-        cm:callback(function()
+        defer(function()
             if token~=generation then return end
             env.guard(function()
                 local after=gold(env.faction())
@@ -63,6 +66,7 @@ local function create_income_actions(env)
     end
     function api.pending() return pending end
     function api.failure() return failure end
+    function api.reset() generation=generation+1; pending=false; failure=nil end
     -- Saves from before 2.7.0 stored a multiplier: 3 meant today's +200%.
     function api.migrate()
         local f=faction()
@@ -137,9 +141,10 @@ local function create_income_actions(env)
         if not ok then failed(err);error(err) end
         -- One deferred bundle readback, never change values based on income predictions.
         local function verify_bundle()
-            local f_now=env.faction()
-            if token~=generation or f_now:name()~=fname then return end
+            if token~=generation then return end
             local valid,why=pcall(function()
+                local f_now=env.faction()
+                assert(f_now:name()==fname, '玩家派系已切换')
                 local b=find_bundle(f_now)
                 if percent then
                     assert(b,'收入效果包未生效')
@@ -156,7 +161,7 @@ local function create_income_actions(env)
             if env.refresh_ui then env.guard(env.refresh_ui) end
             if valid and percent and not (env.paused and env.paused()) then report(token,before,percent,3) end
         end
-        if env.paused and env.paused() then verify_bundle() else cm:callback(verify_bundle,0.5) end
+        if env.paused and env.paused() then verify_bundle() else defer(verify_bundle,0.5) end
     end
     function api.refresh()
         local f=faction()

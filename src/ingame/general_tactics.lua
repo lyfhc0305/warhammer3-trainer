@@ -189,7 +189,7 @@ new_general_tactics = function(ctx)
     local fight_since, broke_at, braced, resting, rotated_at = {}, {}, {}, {}, {}
     local shots, ignored, evasion, progress, exposed = {}, {}, {}, {}, {}
     local raid_retry, pursued = {}, {}
-    local room_to_screen
+    local S = {}
 
     local function attack(e, run, ranged)
         return {kind='attack', target=e.id, unit=e.u, run=run, ranged=ranged}
@@ -381,7 +381,7 @@ new_general_tactics = function(ctx)
 
     -- Stance -----------------------------------------------------------------------
     local sector_state, previous_ammo = {}, {}
-    local direction, pressure, pressure_at, screen_since, screen_cooldown
+    local direction, pressure, pressure_at
     local function set_phase(name)
         if name==phase then return end
         if phase=='advance' then march_slot={} end
@@ -1409,7 +1409,7 @@ new_general_tactics = function(ctx)
         -- interception instead of pulling more troops back to staging points.
         -- Keep at least two infantry units in front. A ranged majority
         -- needs its existing line intact, especially on obstructed ground.
-        if not room_to_screen or f.line_fights>=2 or f.foes.fast<3 or f.ours.shooters<3
+        if not S.room_to_screen or f.line_fights>=2 or f.foes.fast<3 or f.ours.shooters<3
             or f.ours.artillery==0 or f.ours.foot<3 or f.ours.shooters*2>#f.managed then return end
         local threats={}
         for _,e in ipairs(f.standing) do
@@ -2289,19 +2289,17 @@ new_general_tactics = function(ctx)
 
     -- Choose the opening once, before contact. Keep mutual support
     -- without sending units back through their own deployment.
-    local rally,opening_done,rallied,thin,short_line,formation
-    local heavy_guns,lanes
     local function opening_shape(f,ready)
         if not f.form_line then return end
         local a,b=f.ours,f.foes
         local similar=math.abs(a.fast-b.fast)<=1 and math.abs(a.shooters-b.shooters)<=1
             and math.abs(a.large/f.our_power-b.large/f.their_power)<.15
-        lanes=not similar or #f.friends>#f.standing or math.abs(a.nominal-b.nominal)>80
+        S.lanes=not similar or #f.friends>#f.standing or math.abs(a.nominal-b.nominal)>80
         -- With a numerical reserve, put the direct shooters outside
         -- the screen. Keep an established extra-range volley in place.
-        if lanes and not f.range_edge and a.shooters*2>=#ready then
+        if S.lanes and not f.range_edge and a.shooters*2>=#ready then
             if #f.friends>#f.standing then return 'crossfire' end
-            heavy_guns=true
+            S.heavy_guns=true
             return 'pivot'
         end
         if #f.friends>#f.standing and f.our_power>1.45*f.their_power then return 'compact' end
@@ -2321,8 +2319,8 @@ new_general_tactics = function(ctx)
             end
         end
         if ranged*2>#ready and a.artillery==0 and a.nominal<300 then return 'compact' end
-        heavy_guns=ranged*2>=#ready and platforms>=2
-        if heavy_guns and a.artillery<=1 then return 'barrage' end
+        S.heavy_guns=ranged*2>=#ready and platforms>=2
+        if S.heavy_guns and a.artillery<=1 then return 'barrage' end
         if not split or ranged*3<#ready then return 'compact' end
         -- A group with a common range can turn and then open together.
         -- Give dissimilar platforms individual lanes.
@@ -2450,17 +2448,17 @@ new_general_tactics = function(ctx)
     -- fire_control still verifies line of sight, friendly fire and ammunition.
     local function ready_to_fire(r,p)
         if r.threat_dist>55 and in_opening_range(r) then return true end
-        if not formation then
+        if not S.formation then
             return r.s.arty or (r.role=='shooter' and (r.s.fixed or r.nearest_dist<r.s.reach*.68))
         end
         if r.s.fixed then return true end
-        if formation=='barrage' and r.s.reach>=180 then return r.nearest_dist<r.s.reach*0.9 end
-        if formation=='pivot' or formation=='barrage' then
+        if S.formation=='barrage' and r.s.reach>=180 then return r.nearest_dist<r.s.reach*0.9 end
+        if S.formation=='pivot' or S.formation=='barrage' then
             return (r.role=='shooter' or r.s.arty) and r.nearest_dist<r.s.reach
                 and (not p or general_dist(r,p)<32 or r.nearest_dist<65)
         end
         if r.s.arty then
-            if formation=='crossfire' then
+            if S.formation=='crossfire' then
                 return (not p or general_dist(r,p)<65) and r.nearest_dist<r.s.reach*.96
             end
             return r.nearest_dist<r.s.reach*.89
@@ -2469,39 +2467,39 @@ new_general_tactics = function(ctx)
     end
 
     local function regroup(f,ready,queue)
-        if opening_done then return end
+        if S.opening_done then return end
         local t=now()
-        local full=formation or (not rally and f.form_line)
+        local full=S.formation or (not S.rally and f.form_line)
         -- A reinforcement or a newly visible wing may reverse the
         -- assessment. Do not continue the old assembly under the new one.
-        if rally and (#f.standing>rally.enemies or #ready~=rally.count
-            or (formation and f.underdog) or (not formation and not f.underdog)) then
+        if S.rally and (#f.standing>S.rally.enemies or #ready~=S.rally.count
+            or (S.formation and f.underdog) or (not S.formation and not f.underdog)) then
             f.interrupted=true
-            opening_done,rally=true,nil
+            S.opening_done,S.rally=true,nil
             return
         end
         if ctx.doctrine()~='auto' or phase=='pursuit' or (f.rear_alarm and f.cross_range)
             or f.under_fire>=(full and 3 or 1) or f.fights>0
             or not (f.underdog or f.form_line) or #ready<4 or #ready*2<#f.friends or #f.standing<4 then
-            opening_done,rally=true,nil
+            S.opening_done,S.rally=true,nil
             return
         end
         local pressure=0
         for _,e in ipairs(f.standing) do
             pressure=pressure+e.worth*(lateral(f,e)>0 and 1 or -1)
         end
-        local short=short_line or (not rally and (f.form_line or
+        local short=S.short_line or (not S.rally and (f.form_line or
             (#f.friends*10<=#f.standing*7 and f.our_power<.70*f.their_power)))
         local near=FAR
         for _,r in ipairs(ready) do
             near=math.min(near,r.nearest_dist)
             if r.threat_dist<(full and 22 or short and 30 or 35)
                 or r.nearest_dist<(full and 21 or 28) or exhausted(r) then
-                opening_done,rally=true,nil
+                S.opening_done,S.rally=true,nil
                 return
             end
         end
-        if not rally then
+        if not S.rally then
             if near>420 then return end
             local shape=opening_shape(f,ready)
             -- Skip movement at contact distance, retaining the profile
@@ -2513,8 +2511,8 @@ new_general_tactics = function(ctx)
                 and f.foes.artillery>0 and f.front-f.line_anchor<=40 and near<=f.foes.reach
                 and f.ours.artillery==0 and f.formed_support>=2
             if close or outranged then
-                opening_done,rallied,short_line,formation=true,true,short,shape
-                thin=f.our_power<.70*f.their_power
+                S.opening_done,S.rallied,S.short_line,S.formation=true,true,short,shape
+                S.thin=f.our_power<.70*f.their_power
                 if outranged then ctx.jot('advance','reason','outranged','reach',f.ours.reach,'opposing',f.foes.reach) end
                 return
             end
@@ -2545,45 +2543,45 @@ new_general_tactics = function(ctx)
             local offset=f.range_edge and 30 or (short and f.underdog) and 100 or 45
             local shift=(pressure>0 and -1 or 1)*offset
             local slots=rally_slots(f,ready,front,shift,short,shape)
-            if not slots then opening_done=true;return end
-            rallied,short_line,formation=true,short,shape
-            thin=f.our_power<.70*f.their_power
-            rally={start=t,slots=slots,ex=f.ex,ez=f.ez,ax=f.ax,az=f.az,
+            if not slots then S.opening_done=true;return end
+            S.rallied,S.short_line,S.formation=true,short,shape
+            S.thin=f.our_power<.70*f.their_power
+            S.rally={start=t,slots=slots,ex=f.ex,ez=f.ez,ax=f.ax,az=f.az,
                 count=#ready,enemies=#f.standing,power=f.our_power}
             ctx.jot('regroup','ours',f.our_power,'theirs',f.their_power,'advance',advance,'firing',firing,
-                'short_line',short or nil,'formation',formation)
+                'short_line',short or nil,'formation',S.formation)
         end
-        local elapsed=t-rally.start
-        f.formation,f.heavy_guns=formation,heavy_guns
-        local closing=(rally.ex-f.ex)*rally.ax+(rally.ez-f.ez)*rally.az
+        local elapsed=t-S.rally.start
+        f.formation,f.heavy_guns=S.formation,S.heavy_guns
+        local closing=(S.rally.ex-f.ex)*S.rally.ax+(S.rally.ez-f.ez)*S.rally.az
         f.interrupted=(elapsed>=11000 and closing<9)
             or (elapsed>=3500 and closing<2 and f.outgunned and f.under_fire>0 and f.foes.artillery>0)
-            or (formation and f.our_power<.94*rally.power)
+            or (S.formation and f.our_power<.94*S.rally.power)
         local limit=f.press_edge and 16000 or 55000
         local release=(f.press_edge or f.ours.shooters==0) and f.engage_gap or 60
-        if not formation then release=75 end
+        if not S.formation then release=75 end
         if near<=release or f.gap<=release or elapsed>=limit or f.interrupted then
-            opening_done,rally=true,nil
+            S.opening_done,S.rally=true,nil
             return
         end
         for _,r in ipairs(ready) do
-            local p=rally.slots[r.id]
+            local p=S.rally.slots[r.id]
             if (p and not r.u:can_reach_position(ground(p.x,p.z)))
-                or (not p and not r.s.fixed and (formation or not r.s.arty)) then
+                or (not p and not r.s.fixed and (S.formation or not r.s.arty)) then
                 f.interrupted=true
-                opening_done,rally=true,nil
+                S.opening_done,S.rally=true,nil
                 return
             end
         end
         f.regroup=true
         for _,r in ipairs(ready) do
-            local p=rally.slots[r.id]
+            local p=S.rally.slots[r.id]
             if ready_to_fire(r,p) then
                 submit(f,queue,r,fire_control(r,f))
             elseif p and general_dist(r,p)>12 then
                 local w=r.u:ordered_width()
-                local width=w and w>0 and not r.s.single and math.min(w,short and (formation and 18 or 16) or 25) or nil
-                local order=move(p.x,p.z,true,general_bearing(rally.ax,rally.az),width)
+                local width=w and w>0 and not r.s.single and math.min(w,short and (S.formation and 18 or 16) or 25) or nil
+                local order=move(p.x,p.z,true,general_bearing(S.rally.ax,S.rally.az),width)
                 order.regroup=true
                 submit(f,queue,r,order)
             end
@@ -2598,8 +2596,8 @@ new_general_tactics = function(ctx)
         picture(f)
         -- At a short start the enemy is already inside the running
         -- approach. Keep local interceptions instead of staging two guards.
-        if room_to_screen==nil and #f.standing>0 then
-            room_to_screen=f.fights==0 and f.gap>C.march_run_gap
+        if S.room_to_screen==nil and #f.standing>0 then
+            S.room_to_screen=f.fights==0 and f.gap>C.march_run_gap
         end
         pcall(note_threats,f)
         compare_forces(f)
@@ -2673,7 +2671,7 @@ new_general_tactics = function(ctx)
                 if live_gun(e) and e.s.reach>=math.max(200,f.ours.reach+40) then batteries=batteries+1 end
             end
             f.cross_range=batteries>=2
-            if f.cross_range and not opening_done then
+            if f.cross_range and not S.opening_done then
                 for _,a in ipairs(ready) do
                     if live_gun(a) and not a.s.single then
                         for _,r in ipairs(ready) do
@@ -2689,18 +2687,18 @@ new_general_tactics = function(ctx)
         local auto=ctx.doctrine()=='auto'
         f.press_edge=auto and phase~='hold' and #f.standing>0 and f.our_power>f.their_power*C.superior_ratio
         f.engage_gap=f.press_edge and C.superior_gap or C.contact
-        local assembling=rally~=nil
+        local assembling=S.rally~=nil
         if regroup(f,ready,queue) then return dispatch(f,queue) end
-        f.formation=auto and formation or nil
-        f.heavy_guns=f.formation and heavy_guns
+        f.formation=auto and S.formation or nil
+        f.heavy_guns=f.formation and S.heavy_guns
         f.full_line=f.formation~=nil
-        f.lanes=f.full_line and lanes
+        f.lanes=f.full_line and S.lanes
         f.pivot=f.formation=='pivot' or f.formation=='barrage'
         f.cover_fire=f.pivot or f.formation=='crossfire'
-        f.counterattack=rallied and (f.full_line or f.underdog) and auto
-        f.severe=f.counterattack and thin
+        f.counterattack=S.rallied and (f.full_line or f.underdog) and auto
+        f.severe=f.counterattack and S.thin
         f.focus_close=f.severe or f.full_line
-        f.short_line=f.focus_close and short_line
+        f.short_line=f.focus_close and S.short_line
         f.finish=f.full_line and phase=='battle' and (#f.standing<=2 or
             (#f.standing*2<=#ready and f.our_power>f.their_power*1.45))
         -- Faster obstacle recovery needs a decisive lead. Keep the
@@ -2762,11 +2760,11 @@ new_general_tactics = function(ctx)
         local press=auto and not f.underdog and phase~='hold'
         f.release_range=press and f.engage_gap or f.compact and 55 or 75
         f.intercept=press and f.release_range or 65
-        if screen_since and t-screen_since>=C.screen_duration then
-            screen_cooldown,screen_since=t+C.screen_rearm,nil
+        if S.screen_since and t-S.screen_since>=C.screen_duration then
+            S.screen_cooldown,S.screen_since=t+C.screen_rearm,nil
         end
         if #ready>=4 and phase~='hold' and f.fights==0 and f.under_fire==0
-            and (not press or (f.stop_shoot and not f.press_edge)) and t>=(screen_cooldown or 0) then
+            and (not press or (f.stop_shoot and not f.press_edge)) and t>=(S.screen_cooldown or 0) then
             -- Velocity starts at zero on the first sighting. A short
             -- assembly window avoids launching a raid during this gap.
             local forming=f.compact and f.gap>C.contact and not f.stop_shoot and t-phase_at<C.screen_setup
@@ -2776,12 +2774,12 @@ new_general_tactics = function(ctx)
                     and r.threat_dist>f.release_range and r.threat_dist<(f.compact and 260 or 230)
                     and (r.role=='line' or r.role=='hero' or r.role=='cavalry') then
                     r.stand=true
-                    screen_since=screen_since or t
+                    S.screen_since=S.screen_since or t
                     f.counter=true
                 end
             end
         end
-        if not f.counter then screen_since=nil end
+        if not f.counter then S.screen_since=nil end
         -- Cover a nearby battery while it actually fires. A volley
         -- on the other wing must not pin an unrelated infantry group.
         if f.fire_edge and f.stop_shoot and f.line_fights==0 and f.under_fire==0 then
@@ -2832,14 +2830,13 @@ new_general_tactics = function(ctx)
         assigned[id], jobs[id], resting[id], braced[id], shots[id] = nil, nil, nil, nil, nil
     end
     function tactics.reset()
-        room_to_screen=nil
+        S = {}
         raid_retry,pursued={},{}
-        rally,opening_done,rallied,thin,short_line,formation=nil,nil,nil,nil,nil,nil
-        heavy_guns,lanes,blocked_shots=nil,nil,{}
+        blocked_shots={}
         phase,march_slot,last_run,jobs,assigned=nil,{},false,{},{}
         march_at,empty_since,reserves=-60000,nil,nil
         sector_state,previous_ammo,direction,pressure={},{},nil,nil
-        screen_since,screen_cooldown,evasion,progress,exposed=nil,nil,{},{},{}
+        evasion,progress,exposed={},{},{}
         fight_since,braced,resting,shots,ignored={},{},{},{},{}
     end
     return tactics

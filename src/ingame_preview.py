@@ -6,6 +6,7 @@ It reads everything from the pack, so old packs can be replayed for comparison.
 Needs Pillow, NumPy and lupa; none of them ship in the executables.
 """
 from pathlib import Path
+import re
 import struct
 import tempfile
 import xml.etree.ElementTree as ET
@@ -29,7 +30,7 @@ SETUP_EFFECTS = [
     ('ward', '45'), ('attack', '35'), ('order', '50'), ('growth', '500'),
 ]
 VIEWS = [
-    ('总览', '总览'), ('内政', '内政与经济'), ('军队', '军队与将领'),
+    ('总览', '总览'), ('阵营专属', '阵营专属 · 蛆虫军团'), ('内政', '内政与经济'), ('军队', '军队与将领'),
     ('战斗', '手动战斗加成'), ('battle_ward', '手动战斗 · 护盾与属性'), ('精英', '精英部队招募'),
     ('神器', '全派系紫装与神器'), ('anc_search', '神器跨派系与词条搜索'), ('search', '跨页名称与说明搜索'),
     ('preset', '预设改动预览'), ('sheet', '正在生效与全关'), ('collapsed', '收起为侧栏'),
@@ -49,7 +50,8 @@ def load_game_icons(wanted):
             _ICON_CACHE[key] = None
         return _ICON_CACHE
     from compression import zstd
-    for pack_path in sorted(data_dir.glob('*ui*.pack')):
+    ui_pack_re = re.compile(r'ui\d*(?:_[a-z0-9]+)?\.pack', re.I)
+    for pack_path in sorted(p for p in data_dir.iterdir() if p.is_file() and ui_pack_re.fullmatch(p.name)):
         if not missing:
             break
         try:
@@ -75,7 +77,7 @@ def load_game_icons(wanted):
                         _ICON_CACHE[name] = zstd.decompress(raw[4:]) if compressed else raw
                         missing.discard(name)
                     offset += size
-        except OSError:
+        except (OSError, struct.error, ValueError, zstd.ZstdError):
             continue
     for key in missing:
         _ICON_CACHE[key] = None
@@ -174,6 +176,14 @@ def snapshot(lua_code, templates, view, env, effects=True, bundle_keys=()):
         if target and content:
             dy = max(0, (target.y - content.y) - int(round(32 * env['ui_scale'])))
             content.MoveTo(content, content.x, content.y - dy)
+    elif view in ('阵营专属', 'faction_perks', 'faction_mechanics') and api.faction_actions:
+        rt.execute((ROOT.parent / 'tests/faction_mock.lua').read_text(encoding='utf-8'))
+        g.regiment_group_keys = rt.table_from([u.native_key for u in api.strategic.units.values()])
+        g.mock_tamurkhan(api.strategic, 1)
+        api.start()
+        api.click('tab_阵营专属')
+        if view != '阵营专属':
+            api.click('fac_filter_4' if view == 'faction_perks' else 'fac_filter_3')
     elif view == '精英':
         api.click('tab_精英')
         api.click('native_toggle')

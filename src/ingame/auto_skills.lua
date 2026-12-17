@@ -94,14 +94,17 @@ local function create_auto_skills(env)
         local count = ask(cqi, 'SkillList.Size')
         if type(count) ~= 'number' then return nil end
         local found, statuses, choices, skipped = {}, {}, exclusive[subtype] or {}, 0
-        local ranks, available = {}, {}
+        local ranks, available, locked_by_skill = {}, {}, {}
         for i = 0, count - 1 do
             local path = 'SkillList.At(' .. i .. ')'
             local status = ask(cqi, path .. '.Status')
             local key, level
             if route or status == 'active' then
                 key, level = ask(cqi, path .. '.Key'), ask(cqi, path .. '.Level')
-                if route and key then ranks[key] = math.max(ranks[key] or 0, tonumber(level) or 0) end
+                if route and key then
+                    ranks[key] = math.max(ranks[key] or 0, tonumber(level) or 0)
+                    if status == 'locked_by_skill' then locked_by_skill[key] = true end
+                end
             end
             if status == 'active' then
                 local levels = ask(cqi, path .. '.TotalLevels')
@@ -129,7 +132,7 @@ local function create_auto_skills(env)
             for _, key in ipairs(route.keys) do
                 -- Each priority buys its first rank. Other variants of the same
                 -- subtype can lack a node entirely; never reserve points for it.
-                if ranks[key] == 0 and not choices[key] then
+                if ranks[key] == 0 and not choices[key] and not refused[key] and not locked_by_skill[key] then
                     if available[key] then return {available[key]}, statuses, skipped end
                     if route.policy == 'wait' then return {}, statuses, skipped, key end
                 end
@@ -367,31 +370,34 @@ local function create_auto_skills(env)
     local function observe(j)
         local ch = cm:get_character_by_cqi(j.cqi)
         if not ch or ch:is_null_interface() or ch:faction():name() ~= j.owner or env.faction():name() ~= j.owner
-            or ch:character_subtype_key() ~= j.subtype or (exclusive[j.subtype] or {})[j.key]
-            or ask(j.cqi, 'HasUncommitedSkills') ~= false then return end
+            or ch:character_subtype_key() ~= j.subtype then return nil, 'character changed' end
+        if (exclusive[j.subtype] or {})[j.key] then return nil, 'exclusive skill' end
+        if ask(j.cqi, 'HasUncommitedSkills') ~= false then return nil, 'skill selection pending or unreadable' end
         -- SkillList may reorder after learning. Do not trust a stale index.
         if not j.path or ask(j.cqi, j.path .. '.Key') ~= j.key then
             local count = ask(j.cqi, 'SkillList.Size')
-            if not whole(count) then return end
+            if not whole(count) then return nil, 'tree unavailable' end
             local found
             for i = 0, count - 1 do
                 local path = 'SkillList.At(' .. i .. ')'
                 if ask(j.cqi, path .. '.Key') == j.key then
-                    if found then return end
+                    if found then return nil, 'ambiguous key' end
                     found = path
                 end
             end
-            if not found then return end
+            if not found then return nil, 'missing key' end
             j.path = found
         end
         if ask(j.cqi, j.path .. '.IsBackgroundSkill') ~= false
-            or ask(j.cqi, j.path .. '.TotalLevels') ~= j.total then return end
+            or ask(j.cqi, j.path .. '.TotalLevels') ~= j.total then return nil, 'skill definition changed' end
         local lv, pts = ask(j.cqi, j.path .. '.Level'), ask(j.cqi, 'SkillPointsAvailable')
-        if whole(lv) and whole(pts) then return ch, lv, pts end
+        if whole(lv) and lv <= j.total and whole(pts) then return ch, lv, pts end
+        return nil, 'invalid level/points ' .. tostring(lv) .. '/' .. tostring(pts)
     end
     local function warn(j, reason)
         log('skill adjustment stopped: character ' .. j.cqi .. ' ' .. j.key .. ' original level ' .. j.lv
-            .. ' points ' .. j.points .. ' phase ' .. j.phase .. ': ' .. reason)
+            .. ' points ' .. j.points .. ' phase ' .. j.phase .. ' observed ' .. (j.observed or 'unknown')
+            .. ' incoming ' .. (j.incoming or 0) .. ': ' .. reason)
         env.message(reason .. '，请核对角色技能和点数，详见 wh3pt_skills.log', true)
     end
     local function finish_adjustment(j, problem)
@@ -443,10 +449,17 @@ local function create_auto_skills(env)
             -- buying the next. Check both separately before taking them off.
             free_level(j, ch, 'primed')
         else
-            free_level(j, ch, 'added')
+            -- Use the campaign manager's explicit ignore_skill_points flag.
+            -- The details API has no such flag. Do not replay on a timeout.
+            later(j, 'added')
+            local ok, result = pcall(cm.add_skill, cm, ch, j.key, true, true)
+            if not ok or result == false then
+                log('free add_skill: character ' .. j.cqi .. ' ' .. j.key .. ': ' .. tostring(result))
+            end
         end
     end
     local function rollback_bonus(j)
+        j.rollback_attempted = true
         later(j, 'rollback')
         local ok, result = pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
         -- A definitive refusal permits one more compensation check in this
@@ -455,6 +468,7 @@ local function create_auto_skills(env)
     end
     advance = function(j)
         local ch, lv, pts = observe(j)
+        j.observed = ch and ('level ' .. lv .. ' points ' .. pts) or lv
         j.tries = j.tries - 1
         if not ch then
             if j.tries > 0 then return later(j) end
@@ -471,6 +485,17 @@ local function create_auto_skills(env)
             if j.retry_rollback and j.rank and ch:rank() == j.rank and lv == j.lv+1 and pts == j.temporary_points then
                 j.retried = true
                 return rollback_bonus(j)
+            end
+            -- A saved record has no proof that a higher level is still
+            -- temporary. Keep the player's current build and retire the lock.
+            -- Never infer an outstanding bonus from an old point balance.
+            if lv > j.lv and (j.loaded or j.mode == 'grant' and not j.rollback_attempted) then
+                log('skill recovery: character ' .. j.cqi .. ' ' .. j.key .. ' kept level ' .. lv
+                    .. ' points ' .. pts .. ', released without refund')
+                j.auto = false
+                finish_adjustment(j)
+                if not j.target then env.message('已保留角色现有技能，解除待核对状态，未追补旧点数') end
+                return
             end
             return park(j)
         elseif j.phase == 'removed' and lv == j.lv-1 then
@@ -542,7 +567,7 @@ local function create_auto_skills(env)
     local function launch(ch, tree, j, mode, count, auto, target)
         local cd = ch:character_details()
         assert(cd and (not cd.is_null_interface or not cd:is_null_interface()) and cm.remove_skill_point
-            and cm.character_details_add_skill_point and (mode == 'grant' or cm.add_skill), '无法使用技能点调整接口')
+            and cm.character_details_add_skill_point and cm.add_skill, '无法使用技能点调整接口')
         local cqi = ch:cqi()
         j.cqi, j.owner, j.subtype = cqi, ch:faction():name(), ch:character_subtype_key()
         j.rank, j.mode, j.auto, j.target = ch.rank and ch:rank(), mode, auto, target
@@ -656,7 +681,7 @@ local function create_auto_skills(env)
             local cqi, subtype, key, lv, total, pts = line:match('^(%d+)|([^|]+)|([^|]+)|(%d+)|(%d+)|(%d+)$')
             if cqi and tonumber(lv) <= tonumber(total) and tonumber(total) > 0 then
                 adjusting[tonumber(cqi)] = {cqi=tonumber(cqi), owner=owner, subtype=subtype, key=key,
-                    lv=tonumber(lv), total=tonumber(total), points=tonumber(pts), parked=true}
+                    lv=tonumber(lv), total=tonumber(total), points=tonumber(pts), parked=true, loaded=true}
             end
         end
         recover_adjustments()
@@ -665,7 +690,9 @@ local function create_auto_skills(env)
     core:add_listener('wh3pt_auto_skills_turn', 'FactionTurnStart', true, function(c)
         env.guard(function()
             if cm.is_multiplayer and cm:is_multiplayer() then return end
-            if c:faction():name() == env.faction():name() then
+            local f = c:faction()
+            if f and (not f.is_null_interface or not f:is_null_interface())
+                and (not f.is_human or f:is_human()) and f:name() == env.faction():name() then
                 recover_adjustments()
                 api.soon(0.5)
             end

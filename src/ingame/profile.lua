@@ -56,12 +56,12 @@ local function create_profile(catalog, units, reserve_def, validate, belongs, ra
         -- Older profiles leave the current campaign's map preference alone.
         if fields.full_map then snap.full_map = flag('full_map') end
         snap.points_per_rank = validate(rank_def, fields.points_per_rank or 1)
-        snap.auto_upgrade_reserve = validate(reserve_def, fields.reserve)
-        snap.inputs.auto_upgrade = validate(reserve_def, fields['input.auto_upgrade'])
+        snap.auto_upgrade_reserve = validate(reserve_def, fields.reserve or reserve_def.default)
+        snap.inputs.auto_upgrade = validate(reserve_def, fields['input.auto_upgrade'] or fields.reserve or reserve_def.default)
         for _, def in ipairs(catalog) do
             local id, raw = def.id, fields['active.' .. def.id]
-            if raw ~= 'off' then snap.features[id] = validate(def, raw) end
-            if not def.toggle then snap.inputs[id] = validate(def, fields['input.' .. id]) end
+            if raw and raw ~= 'off' then snap.features[id] = validate(def, raw) end
+            if not def.toggle then snap.inputs[id] = validate(def, fields['input.' .. id] or def.default) end
         end
         assert(not (snap.features.healing and snap.features.revive), '两种回血能力不能同时开启')
         local all = flag('own_all')

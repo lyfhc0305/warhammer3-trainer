@@ -17,7 +17,7 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.37.1'
+VERSION = '2.40.0'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
 ROOT = Path(__file__).parent
@@ -219,7 +219,10 @@ def sha(data):
 
 
 def game_path(path):
-    path = Path(path).absolute()
+    text = str(path or '').strip().strip('"').strip("'")
+    if not text:
+        raise ValueError('请选择包含 Warhammer3.exe 和 data/db.pack 的游戏目录')
+    path = Path(text).absolute()
     if path.name.lower() == 'data' and (path.parent / 'Warhammer3.exe').is_file():
         path = path.parent
     if not (path / 'Warhammer3.exe').is_file() or not (path / 'data/db.pack').is_file():
@@ -319,6 +322,10 @@ def _registry_candidates():
     return direct, steam_roots
 
 
+def user_data_dir():
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'WH3PersonalTrainer'
+
+
 def discover_game(default='', roots=None):
     """Locate Total War: WARHAMMER III across Registry, Steam libraries, and drives."""
     seen_libs = set()
@@ -339,8 +346,15 @@ def discover_game(default='', roots=None):
                 return hit
             enqueue_lib(r)
     else:
+        saved_game = None
+        try:
+            saved_file = user_data_dir() / 'settings.json'
+            if saved_file.is_file():
+                saved_game = json.loads(saved_file.read_text(encoding='utf-8')).get('game_path')
+        except (OSError, ValueError):
+            saved_game = None
         direct_hits, reg_steam_roots = _registry_candidates()
-        for cand in direct_hits + ([default] if default else []):
+        for cand in ([saved_game] if saved_game else []) + direct_hits + ([default] if default else []):
             hit = _valid_game_dir(cand)
             if hit:
                 return hit
@@ -352,6 +366,13 @@ def discover_game(default='', roots=None):
                 enqueue_lib(p_def.parent.parent.parent)
         for code in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
             drive = f'{code}:\\'
+            if os.name == 'nt':
+                try:
+                    import ctypes
+                    if ctypes.windll.kernel32.GetDriveTypeW(drive) != 3:
+                        continue
+                except (AttributeError, OSError):
+                    pass
             if not os.path.exists(drive):
                 continue
             for rel in ('SteamLibrary', 'Steam', 'Program Files (x86)\\Steam', 'Program Files\\Steam', 'Games\\Steam'):
@@ -509,21 +530,9 @@ def build(game, options, workshop=None, local_dir=None):
             if name in files and files[name] != data:
                 raise ValueError('所选 Mod 包含冲突文件：' + name)
             files[name] = data
-    # Merge handicap rows by their actual composite key. Reject conflicting presets.
-    handicap = 'campaign_difficulty_handicap_effects_tables'
-    merged, handicap_version = {}, 0
-    for name in list(files):
-        if name.startswith('db\\' + handicap + '\\'):
-            handicap_version, rows = decode(handicap, files.pop(name))
-            for row in rows:
-                key = tuple((k, v) for k, v in sorted(row.items()) if k != 'effect_value')
-                if key in merged and merged[key]['effect_value'] != row['effect_value']:
-                    raise ValueError('效果数值冲突，请只保留一种强度：' + row['effect'])
-                merged[key] = row
-    if merged:
-        files['db\\' + handicap + '\\zz_wh3_personal_trainer'] = encode(handicap, handicap_version, list(merged.values()))
     if not files:
         raise ValueError('请至少选择一项功能；停用全部功能请使用“卸载本修改器”')
+    handicap = 'campaign_difficulty_handicap_effects_tables'
     tables = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     base = read_pack(game / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in tables)
     versions = {}
@@ -558,18 +567,31 @@ def build(game, options, workshop=None, local_dir=None):
                 warnings.append(f'{table} v{current} 已移除旧字段：' + '、'.join(sorted(removed)))
         files[name] = encode(table, current, rows)
         decode(table, files[name])
+    # Merge handicap rows by their actual composite key after migration. Reject conflicting presets.
+    merged, handicap_version = {}, versions.get(handicap, 0)
+    for name in list(files):
+        if name.startswith('db\\' + handicap + '\\'):
+            handicap_version, rows = decode(handicap, files.pop(name))
+            for row in rows:
+                key = tuple((k, v) for k, v in sorted(row.items()) if k != 'effect_value')
+                if key in merged and merged[key]['effect_value'] != row['effect_value']:
+                    raise ValueError('效果数值冲突，请只保留一种强度：' + row['effect'])
+                merged[key] = row
+    if merged:
+        files['db\\' + handicap + '\\zz_wh3_personal_trainer'] = encode(handicap, handicap_version, list(merged.values()))
     # Detect cross-pack DB key collisions, including differently named preset files.
     table_keys = {}
     for name, data in files.items():
         if not name.startswith('db\\'):
             continue
         table = name.split('\\')[1]
-        _, rows = decode(table, data)
+        ver, rows = decode(table, data)
         if table == handicap:
             continue
+        key_cols = [f['name'] for f in SCHEMA[table][str(ver)] if f.get('is_key')]
         for row in rows:
-            identity = row.get('key', row.get('id'))
-            if identity is not None:
+            identity = tuple(row[k] for k in key_cols) if key_cols else row.get('key', row.get('id'))
+            if identity is not None and identity != ():
                 key = (table, identity)
                 if key in table_keys:
                     raise ValueError('重复的预设数据，请只选择一种：' + table + '/' + str(identity))
@@ -586,13 +608,21 @@ def build(game, options, workshop=None, local_dir=None):
 
 
 def atomic_write(path, data):
+    import time
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix='.wh3-trainer-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as f:
             f.write(data); f.flush(); os.fsync(f.fileno())
-        os.replace(temp, path)
+        for attempt in range(5):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
@@ -601,19 +631,46 @@ def atomic_write(path, data):
 def running():
     if os.name != 'nt':
         return False
-    result = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq Warhammer3.exe', '/FO', 'CSV', '/NH'],
-                            capture_output=True, creationflags=0x08000000, check=True)
-    return b'warhammer3.exe' in result.stdout.lower()
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_void_p),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', ctypes.c_long),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if snap == ctypes.c_void_p(-1).value:
+        return False
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return False
+        while True:
+            if entry.szExeFile.lower() == 'warhammer3.exe':
+                return True
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                break
+        return False
+    finally:
+        kernel32.CloseHandle(snap)
 
 
 def owned(path):
     entries = read_pack(path, lambda n: n == MARKER_FILE)
     if entries.get(MARKER_FILE) not in (MARKER, b'WH3-PERSONAL-TRAINER-v1'):
         raise ValueError('目标同名文件不属于本修改器，已拒绝覆盖或删除')
-
-
-def user_data_dir():
-    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'WH3PersonalTrainer'
 
 
 def pack_target(game):

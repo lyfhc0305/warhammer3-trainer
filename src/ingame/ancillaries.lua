@@ -27,6 +27,13 @@ local function create_ancillaries(env)
         if not ch or (ch.is_null_interface and ch:is_null_interface()) then return false end
         if not ch.faction or ch:faction():is_null_interface() or ch:faction():name() ~= fname then return false end
         if ch.is_wounded and ch:is_wounded() then return false end
+        if ch.has_military_force and ch:has_military_force() then
+            local mf = ch:military_force()
+            if mf and (not mf.is_null_interface or not mf:is_null_interface())
+                and mf.is_armed_citizenry and mf:is_armed_citizenry() then
+                return false
+            end
+        end
         return true
     end
 
@@ -164,7 +171,13 @@ local function create_ancillaries(env)
         set_busy(true)
         env.callback(function()
             if token ~= generation then return end
-            local f_now = env.faction()
+            local ok_f, f_now = pcall(env.faction)
+            if not ok_f then
+                set_busy(false)
+                env.guard(function() error(f_now) end)
+                env.render()
+                return
+            end
             local after = f_now.num_ancillaries_owned and (f_now:num_ancillaries_owned(key) or 0) or nil
             if use_char and before ~= nil and after <= before and cm.add_ancillary_to_faction then
                 note('character equip rejected for ' .. key .. ', falling back to faction pool')
@@ -178,6 +191,9 @@ local function create_ancillaries(env)
                             local after_pool = f_fb.num_ancillaries_owned and (f_fb:num_ancillaries_owned(key) or 0) or nil
                             note('fallback readback ' .. key .. ': ' .. tostring(before) .. ' -> ' .. tostring(after_pool))
                             if before ~= nil and after_pool <= before then
+                                if key == def.id and before >= 1 then
+                                    error('神器发放未生效（已拥有此唯一物品）：' .. name)
+                                end
                                 error('神器发放未生效：' .. name)
                             end
                             env.message('当前角色无法直接穿戴，已发入派系装备库：' .. name)
@@ -193,6 +209,9 @@ local function create_ancillaries(env)
             env.guard(function()
                 note('readback ' .. key .. ': ' .. tostring(before) .. ' -> ' .. tostring(after))
                 if before ~= nil and after <= before then
+                    if key == def.id and before >= 1 then
+                        error('神器发放未生效（已拥有此唯一物品）：' .. name)
+                    end
                     error('神器发放未生效：' .. name)
                 end
                 if use_char then

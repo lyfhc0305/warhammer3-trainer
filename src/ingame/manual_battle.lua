@@ -23,6 +23,7 @@ local function create_manual_battle(env)
     function api.cleanup(force)
         if not force and not dirty then return false end
         core:svr_save_bool('wh3pt_magic_pending', false)
+        core:svr_save_bool('wh3pt_quick_enabled', false)
         local name = env.faction():name()
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then cm:remove_effect_bundle('wh3pt_' .. def.id, name) end
@@ -30,7 +31,7 @@ local function create_manual_battle(env)
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then assert(not env.read_model(def), '战后加成未撤除：' .. def.label) end
         end
-        if dirty and not force and env.buffs then env.buffs().collect() end
+        if env.buffs then env.buffs().collect() end
         dirty = false
         return true
     end
@@ -59,6 +60,10 @@ local function create_manual_battle(env)
                 if def.manual_battle then
                     local active, value = api.read(def)
                     if def.id == 'revive' and active then settings.revive = value end
+                    if def.id == 'army_refresh' and active then
+                        settings.quick = true
+                        settings.fixed = def.charge_by_faction[f:name()] ~= nil
+                    end
                     if def.id == 'vigour' then settings.vigour = active end
                     if def.battle_setting then
                         settings[def.battle_setting] = active
@@ -73,6 +78,8 @@ local function create_manual_battle(env)
             core:svr_save_string('wh3pt_magic_owner', f:name())
             core:svr_save_bool('wh3pt_magic_enabled', settings.magic)
             core:svr_save_bool('wh3pt_cooldown_enabled', settings.cooldown)
+            core:svr_save_bool('wh3pt_quick_enabled', settings.quick == true)
+            core:svr_save_bool('wh3pt_quick_fixed', settings.fixed == true)
             core:svr_save_bool('wh3pt_silence_enabled', settings.silence)
             core:svr_save_bool('wh3pt_general_enabled', settings.general)
             core:svr_save_bool('wh3pt_vigour_enabled', settings.vigour)
@@ -82,7 +89,11 @@ local function create_manual_battle(env)
             core:svr_save_bool('wh3pt_magic_pending', true)
             return count
         end)
-        if not ok then api.cleanup(true); error(result) end
+        if not ok then
+            core:svr_save_bool('wh3pt_buff_changed', false)
+            api.cleanup(true)
+            error(result)
+        end
         log('manual battle: applied ' .. result .. ' modifiers')
     end
     function api.start()

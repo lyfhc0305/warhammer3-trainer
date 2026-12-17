@@ -774,6 +774,66 @@
       }
     ]
   },
+  "army_special_abilities_for_faction_junctions_tables": {
+    "1": [
+      {
+        "name": "army_special_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "faction",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "is_hidden_in_ui",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "0": [
+      {
+        "name": "army_special_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "faction",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "army_special_abilities_tables": {
+    "2": [
+      {
+        "name": "army_special_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "unit_special_ability",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unique_id",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "enables_siege_assault",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ]
+  },
   "banners_tables": {
     "1": [
       {
@@ -786,6 +846,49 @@
         "name": "effect_bundle",
         "type": "StringU8",
         "default": null
+      }
+    ]
+  },
+  "battle_currency_army_special_abilities_cost_values_tables": {
+    "0": [
+      {
+        "name": "cost_value",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "currency_type",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "item_type",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "battle_currency_modifiers_to_army_special_abilities_tables": {
+    "0": [
+      {
+        "name": "currency_type",
+        "type": "OptionalStringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "item_type",
+        "type": "OptionalStringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "modifier_type",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -3758,6 +3861,28 @@
       },
       {
         "name": "building_chain",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "effect_bonus_value_military_force_ability_junctions_tables": {
+    "0": [
+      {
+        "name": "bonus_value_id",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "effect",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "force_ability",
         "type": "StringU8",
         "default": null,
         "is_key": true
@@ -10326,6 +10451,31 @@
       }
     ]
   },
+  "reign_of_chaos_tables": {
+    "3": [
+      {
+        "name": "key",
+        "type": "I64",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "army_special_ability",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "god_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "tier",
+        "type": "I64",
+        "default": "0"
+      }
+    ]
+  },
   "ritual_payload_ancillaries_tables": {
     "0": [
       {
@@ -12776,6 +12926,38 @@
         "name": "phase_audio",
         "type": "OptionalStringU8",
         "default": null
+      }
+    ]
+  },
+  "special_ability_to_auto_deactivate_flags_tables": {
+    "0": [
+      {
+        "name": "deactivate_flag",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "special_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "special_ability_to_invalid_target_flags_tables": {
+    "0": [
+      {
+        "name": "invalid_target",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "special_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
       }
     ]
   },

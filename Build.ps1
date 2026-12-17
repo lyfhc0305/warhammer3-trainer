@@ -15,7 +15,7 @@ $info = $source | ConvertFrom-Json
 
 python -m unittest discover -s tests -t .
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
-python src/build_ingame.py
+python src/build_ingame.py --reference-dir "$reference" --no-workshop --no-previews
 if ($LASTEXITCODE -ne 0) { throw 'In-game pack build failed' }
 $bundle = Join-Path $run 'zz_wh3_personal_trainer.pack'
 Copy-Item -LiteralPath 'output/ingame/zz_wh3_personal_trainer.pack' -Destination $bundle
