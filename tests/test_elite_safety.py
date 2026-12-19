@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests import GAME, requires_game
+from tests import GAME, link_stock_db, requires_game
 from tests.test_elite_preload import MODEL, ENABLE, db, unit
 from database import decode, encode
 import elite_preload as preload
@@ -76,7 +76,7 @@ class EliteSafetyTests(unittest.TestCase):
         self.data = self.game / 'data'
         self.data.mkdir(parents=True)
         (self.game / 'Warhammer3.exe').touch()
-        shutil.copyfile(self.db, self.data / 'db.pack')
+        link_stock_db(self.data / 'db.pack', self.db)
         self.mod = self.data / 'fixture.pack'
         self.target = self.data / preload.NAME
         self.order = self.game / 'used_mods.txt'

@@ -698,8 +698,14 @@ local function create_auto_skills(env)
         end
         recover_adjustments()
     end
+    local function is_human_faction(f)
+        return f and (not f.is_null_interface or not f:is_null_interface())
+            and (not f.is_human or f:is_human())
+    end
     core:remove_listener('wh3pt_auto_skills_turn')
-    core:add_listener('wh3pt_auto_skills_turn', 'FactionTurnStart', true, function(c)
+    core:add_listener('wh3pt_auto_skills_turn', 'FactionTurnStart', function(c)
+        return not (cm.is_multiplayer and cm:is_multiplayer()) and is_human_faction(c:faction())
+    end, function(c)
         env.guard(function()
             if cm.is_multiplayer and cm:is_multiplayer() then return end
             local f = c:faction()
@@ -711,7 +717,11 @@ local function create_auto_skills(env)
         end)
     end, true)
     core:remove_listener('wh3pt_auto_skills_rank')
-    core:add_listener('wh3pt_auto_skills_rank', 'CharacterRankUp', true, function(c)
+    core:add_listener('wh3pt_auto_skills_rank', 'CharacterRankUp', function(c)
+        if cm.is_multiplayer and cm:is_multiplayer() then return false end
+        local ch = c:character()
+        return ch and not ch:is_null_interface() and is_human_faction(ch:faction())
+    end, function(c)
         env.guard(function()
             if cm.is_multiplayer and cm:is_multiplayer() then return end
             local ch, owner = c:character(), env.faction():name()
@@ -727,7 +737,11 @@ local function create_auto_skills(env)
         end)
     end, true)
     core:remove_listener('wh3pt_full_skill_tree')
-    core:add_listener('wh3pt_full_skill_tree', 'CharacterSkillPointAllocated', true, function(c)
+    core:add_listener('wh3pt_full_skill_tree', 'CharacterSkillPointAllocated', function(c)
+        if cm.is_multiplayer and cm:is_multiplayer() then return false end
+        local ch = c:character()
+        return ch and not ch:is_null_interface() and is_human_faction(ch:faction())
+    end, function(c)
         env.guard(function()
             if cm.is_multiplayer and cm:is_multiplayer() then return end
             local ch = c:character()

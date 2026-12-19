@@ -76,9 +76,9 @@ end
 core={}
 function core:remove_listener(k) listeners[k]=nil end
 function core:add_listener(k,event,cond,fn,persistent)
-    assert(cond==true and persistent==true); listeners[k]={event=event,fn=fn}
+    assert((cond==true or type(cond)=='function') and persistent==true); listeners[k]={event=event,cond=cond,fn=fn}
 end
-function fire(event,ctx) for _,l in pairs(listeners) do if l.event==event then l.fn(ctx) end end end
+function fire(event,ctx) for _,l in pairs(listeners) do if l.event==event and (l.cond==true or l.cond(ctx)) then l.fn(ctx) end end end
 function rank_up(cqi,gained)
     if not gained then chars[cqi].rank=(chars[cqi].rank or 1)+1; gained=1 end
     fire('CharacterRankUp',{character=function() return interface(chars[cqi]) end,ranks_gained=function() return gained end})

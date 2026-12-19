@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tests import ROOT, requires_game, test_ingame
+from tests import ROOT, default_ingame, default_ingame_files, requires_game, test_ingame
 from tests.pack_sources import source_files
 from build_ingame import build_ingame
 from database import decode
@@ -29,12 +29,9 @@ HUMAN = {f: race for _, f, race, _ in STARTS}
 class FactionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        payload, cls.report = build_ingame()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'faction.pack'
-            path.write_bytes(payload)
-            cls.files = read_pack(path)
-            cls.sources = source_files(cls.files, cls.report)
+        _, cls.report = default_ingame()
+        cls.files = default_ingame_files()
+        cls.sources = source_files(cls.files, cls.report)
 
     def setUp(self):
         self.panel = test_ingame.InGameTests()

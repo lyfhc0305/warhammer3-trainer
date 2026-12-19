@@ -62,6 +62,18 @@ local function create_gear_scan(env)
             if manual then env.message('战役装备数据尚未就绪，请稍后重扫',true) end
             return
         end
+        if not manual and stamp and io and io.open then
+            local expected='WH3PT-GEAR-1\t'..env.game..'\t'..stamp
+            local ok_f,f=pcall(io.open,'wh3pt_gear_scan.txt','rb')
+            if ok_f and f then
+                local ok_r,head=pcall(function() return f:read(128) end)
+                pcall(function() f:close() end)
+                if ok_r and type(head)=='string' and (sub(head,1,#expected+1)==expected..'\n' or sub(head,1,#expected+2)==expected..'\r\n') then
+                    M.gear_scan_status='本配置已扫描，可在 F9 神器页点击「重扫装备」更新'
+                    return
+                end
+            end
+        end
         M.gear_scanning=true
         local size,mode,keys,pos,seen,lines,count=nil,nil,nil,0,{},{},0
         local function finish(text,failed)
@@ -81,7 +93,7 @@ local function create_gear_scan(env)
             end
             local host,path
             if mode then host,path=query(mode) end
-            for i=pos,math.min(size,pos+48)-1 do
+            for i=pos,math.min(size,pos+40)-1 do
                 local rec
                 if mode then rec=field(host,path..'.At('..i..')')
                 else rec=cco('CcoAncillaryRecord',keys[i+1]) end
@@ -93,38 +105,39 @@ local function create_gear_scan(env)
                     local name=clean(field(rec,'OnscreenName'),800)
                     local tier=clean(field(rec,'RarityState'),80)
                     local category=clean(field(rec,'CategoryContext.Category'),120)
-                    local slot=clean(field(rec,'SubcategoryContext.Subcategory'),120)
-                    local effects=clean(field(rec,'EffectList.JoinString(EffectKey,",")'),2000)
-                    local skills=clean(field(rec,'EffectList.Filter(IsContextValid(AbilityContext)).JoinString(AbilityContext.Key,",")'),1000)
-                    local set=''
-                    if field(rec,'IsContextValid(AncillarySetContext)') then
-                        set=clean(field(rec,'AncillarySetContext.Key'),240)
-                    end
-                    lines[#lines+1]=table.concat({key,name,tier,score and tostring(score) or '',category,slot,effects,skills,set},'\t')
+                    lines[#lines+1]=table.concat({key,name,tier,score and tostring(score) or '',category,'','','',''},'\t')
                     count=count+1
                 end
                 pos=pos+1
             end
-            if pos<size then env.callback(run,0.05); return end
+            if pos<size then env.callback(run,0.15); return end
             assert(seen[env.seed] and source()==stamp and count>0)
             lines[#lines+1]='END\t'..count
             local data=table.concat(lines,'\n')..'\n'
             assert(#data<=16000000)
-            local file=assert(io.open('wh3pt_gear_scan.txt','w'))
+            local file=assert(io.open('wh3pt_gear_scan.txt','wb'))
             local ok,written,why=pcall(function() return file:write(data) end)
             local closed,err=file:close()
             assert(ok and (written or not why) and (closed or not err))
-            finish('已扫描 '..count..' 条原始记录，退出游戏后打开「Mod 预加载」核对补全',false)
+            local msg='已扫描 '..count..' 条原始记录，退出游戏后打开「Mod 预加载」核对补全'
+            if not stamp then
+                if M.gear_missing_reason=='pack_not_enabled' then
+                    msg='已扫描 '..count..' 条原始记录；检测到预加载包未启用，退出后在启动器勾选 wh3pt_mod_elites.pack 即可生效'
+                elseif M.gear_missing_reason=='no_gear_option' then
+                    msg='已扫描 '..count..' 条原始记录；当前预加载包未勾选装备，退出后打开「Mod 预加载」勾选装备并刷新'
+                end
+            end
+            finish(msg,false)
         end
         run=function()
-            if cm:is_multiplayer() then return end
+            if cm:is_multiplayer() then M.gear_scanning=false; return end
             local ok,err=pcall(batch)
             if not ok then
                 (ModLog or out)('[WH3PT] gear scan: '..tostring(err))
                 finish('装备扫描未完成，请重扫或检查游戏目录写入权限',true)
             end
         end
-        env.callback(run,manual and 0.05 or 3)
+        env.callback(run,manual and 0.05 or 5)
     end
     return api
 end

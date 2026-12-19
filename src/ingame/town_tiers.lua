@@ -6,7 +6,7 @@ local function create_town_tiers(env)
     local reason = expansion and 'wh3pt_slots_locked' or 'wh3pt_town_locked'
     local installed = data.installed == true
     local owner, enabled, ready, applied = nil, false, false, {}
-    local custom, all, missing = {}, {}, {}
+    local custom, all, missing, pending_regions = {}, {}, {}, {}
     for _, group in pairs(data.locks) do
         for _, key in ipairs(group) do
             if not custom[key] then
@@ -101,14 +101,14 @@ local function create_town_tiers(env)
         enabled = want
     end
     function api.reset()
-        ready, enabled = false, false
+        ready, enabled, pending_regions = false, false, {}
         local previous = owner
         owner = cm:get_local_faction_name(true)
         local f = cm:get_faction(owner)
         assert(local_player(f), '仅支持当前单人战役玩家')
         assert(cm.add_event_restricted_building_record_for_faction,
             '当前游戏缺少建筑限制接口')
-        local factions, failure = cm:model():world():faction_list(), nil
+        local failure
         local function protect(fn, ...)
             local ok, err = pcall(fn, ...)
             if not ok then failure = failure or err end
@@ -117,13 +117,8 @@ local function create_town_tiers(env)
             protect(restrict, previous, applied[previous].culture, false)
         end
         protect(apply, f, false)
-        for i = 0, factions:num_items() - 1 do
-            local other = factions:item_at(i)
-            if other and not other:is_null_interface() and other:name() ~= owner then
-                protect(apply, other, false)
-            end
-        end
-        -- A revived faction can appear in an event before the world list.
+        -- Defer AI locks until each faction's first turn or settlement transfer.
+        -- Dead or unspawned factions never accumulate restriction records at load.
         if not failure then
             for name, culture in pairs(missing) do protect(restrict, name, culture, false) end
         end
@@ -156,13 +151,30 @@ local function create_town_tiers(env)
         if cm:is_multiplayer() then return end
         if by_region then
             local key = c:region():name()
+            if target and not target:is_null_interface() and not target:is_human() then
+                pending_regions[key] = true
+            end
             local cb = env.callback or function(fn, delay) cm:callback(fn, delay) end
             cb(function()
-                env.guard(function() clear_ai_region(cm:get_region(key)) end)
+                env.guard(function()
+                    local reg = cm:get_region(key)
+                    local rf = reg and not reg:is_null_interface() and reg:owning_faction()
+                    if rf and not rf:is_null_interface() and not rf:is_human() then
+                        clear_ai_region(reg)
+                        pending_regions[key] = nil
+                    end
+                end)
             end, 0.2)
-        elseif not target:is_human() then
-            local regions = target:region_list()
-            for i = 0, regions:num_items() - 1 do clear_ai_region(regions:item_at(i)) end
+        elseif not target:is_human() and next(pending_regions) then
+            local tname = target:name()
+            for key in pairs(pending_regions) do
+                local reg = cm:get_region(key)
+                local rf = reg and not reg:is_null_interface() and reg:owning_faction()
+                if rf and not rf:is_null_interface() and not rf:is_human() and rf:name() == tname then
+                    clear_ai_region(reg)
+                    pending_regions[key] = nil
+                end
+            end
         end
     end
     -- Catch new and revived AI factions without touching any vanilla keys.
@@ -171,6 +183,19 @@ local function create_town_tiers(env)
         local by_region = event == 'RegionFactionChangeEvent'
         core:remove_listener(id)
         core:add_listener(id, event, true, function(c)
+            if not by_region and ready and owner and not cm:is_multiplayer()
+                and owner == cm:get_local_faction_name(true) then
+                local target = c:faction()
+                if target and not target:is_null_interface() then
+                    local tname = target:name()
+                    if tname ~= owner then
+                        local last = applied[tname]
+                        if last and last.allow == false and (not expansion or not next(pending_regions)) then
+                            return
+                        end
+                    end
+                end
+            end
             env.guard(function()
                 if cm:is_multiplayer() then return end
                 if owner ~= cm:get_local_faction_name(true) then env.faction() end

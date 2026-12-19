@@ -22,8 +22,7 @@ from localization import localize
 PANEL = r'script\campaign\mod\wh3pt_panel.lua'
 BATTLE = r'script\battle\mod\wh3pt_battle.lua'
 TITLES = dict(core='内置修改器', towns='小城五级', slots='城镇扩容', agents='削弱 AI 事务官')
-# A core-only revision must not invalidate existing town/slot markers.
-CORE_VERSION = '2.47.4-r2' if b.VERSION == '2.47.4' else b.VERSION
+CORE_VERSION = b.VERSION
 TOKEN = 'wh3pt_ws_' + b.VERSION.replace('.', '_')
 PROBE = """
     local function active(id)

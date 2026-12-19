@@ -668,12 +668,14 @@ local function create_campaign_ops(env)
     -- -----------------------------------------------------------------------
     -- Campaign Selection Listeners
     -- -----------------------------------------------------------------------
+    local sel_render = env.selection_render or env.render
     core:remove_listener('wh3pt_ops_settlement_select')
     core:add_listener('wh3pt_ops_settlement_select', 'SettlementSelected', true, function(c)
         if cm:is_multiplayer() then return end
         env.guard(function()
             local f = env.faction()
             local fname = f:name()
+            local prev_reg, prev_for = selected_region, selected_foreign_faction
             local reg = extract_region_from_event(c)
             if reg then
                 selected_region = reg:name()
@@ -683,15 +685,17 @@ local function create_campaign_ops(env)
                     selected_foreign_faction = owner:name()
                 end
             end
-            env.render()
+            if selected_region ~= prev_reg or selected_foreign_faction ~= prev_for or not reg then sel_render() end
         end)
     end, true)
 
     core:remove_listener('wh3pt_ops_settlement_deselect')
     core:add_listener('wh3pt_ops_settlement_deselect', 'SettlementDeselected', true, function()
         if cm:is_multiplayer() then return end
-        selected_region = nil
-        env.render()
+        if selected_region ~= nil then
+            selected_region = nil
+            sel_render()
+        end
     end, true)
 
     core:remove_listener('wh3pt_ops_char_select')
@@ -702,6 +706,7 @@ local function create_campaign_ops(env)
         env.guard(function()
             local f = env.faction()
             local fname = f:name()
+            local prev_reg, prev_for = selected_region, selected_foreign_faction
             selected_region = nil
             local ch = c:character()
             if ch and (not ch.is_null_interface or not ch:is_null_interface())
@@ -711,7 +716,7 @@ local function create_campaign_ops(env)
                     selected_foreign_faction = cf:name()
                 end
             end
-            env.render()
+            if selected_region ~= prev_reg or selected_foreign_faction ~= prev_for then sel_render() end
         end)
     end, true)
 

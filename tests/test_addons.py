@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from lupa.lua51 import LuaRuntime
-from tests import requires_game, ROOT, SRC, REFERENCE
+from tests import default_ingame_files, requires_game, ROOT, SRC, REFERENCE
 from build_ingame import build_ingame, rebuild_ui_only
 from database import decode, encode
 from pack_io import read_pack
@@ -408,7 +408,7 @@ class FriendlyFireTests(unittest.TestCase):
 class PanelStringCompatibilityTests(unittest.TestCase):
     @requires_game
     def test_ascii_dispatch_and_literal_search_with_standard_or_native_replacements(self):
-        files = unpack(build_ingame()[0])
+        files = default_ingame_files()
         panel = files['script\\campaign\\mod\\wh3pt_panel.lua'].decode('utf-8')
         for native_replacements in [False, True]:
             with self.subTest(native_replacements=native_replacements):

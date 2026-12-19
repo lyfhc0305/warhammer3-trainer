@@ -65,9 +65,18 @@ class Scan:
                     self.status = '未确认启用清单，已忽略首次战役扫描。'
                     return
                 captured = path.stat().st_mtime_ns
-                if (selection.chosen.stamp > captured or (game / 'data/db.pack').stat().st_mtime_ns > captured
+                list_fresh = selection.chosen.stamp <= captured
+                if not list_fresh and selection.chosen.packs:
+                    list_fresh = any(
+                        not o.error and o.stamp <= captured and o.packs == selection.chosen.packs
+                        for o in selection.orders
+                    )
+                if (not list_fresh or (game / 'data/db.pack').stat().st_mtime_ns > captured
                         or any(p.stat().st_mtime_ns > captured for p in selection.paths)):
-                    self.status = '启用清单或游戏文件晚于本次扫描，已忽略。请用当前方案进战役重扫。'
+                    if same and self.saved:
+                        self.status = '已沿用当前预加载包内的战役补全记录；如需更新请进战役重扫。'
+                    else:
+                        self.status = '启用清单或游戏文件晚于本次扫描，已忽略。请用当前方案进战役重扫。'
                     return
             rows = {}
             for line in lines[1:-1]:

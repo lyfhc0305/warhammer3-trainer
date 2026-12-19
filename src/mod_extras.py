@@ -249,6 +249,7 @@ def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, in
     observed, overrides = {}, set()
     if scan:
         base = {r['key'] for r in stock[ANC]}
+        base_cf = {k.casefold() for k in base}
         grouping = 'ancillary_uniqueness_groupings_tables'
         candidates = scan.candidates(extra[ANC], base, safe_text,
             lambda r: anc._rarity_of(r, stock[grouping], mod_groups=extra[grouping]))
@@ -259,7 +260,7 @@ def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, in
             if not anc._slot_of(row) or row['mp_exclusive'] or row['is_wife_ancillary']:
                 scan.unresolved.append(f'{key}  不支持的装备分类或专用记录')
                 continue
-            if key in base:
+            if key.casefold() in base_cf:
                 overrides.add(key)
                 sources[key] = origins[ANC][key]
             if key in sources:

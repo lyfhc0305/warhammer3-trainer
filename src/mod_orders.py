@@ -64,6 +64,7 @@ class Order:
     stamp: int
     count: int = 0
     error: str = ''
+    packs: tuple = ()
 
     @property
     def title(self):
@@ -79,7 +80,10 @@ class Order:
 
     @property
     def label(self):
-        date = datetime.fromtimestamp(self.stamp // 1_000_000_000).strftime('%Y-%m-%d %H:%M:%S') if self.stamp else ''
+        try:
+            date = datetime.fromtimestamp(self.stamp // 1_000_000_000).strftime('%Y-%m-%d %H:%M:%S') if self.stamp else ''
+        except (OSError, OverflowError, ValueError):
+            date = ''
         status = '读取失败' if self.error else f'启用 {self.count} 个'
         return f'{self.title}    {status}    {date}'
 
@@ -178,8 +182,11 @@ def choose(game, ca, ignore, manual=None):
             names, dirs, excluded = _parse(path, content)
             if path.name == 'user.script.txt' and not (names or dirs or excluded) and path != manual:
                 continue  # A graphics-only script is not a mod selection.
-            enabled = {Path(n).name.casefold() for n in names} - excluded - ignore - TRAINER_PACKS
-            order = Order(path, source, stamp, len(enabled))
+            skip = excluded | ignore | TRAINER_PACKS
+            ordered = tuple(dict.fromkeys(
+                Path(n).name.casefold() for n in names if Path(n).name.casefold() not in skip
+            ))
+            order = Order(path, source, stamp, len(ordered), packs=ordered)
             parsed[order] = (names, dirs, excluded)
         except (OSError, ValueError, RecursionError) as exc:
             parsed[Order(path, source, stamp, error=str(exc))] = ([], [], set())
@@ -194,7 +201,7 @@ def choose(game, ca, ignore, manual=None):
     legacy = next((o for o in orders if o.source == LEGACY), None)
     early = next((o for o in orders if o.source.startswith('TWMM/')), None)
     chosen, fallback = orders[0], ''
-    if legacy and early:
+    if legacy and early and (chosen in (legacy, early) or (not chosen.count and not chosen.error)):
         chosen, other = (early, legacy) if early.stamp >= legacy.stamp else (legacy, early)
         if not chosen.count and not chosen.error and other.count:
             fallback = f'{chosen.title}没有启用的第三方 Mod，已自动使用{other.title}。'

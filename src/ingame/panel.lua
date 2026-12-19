@@ -1154,12 +1154,12 @@ schedule_native_preseed = function(delay)
                 elite.registering, elite.checks = def, 0
             end
             elite.next_index = index + 1
-            schedule_native_preseed(0.2)
+            schedule_native_preseed(0.35)
             return
         end
         elite_trace('preseed: done')
         if views and views.ui.group == '阵营专属' then views.refresh() end
-    end, delay or 0.2)
+    end, delay or 0.35)
 end
 local function maybe_start_preseed()
     if elite.preseeding then return end
@@ -1787,6 +1787,36 @@ local function start()
     elite.load_catalog()
     M.gear_count = load_mod_catalog('gear',STRATEGIC.ancillaries)
     load_mod_catalog('buff',STRATEGIC.buffs)
+    M.gear_missing_reason = nil
+    if M.gear_count == nil then
+        local function has_manifest(key)
+            for _, host in ipairs({common or false, effect or false}) do
+                if host and host.get_localised_string then
+                    local ok, s = pcall(host.get_localised_string, key)
+                    if ok and type(s) == 'string' and s ~= '' and s ~= key then return true end
+                end
+            end
+            return false
+        end
+        if has_manifest('wh3pt_mod_elites_manifest') or has_manifest('wh3pt_mod_buff_manifest') then
+            M.gear_missing_reason = 'no_gear_option'
+        elseif io and io.open then
+            local ok_f, f = pcall(io.open, 'data/wh3pt_mod_elites.pack', 'rb')
+            if ok_f and f then
+                local ok_r, head = pcall(function() return f:read(4) end)
+                pcall(function() f:close() end)
+                if ok_r and head == 'PFH5' then
+                    M.gear_missing_reason = 'pack_not_enabled'
+                else
+                    M.gear_missing_reason = 'no_pack'
+                end
+            else
+                M.gear_missing_reason = 'no_pack'
+            end
+        else
+            M.gear_missing_reason = 'no_pack'
+        end
+    end
     extra.buffs = F.buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
     extra.faction = F.faction({data=STRATEGIC, model=M, faction=faction, setting=setting,
         resource=resource_interface, entries=pool_entries, owned=regiment_owned, paused=pre_battle_open,
@@ -1840,12 +1870,18 @@ local function start()
     local function current_char() return M.selected_cqi and cm:get_character_by_cqi(M.selected_cqi) or nil end
     -- Register selection tracking BEFORE create_teleport so in registration-ordered
     -- event dispatch, teleport's reselect(mover:cqi()) runs after clear_selection.
+    local function char_view_open()
+        local vui = views and views.ui
+        return vui and vui.visible and (vui.group == '军队' or vui.group == '神器'
+            or vui.group == '阵营专属' or vui.overlay == 'skill_template')
+    end
     core:remove_listener('wh3pt_char_select')
     core:add_listener('wh3pt_char_select', 'CharacterSelected', function(c)
         return c and c.character ~= nil
     end, function(c)
         guarded(function()
             faction()
+            local prev = M.selected_cqi
             local ch = c:character()
             if ch and not ch:is_null_interface() and ch.faction and not ch:faction():is_null_interface()
                 and ch:faction():name() == faction_name then
@@ -1853,7 +1889,7 @@ local function start()
             else
                 M.selected_cqi = nil
             end
-            views.refresh()
+            if M.selected_cqi ~= prev and char_view_open() then views.refresh() end
         end)
     end, true)
     -- lib_campaign_ui clears its selection on the same two events. CharacterDeselected
@@ -1863,8 +1899,11 @@ local function start()
         core:remove_listener(name)
         core:add_listener(name, event, true, function()
             guarded(function()
+                local prev = M.selected_cqi
                 M.selected_cqi = nil
-                views.refresh()
+                if prev ~= nil and char_view_open() and (event ~= 'SettlementSelected' or views.ui.group ~= '阵营专属') then
+                    views.refresh()
+                end
             end)
         end, true)
     end
@@ -1890,40 +1929,45 @@ local function start()
         skipped_towns=STRATEGIC.town_tiers.skipped,
         permits=extra.towns.permits, faction=faction, message=message,
         journal=file_journal, character=current_char, set_busy=function(flag) M.busy = flag end,
-        callback=player_callback, guard=guarded, render=function() views.refresh() end})
+        callback=player_callback, guard=guarded, render=function() views.refresh() end,
+        selection_render=function()
+            local vui = views and views.ui
+            if vui and vui.visible and (vui.group == '内政' or vui.group == '阵营专属') then views.refresh() end
+        end})
     core:remove_listener('wh3pt_unit_card_select')
     local saved_scale = cm:get_saved_value(PREFIX .. 'ui_scale')
     K.pref = 0
     for _, v in ipairs(K.UI_SCALE_STEPS) do
         if type(saved_scale) == 'number' and math.abs(saved_scale - v) < 0.001 then K.pref = v end
     end
+    local function event_owner(c)
+        if c.faction then
+            local f = c:faction()
+            if f and not f:is_null_interface() then return f:name() end
+        end
+        if c.performing_faction then
+            local f = c:performing_faction()
+            if f and not f:is_null_interface() then return f:name() end
+        end
+        if c.unit then
+            local u = c:unit()
+            if u and not u:is_null_interface() and u.faction then
+                local f = u:faction()
+                if f and not f:is_null_interface() then return f:name() end
+            end
+        end
+        if c.character then
+            local ch = c:character()
+            if ch and not ch:is_null_interface() and ch.faction then
+                local f = ch:faction()
+                if f and not f:is_null_interface() then return f:name() end
+            end
+        end
+        return nil
+    end
     local function context_belongs_to_player(c)
         if type(c) ~= 'table' and type(c) ~= 'userdata' then return true end
-        local ok, owner = pcall(function()
-            if c.faction then
-                local f = c:faction()
-                if f and not f:is_null_interface() then return f:name() end
-            end
-            if c.performing_faction then
-                local f = c:performing_faction()
-                if f and not f:is_null_interface() then return f:name() end
-            end
-            if c.unit then
-                local u = c:unit()
-                if u and not u:is_null_interface() and u.faction then
-                    local f = u:faction()
-                    if f and not f:is_null_interface() then return f:name() end
-                end
-            end
-            if c.character then
-                local ch = c:character()
-                if ch and not ch:is_null_interface() and ch.faction then
-                    local f = ch:faction()
-                    if f and not f:is_null_interface() then return f:name() end
-                end
-            end
-            return nil
-        end)
+        local ok, owner = pcall(event_owner, c)
         return not ok or owner == nil or owner == faction_name
     end
     for _, event in ipairs({'FactionTurnStart','MissionSucceeded'}) do
@@ -1952,12 +1996,21 @@ local function start()
             end, 0.1)
         end, true)
     end
-    for _, event in ipairs({'UnitTrained', 'UnitCreated', 'RecruitmentItemIssuedByPlayer', 'FactionTurnStart', 'CharacterSelected', 'PanelOpenedCampaign'}) do
+    for _, event in ipairs({'UnitTrained', 'UnitCreated', 'RecruitmentItemIssuedByPlayer', 'FactionTurnStart', 'PanelOpenedCampaign'}) do
         local name = PREFIX .. 'native_' .. event
         core:remove_listener(name)
         core:add_listener(name, event, true, function(c)
-            if event == 'FactionTurnStart' and context_belongs_to_player(c) then guarded(extra.buffs.ensure) end
-            if not M.native_enabled or not context_belongs_to_player(c) then return end
+            if not M.native_enabled and event ~= 'FactionTurnStart' then return end
+            if not context_belongs_to_player(c) then return end
+            if event == 'FactionTurnStart' then guarded(extra.buffs.ensure) end
+            if not M.native_enabled then return end
+            if event == 'PanelOpenedCampaign' then
+                local panel_name = (type(c) == 'table' or type(c) == 'userdata') and c.string
+                if panel_name ~= 'units_recruitment' and panel_name ~= 'mercenary_display' then
+                    local display = native_recruitment_display()
+                    if not (display and display:Visible(true)) then return end
+                end
+            end
             guarded(function()
                 faction()
                 if M.native_enabled then schedule_native_sync(false, event) end

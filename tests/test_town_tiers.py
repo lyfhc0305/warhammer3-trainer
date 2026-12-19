@@ -7,7 +7,7 @@ from unittest.mock import patch
 import unittest
 
 from lupa.lua51 import LuaRuntime
-from tests import requires_game
+from tests import default_ingame, requires_game
 from build_ingame import build_ingame, rebuild_ui_only
 from database import decode, encode, fields_of
 from game_compat import ADDON_KEYS, manifest_addons, read_manifest, seal_manifest
@@ -274,7 +274,7 @@ class TownTierTests(unittest.TestCase):
                           self.native[town.CYCLES])
 
     def test_default_pack_preserves_f9_routes_across_ui_refresh(self):
-        payload, report = build_ingame()
+        payload, report = default_ingame()
         self.assertEqual(report['addons'], [])
         with tempfile.TemporaryDirectory() as temp:
             pack = Path(temp) / 'towns.pack'

@@ -1,3 +1,4 @@
+from functools import lru_cache
 import json
 from pathlib import Path
 import struct
@@ -24,7 +25,7 @@ def table_version(game, table):
     return versions.pop()
 
 
-def decode(table, data):
+def _decode_raw(table, data):
     version, count, pos = db_header(data)
     fields = fields_of(table, version)
     rows = []
@@ -51,6 +52,18 @@ def decode(table, data):
     if pos != len(data):
         raise ValueError(f'{table} 字段长度不匹配：{pos}/{len(data)}')
     return version, rows
+
+
+@lru_cache(maxsize=128)
+def _decode_cached(table, data):
+    return _decode_raw(table, data)
+
+
+def decode(table, data):
+    if isinstance(data, bytes) and len(data) >= 4096:
+        version, rows = _decode_cached(table, data)
+        return version, [dict(r) for r in rows]
+    return _decode_raw(table, data)
 
 
 def default_value(field):

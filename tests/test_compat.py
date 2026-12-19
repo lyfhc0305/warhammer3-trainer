@@ -341,14 +341,14 @@ class GameDataTests(unittest.TestCase):
 
     @requires_game
     def test_real_build_records_what_it_depends_on(self):
-        from build_ingame import build_ingame
+        from tests import default_ingame
         from income_data import SOURCE_TABLES as income
         from strategic_data import SOURCE_TABLES as strategic
         from skill_data import SOURCE_TABLES as skills
         from trait_data import SOURCE_TABLES as traits
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / PACK_NAME
-            path.write_bytes(build_ingame()[0])
+            path.write_bytes(default_ingame()[0])
             status = check(GAME, path)
             script = read_pack(path, lambda n: n.endswith('wh3pt_panel.lua'))
         self.assertEqual(status.state, 'current')

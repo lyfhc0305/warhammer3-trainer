@@ -116,7 +116,9 @@ local function create_mortarch_actions(env)
         env.message(enabled and '无条件收服已开：重新打开死亡统帅页面，选择人物后点击收服' or '无条件收服已关；已收服人物保留')
     end
     core:remove_listener('wh3pt_mortarch_mission')
-    core:add_listener('wh3pt_mortarch_mission', 'MissionUpdated', true, function(c)
+    core:add_listener('wh3pt_mortarch_mission', 'MissionUpdated', function()
+        return cm:get_local_faction_name(true) == owner
+    end, function(c)
         env.guard(function()
             if not api.enabled() or c:faction():name() ~= owner then return end
             local mission = c:mission():mission_record_key()
@@ -133,14 +135,14 @@ local function create_mortarch_actions(env)
     end, true)
     for _, event in ipairs({'FactionTurnStart','PanelOpenedCampaign'}) do
         core:remove_listener('wh3pt_mortarch_' .. event)
-        core:add_listener('wh3pt_mortarch_' .. event, event, true, function(c)
-            if event == 'FactionTurnStart' and type(c) == 'table' and c.faction then
-                local ok_f, fn = pcall(function() return c:faction():name() end)
-                if ok_f and fn ~= nil and fn ~= owner then return end
-            elseif event == 'FactionTurnStart' and type(c) == 'userdata' and c.faction then
-                local ok_f, fn = pcall(function() return c:faction():name() end)
-                if ok_f and fn ~= nil and fn ~= owner then return end
+        core:add_listener('wh3pt_mortarch_' .. event, event, function(c)
+            if cm:get_local_faction_name(true) ~= owner then return false end
+            if event == 'FactionTurnStart' and (type(c) == 'table' or type(c) == 'userdata') and c.faction then
+                local f = c:faction()
+                if f and (not f.is_null_interface or not f:is_null_interface()) and f:name() ~= owner then return false end
             end
+            return true
+        end, function()
             env.guard(api.schedule)
         end, true)
     end

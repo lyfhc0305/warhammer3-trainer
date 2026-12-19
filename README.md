@@ -2,7 +2,7 @@
 
 适用于 Windows 单人战役和自定义单人野战。按 **F9** 即可调整战役资源、管理军队或让 AI 接管战斗。
 
-**v2.48.4 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
+**v2.48.5 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
 
 ## 第一次使用
 
