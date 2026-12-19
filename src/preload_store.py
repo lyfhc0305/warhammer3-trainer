@@ -81,7 +81,8 @@ class Review:
     def show_after_install(self):
         if self.at_risk or self.error:
             return self.at_risk or bool(self.previous)
-        return bool(self.preview.warnings or self.preview.inputs.selection.omitted or self.preview.inputs.selection.fallback) or (
+        sel = self.preview.inputs.selection
+        return bool(self.preview.warnings or sel.omitted or sel.partial or sel.fallback) or (
             not self.matches and bool(self.previous or self.preview.payload or self.preview.skipped))
 
     @property
@@ -192,8 +193,9 @@ def _replace(game, payload, previous, ca, reviewed=None, order=None):
     current_list = live.inputs.selection
     if reviewed and reviewed.source != current_list.source:
         raise ValueError('启用清单来源已切换，请重新扫描。原包未动。')
-    if reviewed and (reviewed.omitted != current_list.omitted or reviewed.recovered != current_list.recovered):
-        raise ValueError('未找到或重新定位的 Mod 已变化，请重新扫描。原包未动。\n' +
+    if reviewed and (reviewed.omitted != current_list.omitted or reviewed.recovered != current_list.recovered
+                     or reviewed.partial != current_list.partial):
+        raise ValueError('跳过、部分读取或重新定位的 Mod 已变化，请重新扫描。原包未动。\n' +
                          current_list.diagnostics())
     if not _same_sources(info, live.inputs):
         raise ValueError('游戏或 Mod 清单已变化，请恢复对应组合或重新扫描。原包未动。')

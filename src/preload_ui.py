@@ -4,7 +4,6 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 import json
-import sys
 import tempfile
 import time
 import tkinter as tk
@@ -12,7 +11,7 @@ from tkinter import filedialog, messagebox
 
 import elite_preload as preload
 import preload_store as store
-from trainer_core import VERSION, discover_game, sha
+from trainer_core import VERSION, sha
 import ui_kit as ui
 from ui_kit import THEME, px
 
@@ -29,6 +28,8 @@ def summary(review):
         result += selection.fallback
     if selection.omitted:
         result += f'另有 {len(selection.omitted)} 个 Mod 未参与预加载，详见清单。'
+    if selection.partial:
+        result += f'{len(selection.partial)} 个 Mod 已保留可用内容，详见清单。'
     if preview.warnings:
         result += f'原 Mod 有 {len(preview.warnings)} 项启动风险，请查看详情。'
     if review.uncertain:
@@ -60,7 +61,9 @@ def describe(preview, search='', review=None):
     for title, items, style in (
             ('未找到的 Mod', selection.missing, 'warning'),
             ('同名冲突，未选用', selection.ambiguous, 'warning'),
+            ('无法读取，整包跳过', selection.unreadable, 'warning'),
             ('缺少前置，已跳过', selection.blocked, 'warning'),
+            ('已保留可用内容，仅跳过异常条目', selection.partial, 'heading'),
             ('已重新定位', selection.recovered, 'heading')):
         matches = [item for item in items if search.casefold() in item.casefold()]
         if matches:
@@ -125,7 +128,7 @@ def describe(preview, search='', review=None):
 
 
 class Manager:
-    def __init__(self, win, game, *, standalone=False, review=None):
+    def __init__(self, win, game, *, review=None):
         self.win, self.game = win, str(game or '')
         self.preview, self.previous, self.busy = None, '', False
         self.review = None
@@ -141,9 +144,6 @@ class Manager:
         head.pack(fill='x')
         self.scan_btn = ui.Button(head, '重新扫描', self.refresh)
         self.scan_btn.pack(side='right')
-        self.browse_btn = ui.Button(head, '选择游戏目录', self.browse, variant='ghost')
-        if standalone:
-            self.browse_btn.pack(side='right', padx=px(8))
         ui.label(head, '已安装主包 · Mod 预加载' if review else 'Mod 预加载', 'h1').pack(anchor='w')
         self.path_label = ui.EllipsisLabel(head, text=self.game, font=ui.font(win, 'sm'),
                                            fg=THEME['muted'], bg=THEME['bg'])
@@ -231,17 +231,6 @@ class Manager:
             return
         self.win.destroy()
 
-    def browse(self):
-        folder = filedialog.askdirectory(parent=self.win, initialdir=self.game or None, title='选择战锤 3 游戏目录')
-        if folder:
-            p = Path(folder)
-            if p.name.lower() == 'data' and (p.parent / 'Warhammer3.exe').is_file():
-                folder = str(p.parent)
-            self.game = folder
-            self.order = None
-            self.path_label.set_text(folder)
-            self.refresh(detect=True)
-
     def select_order(self, path):
         if self.busy:
             return
@@ -282,7 +271,6 @@ class Manager:
         self.source_btn.configure(state='disabled' if self.busy else 'normal')
         for button in self.buttons.values():
             button.configure(state='disabled' if self.busy else 'normal')
-        self.browse_btn.set_enabled(not self.busy)
         self.scan_btn.set_enabled(not self.busy)
         self.close_btn.set_enabled(not self.busy)
         self.save_btn.set_enabled(not self.busy and bool(self.review and self.review.can_save))
@@ -387,8 +375,8 @@ class Manager:
                      else '请选择需要预加载的内容。精英动态扫描仍可用。')
         selection = preview.inputs.selection
         source = selection.chosen.label if selection.chosen else selection.source or '未发现清单'
-        if selection.omitted:
-            state = f'未找到 {len(selection.missing)} · 同名冲突 {len(selection.ambiguous)} · 缺前置 {len(selection.blocked)}。' + state
+        if selection.omitted or selection.partial:
+            state = f'整包跳过 {len(selection.omitted)} · 部分读取 {len(selection.partial)}。' + state
         self.status.configure(text=f'{source}    ·    {len(preview.inputs.sources)} 个来源包    ·    {state}',
                               fg=THEME['red'] if review.at_risk or preview.warnings or selection.omitted else THEME['muted'])
         action = '刷新预加载包' if self.previous else '生成预加载包'
@@ -417,8 +405,13 @@ class Manager:
             prompt += selection.fallback + f'本次使用 {selection.source}，请确认与实际启动方案一致。\n'
         if selection.omitted:
             prompt += (f'未找到 {len(selection.missing)} 个 Mod，同名冲突 {len(selection.ambiguous)} 个，'
-                       f'缺少前置 {len(selection.blocked)} 个。本次只使用其余 {len(preview.inputs.sources)} 个来源包。'
+                       f'缺少前置 {len(selection.blocked)} 个，无法读取 {len(selection.unreadable)} 个。'
+                       f'本次只使用其余 {len(preview.inputs.sources)} 个来源包。'
                        '请核对清单，确认继续。此操作不会在启动器中停用这些 Mod。\n')
+        if selection.partial:
+            prompt += f'{len(selection.partial)} 个 Mod 存在异常条目，已保留可用内容。请核对跳过明细。\n'
+        if selection.partial or selection.unreadable:
+            prompt += '预加载不会修复原 Mod。请备份旧档并用新档测试。\n'
         if (self.review.installed or {}).get('extras'):
             gear, buffs = self.review.removed_extras
             if gear or buffs:
@@ -485,7 +478,7 @@ def smoke(report, game):
         ui.enable_dpi_awareness()
         root = tk.Tk()
         root.withdraw()
-        manager = Manager(root, game, standalone=True)
+        manager = Manager(root, game)
         deadline = time.monotonic() + 120
         while manager.busy and time.monotonic() < deadline:
             root.update()
@@ -534,6 +527,7 @@ def smoke(report, game):
                       warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs),
                       shanhai=special, ui_checked=True, review_reused=True, sources=len(preview.inputs.sources),
                       missing=len(selection.missing), ambiguous=len(selection.ambiguous), blocked=len(selection.blocked),
+                      unreadable=len(selection.unreadable), partial=len(selection.partial),
                       signature=preview.inputs.signature, sha256=sha(preview.payload))
         if preview.payload:
             with tempfile.TemporaryDirectory() as tmp:
@@ -549,13 +543,3 @@ def smoke(report, game):
     Path(report).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     if 'error' in result:
         raise SystemExit(1)
-
-
-if __name__ == '__main__':
-    if sys.argv[1:2] == ['--smoke']:
-        smoke(sys.argv[2], sys.argv[3])
-    else:
-        ui.enable_dpi_awareness()
-        root = tk.Tk()
-        Manager(root, discover_game(), standalone=True)
-        root.mainloop()

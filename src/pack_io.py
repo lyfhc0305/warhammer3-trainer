@@ -4,7 +4,43 @@ from pathlib import Path
 import struct
 
 
-def _read_pack_stream(f, total, label, select, *, mod_scan=False, index_entry=None):
+def _decompress(data, mod_scan, remaining):
+    from compression import zstd
+    if len(data) < 4:
+        raise ValueError('Pack 压缩条目长度被截断')
+    expected = struct.unpack_from('<I', data)[0]
+    if expected > 128000000 or (mod_scan and expected > remaining):
+        raise ValueError('解压大小超出限制')
+    if mod_scan and data[4:8] != b'\x28\xb5\x2f\xfd':
+        import lzma
+        # CA stores the LZMA properties after the 32-bit size.
+        # Some encoders emit an end marker, others require an explicit length.
+        decoded, decoder, last_err = None, None, None
+        for length in (b'\xff' * 8, struct.pack('<Q', expected)):
+            frame = data[4:9] + length + data[9:]
+            try:
+                dec = lzma.LZMADecompressor(lzma.FORMAT_ALONE, memlimit=128_000_000)
+                out = dec.decompress(frame, max_length=expected + 1)
+                if dec.eof and len(out) == expected and not dec.unused_data:
+                    decoded, decoder = out, dec
+                    break
+            except lzma.LZMAError as exc:
+                last_err = exc
+        if decoded is None:
+            raise ValueError('Mod LZMA 条目损坏') from last_err
+        data = decoded
+    else:
+        decoder = zstd.ZstdDecompressor()
+        try:
+            data = decoder.decompress(data[4:], max_length=expected + 1)
+        except zstd.ZstdError as exc:
+            raise ValueError('Pack 压缩条目损坏或格式不支持') from exc
+    if len(data) != expected or not decoder.eof or decoder.unused_data:
+        raise ValueError('解压长度不匹配')
+    return data
+
+
+def _read_pack_stream(f, total, label, select, *, mod_scan=False, index_entry=None, on_skip=None):
     result = {}
     header = f.read(28)
     if len(header) != 28 or header[:4] != b'PFH5':
@@ -24,7 +60,7 @@ def _read_pack_stream(f, total, label, select, *, mod_scan=False, index_entry=No
         raise ValueError('Pack 索引被截断')
     pos, offset = 0, 28 + dep_size + index_size
     remaining = 128_000_000
-    seen = set()
+    seen = {}
     for _ in range(count):
         if pos + (9 if flags & 64 else 5) > len(index):
             raise ValueError('Pack 条目被截断')
@@ -39,64 +75,69 @@ def _read_pack_stream(f, total, label, select, *, mod_scan=False, index_entry=No
             raise ValueError('Pack 条目名称被截断')
         raw_name = index[pos:end]
         pos = end + 1
+        encoded = True
         try:
             name = raw_name.decode('utf-8').replace('/', '\\')
         except UnicodeDecodeError:
             if not mod_scan:
                 raise ValueError('Pack 条目名称编码无效')
-            # Third-party texture/readme filenames occasionally use legacy encodings.
             name = raw_name.decode('latin-1').replace('/', '\\')
-            if select(name):
-                raise ValueError('模组关键条目名称编码无效')
-        parts = name.split('\\')
-        if any(p in ('', '.', '..') or ':' in p for p in parts) or name.lower() in seen:
+            encoded = False
+        # Structural errors invalidate offsets or paths for the whole archive.
+        if any(p in ('', '.', '..') or ':' in p for p in name.split('\\')):
             raise ValueError('非法或重复 Pack 路径：' + name)
-        seen.add(name.lower())
+        key = name.lower()
+        duplicate = key in seen
+        if duplicate and on_skip is None:
+            raise ValueError('非法或重复 Pack 路径：' + name)
+        original = seen.setdefault(key, name)
         if offset + size > total or compressed not in (0, 1):
             raise ValueError('Pack 数据被截断或压缩标记错误')
+        start = offset
+        offset += size
         if index_entry is not None:
             index_entry(name, size)
-        if select(name):
-            if mod_scan and size > remaining:
-                raise ValueError('模组所选数据超出读取上限')
-            f.seek(offset)
-            data = f.read(size)
+        if not select(name):
+            if duplicate:
+                on_skip(name, '忽略重复索引')
+            continue
+        if not encoded and on_skip is None:
+            raise ValueError('模组关键条目名称编码无效')
+        if mod_scan and size > remaining:
+            raise ValueError('模组所选数据超出读取上限')
+        f.seek(start)
+        data = f.read(size)
+        if len(data) != size:
+            raise ValueError('Pack 数据被截断')
+        try:
+            if not encoded:
+                raise ValueError('模组关键条目名称编码无效')
             if compressed:
-                from compression import zstd
-                if len(data) < 4:
-                    raise ValueError('Pack 压缩条目长度被截断')
+                data = _decompress(data, mod_scan, remaining)
+        except ValueError as exc:
+            if on_skip is None:
+                raise
+            # A failed decoder may already have expanded the whole frame.
+            # Invalid size declarations are rejected before decoding.
+            cost = size
+            if compressed and encoded and size >= 4:
                 expected = struct.unpack_from('<I', data)[0]
-                if expected > 128000000 or (mod_scan and expected > remaining):
-                    raise ValueError('解压大小超出限制')
-                if mod_scan and data[4:8] != b'\x28\xb5\x2f\xfd':
-                    import lzma
-                    # CA stores the LZMA properties after the 32-bit size.
-                    # Some encoders emit an end marker, others require an explicit length.
-                    decoded, decoder, last_err = None, None, None
-                    for length in (b'\xff' * 8, struct.pack('<Q', expected)):
-                        frame = data[4:9] + length + data[9:]
-                        try:
-                            dec = lzma.LZMADecompressor(lzma.FORMAT_ALONE, memlimit=128_000_000)
-                            out = dec.decompress(frame, max_length=expected + 1)
-                            if dec.eof and len(out) == expected and not dec.unused_data:
-                                decoded, decoder = out, dec
-                                break
-                        except lzma.LZMAError as exc:
-                            last_err = exc
-                    if decoded is None:
-                        raise ValueError('Mod LZMA 条目损坏') from last_err
-                    data = decoded
-                else:
-                    decoder = zstd.ZstdDecompressor()
-                    try:
-                        data = decoder.decompress(data[4:], max_length=expected + 1)
-                    except zstd.ZstdError as exc:
-                        raise ValueError('Pack 压缩条目损坏或格式不支持') from exc
-                if len(data) != expected or not decoder.eof or decoder.unused_data:
-                    raise ValueError('解压长度不匹配')
+                if expected <= remaining:
+                    cost = max(cost, expected)
+            remaining -= cost
+            result.pop(original, None)
+            on_skip(name, str(exc))
+            continue
+        remaining -= len(data)
+        if duplicate:
+            if result.get(original) == data:
+                on_skip(name, '相同内容只保留一份')
+            else:
+                # Never pick a winner for different or undecodable copies.
+                result.pop(original, None)
+                on_skip(name, '同路径内容冲突，已排除全部副本')
+        else:
             result[name] = data
-            remaining -= len(data)
-        offset += size
     if pos != len(index) or offset != total:
         raise ValueError('Pack 长度不匹配')
     return result
@@ -105,8 +146,10 @@ def _read_pack_stream(f, total, label, select, *, mod_scan=False, index_entry=No
 _PACK_CACHE = {}
 
 
-def read_pack(path, select=lambda name: True, *, mod_scan=False, index_entry=None):
-    """Optionally report indexed names and stored sizes without reading their payloads."""
+def read_pack(path, select=lambda name: True, *, mod_scan=False, index_entry=None, on_skip=None):
+    """Read selected entries. Only preload sources opt into on_skip(name, reason)."""
+    if on_skip is not None and not mod_scan:
+        raise ValueError('仅允许第三方 Mod 扫描跳过异常条目')
     p = Path(path)
     st = p.stat()
     # Cache parsed entries for large vanilla packs (e.g. db.pack) to avoid
@@ -122,7 +165,7 @@ def read_pack(path, select=lambda name: True, *, mod_scan=False, index_entry=Non
             _PACK_CACHE[key] = cached
         return {name: data for name, data in cached.items() if select(name)}
     with p.open('rb') as f:
-        return _read_pack_stream(f, st.st_size, path, select, mod_scan=mod_scan, index_entry=index_entry)
+        return _read_pack_stream(f, st.st_size, path, select, mod_scan=mod_scan, index_entry=index_entry, on_skip=on_skip)
 
 
 def read_pack_bytes(payload, select=lambda name: True, *, mod_scan=False, index_entry=None):

@@ -16,7 +16,7 @@ from game_compat import check_startup_tables, content_digest, database_digest, g
 from pack_io import read_pack, write_pack
 from shop_addon import decode_loc, encode_loc
 from strategic_data import (CAP_BONUS_IDS, ROR_JUNCTION_FIELDS, SOURCE_TABLES,
-                            native_recruitment_files, strategic_catalog)
+                            native_recruitment_files, read_labels, strategic_catalog)
 from trainer_core import PACK_NAME, VERSION, game_path, sha
 
 NAME = 'wh3pt_mod_elites.pack'
@@ -179,15 +179,9 @@ def _stock_dependencies(data, required):
     return present
 
 
-def _usable_sources(sel, data):
-    """Resolve the full dependency chain before any DB, text or model enters a shared index."""
-    dependencies = {}
-    for path in sel.paths:
-        try:
-            dependencies[path] = _dependencies(path)
-        except (OSError, ValueError, struct.error) as exc:
-            raise ValueError(f'{path.name} 读取依赖失败。{exc}') from exc
-    available = {path.name.casefold() for path in sel.paths}
+def _usable_sources(sel, data, dependencies):
+    """Recompute the dependency closure after dropping unreadable sources."""
+    available = {path.name.casefold() for path in dependencies}
     required = {name for deps in dependencies.values() for name in deps}
     available.update(_stock_dependencies(data, required - available))
     while True:
@@ -206,8 +200,7 @@ def _usable_sources(sel, data):
     filtered = replace(sel, paths=tuple(keep), blocked=tuple(blocked))
     if not keep and filtered.omitted:
         raise ValueError('没有可读取的来源包，原预加载包已保留。\n' + filtered.diagnostics())
-    return filtered, dependencies
-
+    return filtered
 
 def _database_or_text(name, wanted):
     parts = name.lower().split('\\')
@@ -230,6 +223,67 @@ def _extract(files, index, source=''):
                     index.add(table, version, rows, source)
 
 
+def _read_source(path, wanted_tables, modules):
+    """Stage a pack without changing any shared source, icon or model index."""
+    appearance = modules.elites or modules.gear
+    models, icons, maps = {}, set(), []
+    examples, count = [], 0
+    selected = False
+    reserved = False
+
+    def report(name, reason):
+        nonlocal count
+        count += 1
+        if len(examples) < 5:
+            examples.append(f'{name[:200]}  {str(reason)[:180]}')
+
+    def collect(name, size):
+        nonlocal reserved
+        low = name.casefold()
+        if low in ALLOWED or low in mod_extras.ALLOWED:
+            reserved = True
+        if appearance and low.endswith(safety.MODELS):
+            models[low] = bool(size) and models.get(low, True)
+        parts = low.split('\\')
+        if len(parts) == 3 and parts[0] == 'campaigns' and parts[2] == 'startpos.esf':
+            maps.append(parts[1])
+        elif (parts[:2] == ['ui', 'units'] or (modules.gear and parts[:3] == ['ui', 'campaign ui', 'ancillaries'])) and parts[-1].endswith('.png'):
+            icons.add('/'.join(parts))
+
+    def wanted(name):
+        nonlocal selected
+        use = bool(wanted_tables) and (_database_or_text(name, wanted_tables)
+                                       or (appearance and safety.is_appearance(name.lower())))
+        selected |= use
+        return use
+
+    files = read_pack(path, wanted, mod_scan=True, index_entry=collect, on_skip=report)
+    # Validate one entire table/loc before exposing any of its rows to other
+    # mods. Invalid records cannot leave half a table in a shared index.
+    for name in list(files):
+        parts = name.lower().split('\\')
+        try:
+            if parts[0] == 'text' and parts[-1].endswith('.loc'):
+                read_labels([files[name]])
+            elif parts[0] == 'db' and len(parts) == 3 and parts[1] in wanted_tables:
+                table = parts[1]
+                version, _ = decode(table, files[name])
+                fields = fields_of(table, version)
+                if not any(f.get('is_key') for f in fields):
+                    raise ValueError('缺少数据主键')
+                if table == 'main_units_tables' and not any(f['name'] == 'is_renown' for f in fields):
+                    raise ValueError('缺少精英标记')
+        except (ValueError, KeyError, IndexError, struct.error) as exc:
+            report(name, exc)
+            del files[name]
+    note = ''
+    if count:
+        note = f'{path.name}  跳过 {count} 项  ' + '；'.join(examples)
+        if selected and not files and not reserved:
+            raise ValueError('所选内容均无法读取。' + '；'.join(examples))
+    return files, icons, maps, models, note, reserved
+
+
 def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules(), order=None):
     game = game_path(game)
     if game_version(game) != GAME_VERSION:
@@ -242,7 +296,13 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules(), or
     core = game / 'data' / PACK_NAME
     if core.is_file() and (read_manifest(core) or {}).get('elite_mods'):
         raise ValueError('旧版主包已包含第三方精英副本，请先备份旧档并更新主包')
-    sel, dependencies = _usable_sources(sel, game / 'data')
+    dependencies, unreadable = {}, list(sel.unreadable)
+    for path in sel.paths:
+        try:
+            dependencies[path] = _dependencies(path)
+        except (OSError, ValueError, struct.error) as exc:
+            unreadable.append(f'{path.name}  读取依赖失败。{exc}')
+    sel = _usable_sources(replace(sel, unreadable=tuple(unreadable)), game / 'data', dependencies)
     db = database_digest(game)
     sources, legacy, combined, equipment = [], [], [], []
     wanted_tables = INPUT_TABLES if modules.elites else frozenset()
@@ -251,53 +311,49 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules(), or
     if modules.buffs:
         wanted_tables = wanted_tables | mod_extras.BUFF_SOURCES
     appearance = modules.elites or modules.gear
+    staged = {}
     for path in sel.paths:
         try:
-            deps = dependencies[path]
-            models, icons, maps = {}, set(), []
-            def collect(name, size):
-                # Only index model filenames. Geometry may be multiple GiB.
-                low = name.casefold()
-                if appearance and low.endswith(safety.MODELS):
-                    models[low] = bool(size)
-                if raw_packs is not None:
-                    parts = low.split('\\')
-                    if len(parts) == 3 and parts[0] == 'campaigns' and parts[2] == 'startpos.esf':
-                        maps.append(parts[1])
-                    elif (parts[:2] == ['ui', 'units'] or (modules.gear and parts[:3] == ['ui', 'campaign ui', 'ancillaries'])) and parts[-1].endswith('.png'):
-                        icons.add('/'.join(parts))
-            def wanted(n):
-                return bool(wanted_tables) and (_database_or_text(n, wanted_tables) or (appearance and safety.is_appearance(n.lower())))
-            files = read_pack(path, wanted, mod_scan=True, index_entry=collect)
-            if any(name.lower() in ALLOWED or name.lower() in mod_extras.ALLOWED for name in files):
-                raise ValueError('与精英扩展包的内部路径重复，请检查旧版或改名的副本')
-            if tables is not None and appearance:
-                tables.add_models(models)
-                _extract(files, tables, path.name)
-            if raw_packs is not None:
-                raw_packs[path] = (files, icons, maps)
-            sources.append(dict(name=path.name, dependencies=deps, sha256=content_digest(files)))
-            # A v2.46.0/1 marker only hashed the original subset. A match on
-            # this subset also requires identical, newly revalidated output.
-            subset = {n: raw for n, raw in files.items() if _database_or_text(n, LEGACY_TABLES)}
-            legacy.append(dict(sources[-1], sha256=content_digest(subset)))
-            if models:
-                sources[-1]['model_index'] = sha(json.dumps(models, sort_keys=True).encode())
-            if modules.gear:
-                # Optional elite and Buff switches must not invalidate gear observations.
-                wanted_gear = mod_extras.GEAR_SOURCES | mod_extras.ABILITY_TABLES
-                subset = {n: b for n, b in files.items()
-                          if _database_or_text(n, wanted_gear) or safety.is_appearance(n.lower())}
-                equipment.append(dict(sources[-1], sha256=content_digest(subset)))
-            if modules == Modules(True, True, True):
-                # 2.47.0 omitted equipment types and group grants. Only use
-                # its digest together with a fresh, byte-identical data check.
-                old = INPUT_TABLES | mod_extras.COMBINED_2470
-                subset = {n: b for n, b in files.items()
-                          if _database_or_text(n, old) or safety.is_appearance(n.lower())}
-                combined.append(dict(sources[-1], sha256=content_digest(subset)))
-        except (OSError, ValueError, KeyError, IndexError, struct.error) as exc:
-            raise ValueError(f'{path.name} 读取异常，未生成扩展包。{exc}') from exc
+            staged[path] = _read_source(path, wanted_tables, modules)
+        except (OSError, ValueError, struct.error) as exc:
+            unreadable.append(f'{path.name}  {exc}')
+            del dependencies[path]
+    if len(staged) != len(sel.paths):
+        sel = _usable_sources(replace(sel, unreadable=tuple(unreadable)), game / 'data', dependencies)
+    partial = []
+    for path in sel.paths:
+        files, icons, maps, models, note, reserved = staged.pop(path)
+        if reserved:
+            raise ValueError(f'{path.name} 与精英扩展包的内部路径重复，请检查旧版或改名的副本')
+        if note:
+            partial.append(note)
+        deps = dependencies[path]
+        if tables is not None and appearance:
+            tables.add_models(models)
+            _extract(files, tables, path.name)
+        if raw_packs is not None:
+            raw_packs[path] = (files, icons, maps)
+        sources.append(dict(name=path.name, dependencies=deps, sha256=content_digest(files)))
+        # A v2.46.0/1 marker only hashed the original subset. A match on
+        # this subset also requires identical, newly revalidated output.
+        subset = {n: raw for n, raw in files.items() if _database_or_text(n, LEGACY_TABLES)}
+        legacy.append(dict(sources[-1], sha256=content_digest(subset)))
+        if models:
+            sources[-1]['model_index'] = sha(json.dumps(models, sort_keys=True).encode())
+        if modules.gear:
+            # Optional elite and Buff switches must not invalidate gear observations.
+            wanted_gear = mod_extras.GEAR_SOURCES | mod_extras.ABILITY_TABLES
+            subset = {n: b for n, b in files.items()
+                      if _database_or_text(n, wanted_gear) or safety.is_appearance(n.lower())}
+            equipment.append(dict(sources[-1], sha256=content_digest(subset)))
+        if modules == Modules(True, True, True):
+            # 2.47.0 omitted equipment types and group grants. Only use
+            # its digest together with a fresh, byte-identical data check.
+            old = INPUT_TABLES | mod_extras.COMBINED_2470
+            subset = {n: b for n, b in files.items()
+                      if _database_or_text(n, old) or safety.is_appearance(n.lower())}
+            combined.append(dict(sources[-1], sha256=content_digest(subset)))
+    sel = replace(sel, partial=tuple(partial))
     # Exclude the launcher filename and our own packs. Enabling the result
     # must not invalidate itself. Keep order and hash the effective DB/loc data.
     def signature(items):

@@ -2,7 +2,7 @@
 
 适用于 Windows 单人战役和自定义单人野战。按 **F9** 即可调整战役资源、管理军队或让 AI 接管战斗。
 
-**v2.48.2 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
+**v2.48.3 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
 
 ## 第一次使用
 
@@ -37,13 +37,13 @@
 
 只招募精英时可直接进入战役，在「精英招募 → 全部阵营」搜索兵种。第三方装备和特殊 Buff（试用）需要预加载。
 
-1. 保存 Mod 启用顺序并退出游戏。打开安装器的「Mod 预加载」，工坊玩家也可使用[独立工具](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest)（`WH3PT-Elite-Preload-v2.48.2-game-9.0.6.exe`）。
+1. 保存 Mod 启用顺序并退出游戏。打开[主安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest)，点击「Mod 预加载」。工坊玩家也可以直接使用此按钮，无需点击「一键安装」。
 2. 核对清单来源和读取顺序，勾选所需内容，点「生成预加载包」。在启动器启用 `wh3pt_mod_elites.pack`，保留原 Mod 和前置。
 3. 增删、更新 Mod 或调整顺序后，启动游戏前先复查预加载包。旧档可能依赖原来的组合，请保留备份。
 
 从 2.48.2 起，旧版启动器和「MOD 管理器（抢先体验）」都有清单时，优先使用较新的启用清单。一份为空就用另一份，两份都空保留原包。点「清单来源」可核对数量和时间，手动切换或打开 TWMM 保存的 `.twmods` 方案。手动选择仅本窗口有效。
 
-每次只扫描所选清单中明确启用的 Mod。未勾选的订阅和未列入清单的 Movie 包不会加入预加载。未找到、同名冲突或缺少前置的 Mod 会单独列出，确认后可以继续使用其他正常来源。工具不会更改启动器勾选。
+每次只扫描所选清单中明确启用的 Mod。未勾选的订阅和未列入清单的 Movie 包不会加入预加载。个别图片重复、数据表或翻译损坏时，尽量保留同一 Mod 的可读内容。未找到、同名冲突、无法读取或缺少前置的 Mod 会单独列出，确认后可以继续使用其他正常来源。安装器不会更改启动器勾选。
 
 **第三方装备战役扫描**
 
