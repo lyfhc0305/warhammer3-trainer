@@ -2,7 +2,8 @@
 -- exposing any of it to the UI. The preloader never supplies executable Lua.
 local function load_mod_catalog(kind, catalog)
     if not catalog or (kind=='buff' and #catalog==0) then return end
-    while #catalog>0 and catalog[#catalog].mod_token do catalog[#catalog]=nil end
+    while #catalog>0 and catalog[#catalog].mod_token and not catalog[#catalog].original do catalog[#catalog]=nil end
+    for i,d in ipairs(catalog) do if d.original then catalog[i]=d.original end end
     local function loc(key)
         for _,host in ipairs({common or false,effect or false}) do
             if host and host.get_localised_string then
@@ -31,8 +32,10 @@ local function load_mod_catalog(kind, catalog)
         local n,tag=header:match('^1|9%.0%.6|(%d+)|([0-9a-f]+)$')
         n=tonumber(n)
         assert(n and n<=4096 and #tag==16,'目录版本不符')
-        local rows,seen={},{}
-        for _,d in ipairs(catalog) do seen[d.id]=true end
+        local rows,seen,base={},{},{}
+        for i,d in ipairs(catalog) do
+            if kind=='gear' then base[d.id]=i else seen[d.id]=true end
+        end
         for i=1,n do
             local line=loc(prefix..'_'..tag..'_'..i)
             assert(line and #line<=16384 and line:match('|$'),'目录缺失')
@@ -60,7 +63,15 @@ local function load_mod_catalog(kind, catalog)
             end
             seen[d.id],rows[i]=true,d
         end
-        for _,d in ipairs(rows) do catalog[#catalog+1]=d end
+        for _,d in ipairs(rows) do
+            local index=base[d.id]
+            if index then
+                d.original=catalog[index]
+                catalog[index]=d
+            else
+                catalog[#catalog+1]=d
+            end
+        end
         return n
     end
     local ok,result=pcall(parse)

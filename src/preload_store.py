@@ -33,7 +33,7 @@ def current(game):
 
 def scan(game, ca=None):
     previous, info = current(game)
-    return preload.generate(game, ca, previous, modules=preload.Modules.from_pack(info))
+    return preload.generate(game, ca, previous, modules=preload.Modules.from_pack(info), installed=info)
 
 
 def _same_sources(info, inputs):
@@ -116,7 +116,10 @@ def review(game, ca=None, *, modules=None):
         previous, installed = current(game)
         if modules is None:
             modules = preload.Modules.for_preview(installed)
-        preview = preload.generate(game, ca, previous, modules=modules)
+        if installed and modules.gear:
+            preview = preload.generate(game, ca, previous, modules=modules, installed=installed)
+        else:
+            preview = preload.generate(game, ca, previous, modules=modules)
         if current(game)[0] != previous:
             raise ValueError('原扩展包在检查期间发生变化，请重新扫描')
         return Review(preview, previous, installed, uncertain=bool(previous and not preview.inputs.selection.source))
@@ -141,7 +144,7 @@ def check_launch(game, ca=None):
     previous, info = current(game)
     if not info:
         raise ValueError('启动器仍启用了缺失的精英预加载包，请取消勾选或重新生成')
-    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info))
+    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info), replay=info)
     if not live.inputs.enabled or not _same_sources(info, live.inputs):
         raise ValueError('精英预加载包与当前游戏、Mod 或顺序不符。请刷新预加载包或先在启动器停用它。')
     if not _same_result(info, live) or current(game)[0] != previous:
@@ -181,7 +184,7 @@ def _replace(game, payload, previous, ca):
         info = inspect_pack(probe)
     # Rebuild from the active sources. An old backup may contain previously
     # accepted unsafe units even when the enabled packs have never changed.
-    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info))
+    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info), replay=info)
     if not _same_sources(info, live.inputs):
         raise ValueError('游戏或 Mod 清单已变化，请恢复对应组合或重新扫描。原包未动。')
     if not _same_result(info, live):

@@ -1,12 +1,20 @@
 {
   "app_id": 1142710,
-  "version": "2.47.4",
+  "version": "2.48.0",
+  "addon_version": "2.48.0",
   "game": "9.0.6",
   "published_file_ids": {
     "core": "3858209010",
     "towns": "3858209123",
     "slots": "3858209179",
-    "army": "3858209261",
     "agents": "3858209312"
+  },
+  "retired": {
+    "army": {
+      "id": "3858209261",
+      "visibility": "private",
+      "merged_into": "core",
+      "since": "2.47.4-r1"
+    }
   }
 }

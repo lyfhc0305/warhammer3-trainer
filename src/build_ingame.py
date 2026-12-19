@@ -493,7 +493,7 @@ PANEL_LUA_FILES = (
     'mod_catalog.lua', 'buff_link.lua', 'buffs.lua', 'manual_battle.lua', 'target_actions.lua', 'mortarchs.lua',
     'town_tiers.lua', 'auto_upgrade.lua', 'auto_skills.lua', 'teleport.lua', 'ancillaries.lua',
     'campaign_ops.lua', 'income.lua', 'profile.lua', 'preload.lua', 'group_frame.lua',
-    'mod_list.lua', 'group_index.lua', 'runtime_elites.lua', 'elite_tabs.lua', 'kit.lua',
+    'mod_list.lua', 'group_index.lua', 'runtime_elites.lua', 'gear_scan.lua', 'elite_tabs.lua', 'kit.lua',
     'faction_mechanics.lua', 'faction_actions.lua', 'faction_view.lua', 'views.lua', 'panel.lua',
 )
 

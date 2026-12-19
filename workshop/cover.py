@@ -2,8 +2,8 @@
 from PIL import Image, ImageDraw, ImageFont
 
 def cover(path, key, title, version):
-    index = ['core', 'towns', 'slots', 'army', 'agents'].index(key)
-    hue = [(16, 85, 79), (45, 71, 111), (99, 59, 100), (132, 44, 35), (91, 85, 43)][index]
+    index = ['core', 'towns', 'slots', 'agents'].index(key)
+    hue = [(16, 85, 79), (45, 71, 111), (99, 59, 100), (91, 85, 43)][index]
     im = Image.new('RGB', (1024, 1024))
     d = ImageDraw.Draw(im)
     gold, ivory = '#d9b57a', '#fff3cf'
@@ -18,8 +18,8 @@ def cover(path, key, title, version):
     label(118, 'W H 3    /    单 人 战 役', 38, gold)
     for r in (204, 188):
         d.line([(512, 390-r), (512+r, 390), (512, 390+r), (512-r, 390), (512, 390-r)], gold, 5)
-    label(380, ['F9', 'Ⅴ', '12', '军', '谍'][index], 144)
+    label(380, ['F9', 'Ⅴ', '12', '谍'][index], 144)
     label(681, title, min(144, 850//len(title)))
-    label(818, ['主包', '城镇方案 A', '方案 B · 五级 + 12 / 6 格', '战斗附加包', '战役附加包'][index], 52, gold)
+    label(818, ['主包', '城镇方案 A', '方案 B · 五级 + 12 / 6 格', '战役附加包'][index], 52, gold)
     label(923, 'WH3PT     /     v' + version, 32)
     im.resize((512, 512), Image.Resampling.LANCZOS).save(path)

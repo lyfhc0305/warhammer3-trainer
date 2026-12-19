@@ -1687,6 +1687,7 @@ views = create_views({
     end,
     mod_stock = function(id) select_native_regiment(extra.runtime.index(id)) end,
     mod_rescan = function() extra.runtime.request(true) end,
+    gear_rescan = function() extra.gear_scan.request(true) end,
     native_select = select_native_regiment, elite_tabs = function() return elite_tabs end,
     arrange_native_cards = arrange_native_cards, targets = function() return target_actions end,
     mortarchs = function() return mortarch_actions end, auto_upgrade = function() return auto_upgrade end,
@@ -1760,6 +1761,8 @@ reset_player_context = function(starting)
     M.native_excluded = {}
     elite.batch=tonumber(cm:get_saved_value(setting('native_ror','batch')))
     extra.runtime.reset()
+    M.gear_scanning, M.gear_scan_status = false, nil
+    if extra.gear_scan and not starting then extra.gear_scan.request() end
     for _, def in ipairs(STRATEGIC.units) do
         M.native_selected[def.id] = elite.active_pick(def)
         M.native_excluded[def.id] = cm:get_saved_value(setting('native_ror_excl', def.id)) == true
@@ -1771,7 +1774,7 @@ reset_player_context = function(starting)
 end
 
 local F = {
-    buffs=create_buffs, faction=create_faction_actions, towns=create_town_tiers,
+    buffs=create_buffs, faction=create_faction_actions, towns=create_town_tiers, gear_scan=create_gear_scan,
     profile=create_profile, auto_skills=create_auto_skills, target_actions=create_target_actions,
     mortarchs=create_mortarch_actions, auto_upgrade=create_auto_upgrade, teleport=create_teleport,
     ancillaries=create_ancillaries, ops=create_campaign_ops, skills=SKILL_DATA, traits=TRAIT_DATA,
@@ -2003,15 +2006,23 @@ local function start()
     -- A Movie pack keeps loading after a game patch, so say so in the panel. Anything
     -- that is not a plain x.y.z version is ignored rather than guessed at.
     local build = STRATEGIC.build
+    extra.gear_scan = F.gear_scan({
+        model=M, seed=STRATEGIC.ancillaries[1] and STRATEGIC.ancillaries[1].id,
+        game=build and build.game or '', callback=player_callback, message=message,
+        refresh=function() if views.ui.group=='神器' and not views.ui.search_open then views.refresh() end end,
+    })
+    M.gear_incompatible=false
     if build and build.game ~= '' and common and common.get_context_value then
         local ok, number = pcall(common.get_context_value, 'CcoGameCore', '', 'BuildNumberShort()')
         local running = ok and type(number) == 'string' and string.match(number, '%d+%.%d+%.%d+')
         if running and running ~= build.game then
+            M.gear_incompatible=true
             message('游戏已更新到 ' .. running .. '，请运行安装器重新适配', true)
         end
     end
 
     -- Last: a failed first render must still leave the launcher and F9 handlers alive.
+    extra.gear_scan.request()
     create_ui()
 end
 
