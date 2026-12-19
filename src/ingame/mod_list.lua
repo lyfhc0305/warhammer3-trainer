@@ -34,7 +34,7 @@ local function read_mod_lists(trace)
         return table.concat(result)
     end
     local function parse(s,source)
-        local dirs,names,seen,excluded,hint_by_key={},{},{},{},{}
+        local dirs,names,seen,excluded,hint_by_key,fixed={},{},{},{},{},{}
         local partial,last_dir=false,nil
         local function add_dir(id)
             if not id or #id>15 then return nil end
@@ -56,8 +56,13 @@ local function read_mod_lists(trace)
                 local norm=value:gsub('\\','/')
                 local wid,wfile=norm:lower():match('/workshop/content/1142710/(%d+)/([^/]+%.pack)$')
                 if wid and wfile then
-                    dir=add_dir(wid) or dir
+                    dir=add_dir(wid)
+                    if not dir then partial=true; return end
                     value=norm:match('([^/]+)$') or value
+                    fixed[value:lower()]=dir
+                elseif norm:lower():match('/common/total war warhammer iii/data/[^/]+%.pack$') then
+                    value=norm:match('([^/]+)$')
+                    fixed[value:lower()]='data/'
                 end
                 local key=value:lower()
                 local stem=key:match('^([^%.]+)%.')
@@ -109,7 +114,7 @@ local function read_mod_lists(trace)
                 hint_dirs[#active]=hint_by_key[low]
             end
         end
-        return {source=source,names=active,dirs=dirs,hint_dirs=hint_dirs,partial=partial}
+        return {source=source,names=active,dirs=dirs,hint_dirs=hint_dirs,fixed=fixed,partial=partial}
     end
     local function read(path,source)
         local file=io.open(path,'rb')
@@ -143,6 +148,7 @@ local function read_mod_lists(trace)
     local app=getenv('APPDATA')
     if app and app:match('^%a:[/\\]') and not find(app,'..',1,true) then
         local ca=app:gsub('\\','/')..'/The Creative Assembly/'
+        add(ca..'TWMM/games/wh3/used_mods.txt','TWMM/games/wh3/used_mods.txt')
         add(ca..'TWMM/used_mods.txt','TWMM/used_mods.txt')
         add(ca..'Warhammer3/scripts/user.script.txt','user.script.txt')
     end

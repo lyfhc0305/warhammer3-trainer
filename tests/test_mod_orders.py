@@ -80,6 +80,31 @@ class OfficialOrders(unittest.TestCase):
             self.assertEqual([o.count for o in sel.orders], [1, 1])
             self.assertFalse(sel.fallback)
 
+    def test_twmm_wh3_launch_and_current_profile_from_official_layout(self):
+        session = self.ca / 'TWMM/config/modprofile_session/wh3.twmods'
+        launch = self.ca / 'TWMM/games/wh3/used_mods.txt'
+        save(self.ca / 'TWMM/games/rome2/used_mods.txt', 'mod "wrong.pack";', 900)
+        save(session, '# TW Mod Profile\n\n\n' + key(123, self.b.name) +
+             'mod_lookup_key://abcdef@game_dir:data/wh3pt_mod_elites.pack\n', 300)
+        self.assertEqual(self.scan().source, mod_orders.TWMM_SESSION)
+        self.assertIn(ep.NAME, self.scan().requested)
+        self.assertEqual(self.scan().paths, (self.b,))
+        save(launch, f'mod "{self.c}";\nmod "{self.a}";\n', 301)
+        self.assertEqual(self.scan().source, mod_orders.TWMM_LAUNCH)
+        self.assertNotIn(ep.NAME, self.scan().requested)
+        self.assertEqual(self.scan().paths, (self.c, self.a))
+        self.legacy(400, False)
+        self.assertIn('自动使用', self.scan().fallback)
+        self.assertEqual(self.scan().paths, (self.c, self.a))
+        self.legacy(500)
+        self.assertEqual(self.scan().paths, (self.a,))
+        save(launch, '', 600)
+        self.assertIn('旧版', self.scan().fallback)
+        save(session, '# TW Mod Profile\n\n', 610)
+        self.legacy(700, False)
+        self.assertFalse(self.scan().paths)
+        self.assertFalse(self.scan().omitted)
+
     def test_empty_goes_both_directions_no_merge_and_no_manual_fallback(self):
         self.legacy(300, False)
         self.assertEqual(self.scan().paths, (self.b,))

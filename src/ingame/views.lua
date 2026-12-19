@@ -848,7 +848,7 @@ local function create_views(ctx)
                 M.selected_cqi and '已选中角色，直接穿戴' or '未选中角色，发入宝库', 'muted')
             local scan=button(parent,'anc_scan',CX+CW-148,62,92,28,M.gear_scanning and '扫描中' or '重扫装备','chip')
             scan:SetDisabled(M.gear_scanning==true)
-            scan:SetTooltipText(M.gear_scan_status or '扫描本局装备，退出游戏后打开「Mod 预加载」补全。',true)
+            scan:SetTooltipText(M.gear_scan_status or '无需预加载包即可扫描本局装备。退出游戏后打开「Mod 预加载」核对并生成。',true)
             button(parent, 'search_open', CX + CW - 50, 62, 44, 28, '搜索', 'chip')
         end
 

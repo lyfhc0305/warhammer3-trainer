@@ -58,8 +58,8 @@ local function create_gear_scan(env)
             return
         end
         local stamp=source()
-        if not stamp or not env.seed then
-            if manual then env.message('请先生成并启用勾选了装备的预加载包',true) end
+        if not cco or not env.seed then
+            if manual then env.message('战役装备数据尚未就绪，请稍后重扫',true) end
             return
         end
         M.gear_scanning=true
@@ -74,7 +74,10 @@ local function create_gear_scan(env)
         local function batch()
             if not size then
                 size,mode,keys=discover()
-                lines[1]='WH3PT-GEAR-1\t'..env.game..'\t'..stamp
+                -- A first campaign has no pack signature. Keep these
+                -- observations separate from the signed-list format.
+                lines[1]=stamp and ('WH3PT-GEAR-1\t'..env.game..'\t'..stamp)
+                    or ('WH3PT-GEAR-2\t'..env.game..'\tcampaign')
             end
             local host,path
             if mode then host,path=query(mode) end

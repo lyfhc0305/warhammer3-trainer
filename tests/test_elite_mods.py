@@ -910,7 +910,8 @@ class ModCampaignTests(unittest.TestCase):
               'MOD "刀兵.pack"; mod "other.pack"; mod "OTHER.pack"; exclude_pack_file "other.pack";')
         root='C:/Profile/The Creative Assembly/'
         for name,encoding in [('mod_list.txt','utf-8-sig'),('used_mods.txt','utf-16'),
-                (root+'TWMM/used_mods.txt','utf-16-le'),(root+'Warhammer3/scripts/user.script.txt','utf-16-be')]:
+                (root+'TWMM/used_mods.txt','utf-16-le'),(root+'TWMM/games/wh3/used_mods.txt','utf-8'),
+                (root+'Warhammer3/scripts/user.script.txt','utf-16-be')]:
             with self.subTest(name=name):
                 ctx=self.campaign()
                 self.mount(ctx,{name:line.encode(encoding),
@@ -932,6 +933,17 @@ class ModCampaignTests(unittest.TestCase):
         ctx.api.click('mod_stock_storm-tank')
         self.flush(ctx,12)
         self.assertEqual(list(ctx.g.mod_adds.values()),['storm-tank'])
+
+    def test_twmm_absolute_pack_uses_its_own_id_only(self):
+        ctx = self.campaign()
+        self.mount(ctx, {'C:/Profile/The Creative Assembly/TWMM/games/wh3/used_mods.txt':
+                         'mod "D:/Steam/steamapps/workshop/content/1142710/42/units.pack";',
+                         '../../workshop/content/1142710/42/units.pack': self.route_pack(['storm-tank']),
+                         'data/units.pack': self.route_pack(['other'])})
+        self.expect_tank(ctx, 'special')
+        self.flush(ctx, 12)
+        self.assertIn('../../workshop/content/1142710/42/units.pack', ctx.g.probe_paths.values())
+        self.assertNotIn('data/units.pack', ctx.g.probe_paths.values())
 
     def test_other_launchers_select_one_order_with_better_live_coverage(self):
         ctx=self.campaign()

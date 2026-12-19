@@ -51,6 +51,8 @@ def _parse_text_list(path, content):
 
 LEGACY = '20190104-moddata.dat'
 TWMM = 'TWMM/used_mods.txt'
+TWMM_LAUNCH = 'TWMM/games/wh3/used_mods.txt'
+TWMM_SESSION = 'TWMM/config/modprofile_session/wh3.twmods'
 TRAINER_PACKS = frozenset({'wh3pt_mod_elites.pack', 'wh3pt_local_elites.pack',
                            *(f'wh3pt_ws_{k}.pack' for k in ('core', 'army', 'agents', 'slots', 'towns'))})
 
@@ -67,8 +69,10 @@ class Order:
     def title(self):
         if self.source == LEGACY:
             return '旧版启动器'
-        if self.source == TWMM:
+        if self.source == TWMM_LAUNCH:
             return '抢先体验版 · 启动清单'
+        if self.source == TWMM:
+            return '抢先体验版 · 旧路径'
         if self.source.startswith('TWMM/config/'):
             return '抢先体验版 · 当前方案'
         return self.source
@@ -132,7 +136,7 @@ def _parse(path, content):
             names.append(pack)
         return names, dirs, set()
     result = _parse_text_list(path, content)
-    if path.parent.name == 'TWMM' and not any(result) and any(
+    if path.parent.name in ('TWMM', 'wh3') and not any(result) and any(
             line.strip() and not line.lstrip().startswith(('#', '//', '--', ';')) for line in content.splitlines()):
         raise ValueError('抢先体验版清单格式异常，请在 TWMM 中重新保存')
     return result
@@ -142,7 +146,10 @@ def choose(game, ca, ignore, manual=None):
     """Compare live snapshots only. Saved profiles are opt-in for this window."""
     twmm = ca / 'TWMM'
     sessions = twmm / 'config/modprofile_session'
-    candidates = [game / 'used_mods.txt', game / 'mod_list.txt', twmm / 'used_mods.txt',
+    # TWMM saves the active selection on close and writes a separate
+    # per-game launch file on Play. Prefer the latter for identical times.
+    candidates = [ca / TWMM_LAUNCH, ca / TWMM_SESSION,
+                  game / 'used_mods.txt', game / 'mod_list.txt', twmm / 'used_mods.txt',
                   ca / 'Warhammer3/scripts/user.script.txt', ca / 'Launcher' / LEGACY]
     # TWMM shares this folder with other Total War games. Match the title
     # or Steam ID in the session name, even if another game's file contains
@@ -161,8 +168,8 @@ def choose(game, ca, ignore, manual=None):
     for path in candidates:
         if path != manual and not path.is_file():
             continue
-        source = path.relative_to(ca).as_posix() if path.parent in (twmm, sessions) else path.name
-        if path.suffix.casefold() == '.twmods':
+        source = path.relative_to(ca).as_posix() if path.is_relative_to(twmm) else path.name
+        if path.suffix.casefold() == '.twmods' and path != ca / TWMM_SESSION:
             source = 'TWMM/' + path.name
         stamp = 0
         try:

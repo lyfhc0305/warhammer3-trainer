@@ -250,6 +250,8 @@ local function create_group_index(trace,categories,base_pools)
                 return done(db)
             end
             local function open_pack()
+                local fixed=plan.fixed and plan.fixed[name:lower()]
+                if fixed then return io.open(fixed..name,'rb') end
                 local f=io.open('data/'..name,'rb')
                 if f then return f end
                 local hint=plan.hint_dirs and plan.hint_dirs[index]
