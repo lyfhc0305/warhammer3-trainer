@@ -30,7 +30,7 @@ local COMMANDS = {
     {id='teleport_camera', label='镜头中心传送', short='镜头中心传送', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='传送', hint='将选中军队或英雄传至当前镜头中心'},
     {id='xp_selected', label='选中角色注入经验', short='选中角色经验', unit='XP', default=10000, step=5000, max=500000, integer=true, btn='注入', hint='为选中角色加经验'},
     {id='xp_all', label='全军将领注入经验', short='全军将领经验', unit='XP', default=10000, step=5000, max=500000, integer=true, btn='注入', hint='为在役将领加经验'},
-    {id='unit_rank', label='全军兵牌等级', short='全军兵牌等级', unit='级', default=9, step=1, max=9, integer=true, btn='设置', hint='含精英，排除领主/英雄'},
+    {id='unit_rank', label='全军兵牌等级', short='全军兵牌等级', unit='级', min=0, default=9, step=1, max=9, integer=true, btn='设置', hint='含精英，排除领主/英雄'},
     {id='points_per_rank', label='每级技能点', short='每级技能点', unit='点', default=1, min=1, step=1, max=10, integer=true, btn='设置', hint='我方领主和英雄每级共得 1～10 点，含原版 1 点'},
     {id='skill_points', label='选中角色技能点', short='选中角色技能点', unit='点', default=10, min=0, step=1, max=99, integer=true, btn='设置', hint='设置选中角色可用技能点'},
     {id='auto_skills', label='自动加点', short='自动加点', unit='', default=1, step=1, max=1, integer=true, toggle=true, btn='开关', hint='回合开始和升级时自动加点，多选一技能留给你'},
@@ -553,29 +553,35 @@ end
 local function clear_all()
     if M.busy then error('请等待上一次操作完成') end
     faction()
-    if set_native_recruitment then set_native_recruitment(false, true) end
-    if mortarch_actions then mortarch_actions.toggle(false) end
-    if auto_upgrade then auto_upgrade.toggle(false) end
-    extra.buffs.apply({})
-    extra.faction.apply({})
-    local town_ok, town_error = pcall(extra.towns.ensure)
+    local errs = {}
+    local function try_off(fn, ...)
+        local ok, err = pcall(fn, ...)
+        if not ok then errs[#errs + 1] = tostring(err):gsub('^.-:%d+:%s*', '') end
+    end
+    if set_native_recruitment then try_off(set_native_recruitment, false, true) end
+    if mortarch_actions then try_off(mortarch_actions.toggle, false) end
+    if auto_upgrade then try_off(auto_upgrade.toggle, false) end
+    try_off(extra.buffs.apply, {})
+    try_off(extra.faction.apply, {})
+    try_off(extra.towns.ensure)
+    if extra.slots then try_off(extra.slots.ensure) end
     if auto_skills then
-        auto_skills.toggle(false)
-        auto_skills.set_per_rank(1)
+        try_off(auto_skills.toggle, false)
+        try_off(auto_skills.set_per_rank, 1)
         cmd_draft.points_per_rank = '1'
         views.sync_cmd_input('points_per_rank')
     end
-    if extra.teleport then extra.teleport.toggle(false) end
-    local map_ok, map_error = pcall(set_full_map, false)
-    for _, def in ipairs(CATALOG) do disable_feature(def) end
+    if extra.teleport then try_off(extra.teleport.toggle, false) end
+    try_off(set_full_map, false)
+    for _, def in ipairs(CATALOG) do try_off(disable_feature, def) end
     M.busy = true
     local function finish_clear()
         if income_actions.pending() then player_callback(finish_clear, 0.2); return end
         M.busy = false
         guarded(function()
-            if not map_ok then error(map_error) end
-            if not town_ok then error(town_error) end
+            if errs[1] then error(errs[1]) end
             assert(extra.towns.ready(), '小城建筑限制未完成，请重试')
+            if extra.slots then assert(extra.slots.ready(), '扩容建筑限制未完成，请重试') end
             if income_actions.failure() then error(income_actions.failure()) end
             for _, def in ipairs(CATALOG) do
                 if read(def) then error('仍有加成未移除：' .. def.label) end
@@ -623,12 +629,13 @@ end
 
 -- Strategic actions use live faction/army interfaces and confirm model changes.
 local function strategic_name(def)
-    if def.label and def.label ~= '' then return def.label end
+    if def.runtime then return def.label end
+    if not def.mod and def.label and def.label ~= '' then return def.label end
     if effect and effect.get_localised_string then
         local ok, text = pcall(effect.get_localised_string, def.loc)
         if ok and text and text ~= '' and text ~= def.loc then return text end
     end
-    return def.id
+    return def.label and def.label ~= '' and def.label or def.id
 end
 -- Mystic sigils are unspent initiative points, not a pooled resource balance.
 -- Preserve allocated points and all native sources by adjusting our own bundle.
@@ -668,10 +675,14 @@ local function sigil_resource(f, def)
         return 0
     end
     local function apply(amount)
+        if amount == 0 then
+            cm:remove_effect_bundle('wh3pt_sigils', f:name())
+            return
+        end
         local b = cm:create_new_custom_effect_bundle('wh3pt_sigils')
         assert(b and not b:is_null_interface(), '符印效果包不可用')
         b:set_duration(0)
-        b:add_effect(effect_key, 'faction_to_faction_own', amount)
+        assert(b:add_effect(effect_key, 'faction_to_faction_own', amount) ~= false, '符印效果写入失败')
         cm:apply_custom_effect_bundle_to_faction(b, f)
     end
     return {
@@ -721,6 +732,32 @@ local elite = {
     pending = false, revision = 0, waiting = false, announce = false,
     registering = nil, checks = 0, preseeding = false, next_index = 1, attempted = {}, fresh = {},
 }
+-- Keep the original private roster isolated. The display list later includes
+-- live Mod IDs, which must never enter register_empty or the zero-stock loop.
+elite.originals = {}
+for i, def in ipairs(STRATEGIC.units) do elite.originals[i]=def end
+elite.base_count=#elite.originals
+function elite.load_catalog()
+    -- Keep the shared table object. Views, native tabs and profiles all refer
+    -- to it. A second first-tick callback must not append the same rows again.
+    local units=STRATEGIC.units
+    for i=#units,elite.base_count+1,-1 do units[i]=nil; elite.originals[i]=nil end
+    M.preloaded,M.preload_error=0,nil
+    local ok,rows=pcall(read_preloaded_elites,STRATEGIC,setting)
+    if not ok then
+        M.preload_error=tostring(rows):gsub('^.-:%d+:%s*','')
+        elite_trace('preload fallback',M.preload_error)
+        return
+    end
+    for _,def in ipairs(rows) do
+        def.index=#units+1
+        units[def.index],elite.originals[def.index]=def,def
+    end
+    elite.original_keys = {}
+    for _, def in ipairs(elite.originals) do elite.original_keys[def.native_key] = true end
+    M.preloaded=#rows
+    if #rows>0 then elite_trace('preloaded elites',#rows) end
+end
 local POOL_STOCK, CAP_SOURCE = 20, 'wh3pt_elite_stock'
 local function pool_units()
     local pool = faction():mercenary_pool()
@@ -751,10 +788,14 @@ local function pool_entries()
         if count == POOL_STOCK and max == POOL_STOCK then ready[key] = true end
     end
     publish_chieftain_stock(result)
+    local orig = elite.original_keys
+    for key, v in pairs(M.native_ready or {}) do
+        if v and not (orig and orig[key]) then ready[key] = true end
+    end
     M.native_ready = ready
     return result
 end
-local function register_empty(f, key, reason)
+function elite.check_append(f)
     if faction_name == 'wh3_dlc25_nur_tamurkhan' and not elite.chief_checked then
         -- A conflicting UI mod can shadow the CCO override. Verify the exact
         -- numeric lookup before the first append, never probe the native list.
@@ -766,6 +807,9 @@ local function register_empty(f, key, reason)
         elite.chief_checked = true
         elite_trace('chieftain stock verified', unit, value)
     end
+end
+local function register_empty(f, key, reason)
+    elite.check_append(f)
     elite.attempted[key] = true
     elite_trace(reason, key)
     cm:add_unit_to_faction_mercenary_pool(f, key, 'wh3_main_regiments_of_renown_pool',
@@ -787,9 +831,19 @@ local function set_pool_stock(f, key, entry, target)
 end
 local function regiment_owned(def)
     -- Check the original record. WH3 rejects a Movie pack that writes the ownership junction.
+    if def.runtime then return true end -- ownership checked at scan and again before writes
     if not common or not common.get_context_value then return false end
     local ok, owned = pcall(common.get_context_value, 'CcoMainUnitRecord', def.id, 'IsOwned')
-    return ok and owned == true
+    if not ok or owned ~= true then return false end
+    if def.mod then
+        -- A different launcher/profile can omit a pack selected at install.
+        -- Only register a mod if both original and private records resolve.
+        for _, key in ipairs({def.id, def.native_key}) do
+            local found, value = pcall(common.get_context_value, 'CcoMainUnitRecord', key, 'Key')
+            if not found or value ~= key then return false end
+        end
+    end
+    return true
 end
 local function native_wanted(def)
     if not M.native_enabled or not regiment_owned(def) then return false end
@@ -797,6 +851,21 @@ local function native_wanted(def)
         return not (M.native_excluded and M.native_excluded[def.id])
     end
     return M.native_selected[def.id] == true
+end
+-- A manual restart activates only the clicked roster. Keep remembered
+-- foreign/mod choices separate until the player turns the master switch on.
+-- Stamp picks so a later scan (even after reloading) cannot wake paused IDs.
+function elite.remembered(def)
+    return cm:get_saved_value(setting(def.runtime and 'mod_ror_stock' or 'native_ror',def.id))==true
+end
+function elite.active_pick(def)
+    return elite.remembered(def) and (not elite.batch
+        or cm:get_saved_value(setting('native_ror_pick',def.id))==elite.batch)
+end
+function elite.save_pick(def,on,remember)
+    M.native_selected[def.id]=on
+    cm:set_saved_value(setting(def.runtime and 'mod_ror_stock' or 'native_ror',def.id),remember or on)
+    if elite.batch then cm:set_saved_value(setting('native_ror_pick',def.id),on and elite.batch or 0) end
 end
 local function has_unready_wanted()
     if not M.native_enabled then return false end
@@ -811,7 +880,7 @@ local function has_unready_wanted()
 end
 local function pending_wanted_info()
     local count, first_name = 0, nil
-    for _, def in ipairs(STRATEGIC.units) do
+    for _, def in ipairs(elite.originals) do
         if not M.native_ready[def.native_key] and native_wanted(def) then
             count = count + 1
             if not first_name then first_name = strategic_name(def) end
@@ -846,7 +915,7 @@ local function sync_native_pool()
         elite.registering = nil
     end
     local fresh_upgraded = false
-    for _, def in ipairs(STRATEGIC.units) do
+    for _, def in ipairs(elite.originals) do
         local key = def.native_key
         local entry = entries[key]
         if native_wanted(def) and entry and elite.fresh[key] then
@@ -856,7 +925,7 @@ local function sync_native_pool()
         end
     end
     if fresh_upgraded then return nil end
-    for _, def in ipairs(STRATEGIC.units) do
+    for _, def in ipairs(elite.originals) do
         local wanted = native_wanted(def)
         if wanted and not entries[def.native_key] then
             local key = def.native_key
@@ -866,7 +935,7 @@ local function sync_native_pool()
         end
         if entries[def.native_key] then expected[def.native_key] = wanted and POOL_STOCK or 0 end
     end
-    for _, def in ipairs(STRATEGIC.units) do
+    for _, def in ipairs(elite.originals) do
         local key = def.native_key
         local entry = entries[key]
         if entry then
@@ -877,6 +946,12 @@ local function sync_native_pool()
                 elite_trace('sync: pool add done', key)
             end
         end
+    end
+    local ok_mod, mod_expected, changed = pcall(extra.runtime.stock, f, entries)
+    if ok_mod and changed then return nil end
+    if not ok_mod then
+        elite_trace('mod stock failed', tostring(mod_expected))
+        mod_expected = false
     end
     -- Native per-army RoR limit (including Nagash's 2-slot limit).
     elite_trace('sync: cap bundle', M.native_enabled)
@@ -892,9 +967,9 @@ local function sync_native_pool()
         cm:remove_effect_bundle(PREFIX .. 'native_ror', faction_name)
     end
     elite_trace('sync: done')
-    return expected
+    return expected, mod_expected
 end
-local function verify_native_pool(expected)
+local function verify_native_pool(expected, mod_expected)
     elite_trace('verify: read pool')
     local entries = pool_entries()
     for key, count in pairs(expected) do
@@ -916,7 +991,10 @@ local function verify_native_pool(expected)
         end
     end
     if cap_found ~= M.native_enabled then error('精英军队数量上限效果未生效，请重试') end
+    if mod_expected == false then error('Mod 招募池同步失败，请检查精英日志') end
+    local notice=extra.runtime.verify(mod_expected, entries, faction())
     elite_trace('verify: done')
+    return notice
 end
 local function native_recruitment_display()
     if type(find_uicomponent) ~= 'function' then return nil end
@@ -948,14 +1026,17 @@ local function arrange_native_cards()
         if depth > 24 or budget <= 0 or (cell and named[cell_key(cell)]) then return end
         budget = budget - 1
         local id = node:Id()
-        if id == 'unit_listview_holder' then return end
+        if id == 'unit_listview_holder' or id==PREFIX..'dynamic_list' or id==PREFIX..'elite_tabs' then return end
         local card = entry or node
         local key, record = known[id] and id or nil, nil
-        if not key then
-            local ok, value = pcall(function() return node:GetContextObject('CcoMainUnitRecord'):Call('Key') end)
-            if ok and type(value) == 'string' and value ~= '' then
-                record = value
-                if known[value] then key = value end
+        if not key and node.GetContextObject then
+            local ok, ctx_obj = pcall(node.GetContextObject, node, 'CcoMainUnitRecord')
+            if ok and ctx_obj then
+                local ok_v, value = pcall(ctx_obj.Call, ctx_obj, 'Key')
+                if ok_v and type(value) == 'string' and value ~= '' then
+                    record = value
+                    if known[value] then key = value end
+                end
             end
         end
         if key and not by_key[key] then by_key[key] = card end
@@ -972,7 +1053,8 @@ local function arrange_native_cards()
         local row = in_view and id == 'list_box'
         if row then boxes[#boxes + 1] = node end
         for i = 0, node:ChildCount() - 1 do
-            local child = UIComponent(node:Find(i))
+            local addr = node:Find(i)
+            local child = addr and UIComponent(addr) or nil
             if child then
                 local next_entry = id == 'list_box' and child or entry
                 walk(child, depth + 1, next_entry, row and child or cell, in_view)
@@ -984,7 +1066,7 @@ local function arrange_native_cards()
     elite_trace('arrange: reveal', #cards, #boxes, 20000 - budget)
     elite_tabs.reveal(cards)
     elite_trace('arrange: duplicates')
-    for _, def in ipairs(STRATEGIC.units) do
+    for _, def in ipairs(elite.originals) do
         local unlocked = by_key[def.native_key]
         local original = by_key[def.id]
         if original and original ~= unlocked then
@@ -1020,8 +1102,8 @@ local function recruitment_drawer_open()
     return ok_r and drawer and drawer:Visible(true)
 end
 local function next_preseed_index(entries, first)
-    for i = first, #STRATEGIC.units do
-        local def = STRATEGIC.units[i]
+    for i = first, #elite.originals do
+        local def = elite.originals[i]
         if not entries[def.native_key] and not elite.attempted[def.native_key] and regiment_owned(def) then
             return i
         end
@@ -1059,7 +1141,7 @@ schedule_native_preseed = function(delay)
         end
         local index = next_preseed_index(entries, elite.next_index)
         if index then
-            local def = STRATEGIC.units[index]
+            local def = elite.originals[index]
             local key = def.native_key
             local ok_add, err = pcall(register_empty, f, key, 'preseed empty')
             if not ok_add then
@@ -1100,21 +1182,20 @@ local function schedule_native_sync(announce, reason)
         elite.pending = false
         local ok = guarded(function()
             local display = native_recruitment_display()
-            if display and display:Visible(true) then
+            if recruitment_drawer_open() then
                 -- The open native window retains pointers into the mercenary pool.
                 -- Even a successful insertion can crash the next native UI frame.
-                arrange_native_cards()
+                if display and display:Visible(true) then arrange_native_cards() end
                 if elite.announce then
                     if has_unready_wanted() then M.native_syncing = true end
                     if render then render() end
-                    message('已记录选择。请关闭游戏的精英招募窗口，关闭后自动更新招募池')
+                    message('已记录选择。请关闭游戏的精英招募窗口、招募栏或战前窗口，关闭后自动更新招募池')
                 end
                 if not elite.waiting then
                     elite.waiting = true
                     elite_trace('sync: waiting for recruitment window to close')
                     local function wait_for_close()
-                        local current = native_recruitment_display()
-                        if current and current:Visible(true) then
+                        if recruitment_drawer_open() then
                             player_callback(wait_for_close, 0.3)
                         else
                             elite.waiting = false
@@ -1125,7 +1206,7 @@ local function schedule_native_sync(announce, reason)
                 end
                 return
             end
-            local expected = sync_native_pool()
+            local expected, mod_expected = sync_native_pool()
             if not expected then
                 M.native_syncing = true
                 if elite.announce then
@@ -1143,7 +1224,8 @@ local function schedule_native_sync(announce, reason)
                 return
             end
             local report = elite.announce
-            elite.announce = false
+            if mod_expected then mod_expected.focus=elite.focus end
+            elite.announce,elite.focus = false,nil
             local revision = elite.revision
             player_callback(function()
                 if revision ~= elite.revision then
@@ -1151,10 +1233,10 @@ local function schedule_native_sync(announce, reason)
                     return
                 end
                 local verified = guarded(function()
-                    verify_native_pool(expected)
+                    local notice=verify_native_pool(expected, mod_expected)
                     M.native_syncing = false
                     arrange_native_cards()
-                    if report then message(M.native_enabled and '精英招募池已更新，可打开游戏的精英招募窗口' or '精英解锁已关闭；已招募部队保留') end
+                    if report then message(notice or (M.native_enabled and '精英招募池已更新，可打开游戏的精英招募窗口' or '精英解锁已关闭，已招募部队保留')) end
                 end)
                 if not verified then M.native_syncing = false end
                 elite_trace('render')
@@ -1165,6 +1247,7 @@ local function schedule_native_sync(announce, reason)
         end)
         if not ok then
             M.native_syncing = false
+            elite.announce, elite.focus = false, nil
             if render then guarded(render) end
         end
     end
@@ -1173,8 +1256,14 @@ end
 set_native_recruitment = function(enabled, quiet)
     faction()
     elite.revision = elite.revision + 1
+    elite.focus=nil
     M.native_enabled = enabled == true
     if M.native_enabled and M.native_excluded then
+        if elite.batch then
+            elite.batch=nil
+            cm:clear_saved_value(setting('native_ror','batch'))
+            for _,def in ipairs(STRATEGIC.units) do M.native_selected[def.id]=elite.remembered(def) end
+        end
         for id, excl in pairs(M.native_excluded) do
             if excl then
                 M.native_excluded[id] = false
@@ -1188,44 +1277,37 @@ end
 local function select_native_regiment(index)
     local f = faction()
     local def = assert(STRATEGIC.units[index], '未知精英兵种')
+    if def.runtime and not (M.native_enabled and M.native_selected[def.id]) then
+        assert(extra.runtime.valid(def.id), '该 Mod 兵种当前不可用')
+    end
     assert(regiment_owned(def), '游戏未确认拥有此精英兵种')
+    elite.focus=def.runtime and def.id or nil
     elite.revision = elite.revision + 1
-    if regiment_belongs_to_faction(def, f) then
-        if not M.native_enabled then
-            for _, u in ipairs(STRATEGIC.units) do
-                if regiment_belongs_to_faction(u, f) then
-                    local excl = u.id ~= def.id
-                    M.native_excluded[u.id] = excl
-                    cm:set_saved_value(setting('native_ror_excl', u.id), excl)
-                end
-            end
-            M.native_enabled = true
-            cm:set_saved_value(setting('native_ror', 'enabled'), true)
-            elite_trace('click', def.id, 'add')
-        else
-            local next_excl = not M.native_excluded[def.id]
-            M.native_excluded[def.id] = next_excl
-            cm:set_saved_value(setting('native_ror_excl', def.id), next_excl)
-            elite_trace('click', def.id, next_excl and 'remove' or 'add')
-        end
-        schedule_native_sync(true)
-        return
-    end
-    elite_trace('click', def.id, M.native_selected[def.id] and 'remove' or 'add')
-    M.native_selected[def.id] = not M.native_selected[def.id]
-    cm:set_saved_value(setting('native_ror', def.id), M.native_selected[def.id])
-    if M.native_selected[def.id] then
-        if not M.native_enabled then
-            for _, u in ipairs(STRATEGIC.units) do
-                if regiment_belongs_to_faction(u, f) then
-                    M.native_excluded[u.id] = true
-                    cm:set_saved_value(setting('native_ror_excl', u.id), true)
-                end
+    if not M.native_enabled then
+        local serial=setting('native_ror','serial')
+        elite.batch=(tonumber(cm:get_saved_value(serial)) or 0)+1
+        cm:set_saved_value(serial,elite.batch)
+        cm:set_saved_value(setting('native_ror','batch'),elite.batch)
+        M.native_selected={}
+        for _,u in ipairs(elite.originals) do
+            if regiment_belongs_to_faction(u,f) then
+                M.native_excluded[u.id]=true
+                cm:set_saved_value(setting('native_ror_excl',u.id),true)
             end
         end
-        M.native_enabled = true
+        M.native_enabled=true
+        cm:set_saved_value(setting('native_ror','enabled'),true)
     end
-    cm:set_saved_value(setting('native_ror', 'enabled'), M.native_enabled)
+    local add
+    if regiment_belongs_to_faction(def,f) then
+        add=M.native_excluded[def.id]==true
+        M.native_excluded[def.id]=not add
+        cm:set_saved_value(setting('native_ror_excl',def.id),not add)
+    else
+        add=not M.native_selected[def.id]
+        elite.save_pick(def,add)
+    end
+    elite_trace('click',def.id,add and 'add' or 'remove')
     schedule_native_sync(true)
 end
 
@@ -1375,6 +1457,12 @@ local function snapshot(with_inputs)
         auto_upgrade_reserve = auto_upgrade and auto_upgrade.reserve() or 0,
         points_per_rank = auto_skills.per_rank(),
         auto_skills = auto_skills and auto_skills.enabled() or false}
+    if elite.batch then
+        snap.native_batch,snap.remembered=elite.batch,{}
+        for _,def in ipairs(STRATEGIC.units) do
+            if elite.remembered(def) then snap.remembered[def.id]=true end
+        end
+    end
     if with_inputs then snap.inputs = {auto_upgrade = cmd_draft.auto_upgrade}
     else snap.faction_special = extra.faction.snapshot() end
     for _, def in ipairs(CATALOG) do
@@ -1402,12 +1490,20 @@ local function restore_switches(snap, loading)
     local switch_changed = 0
     local native_dirty = snap.native ~= M.native_enabled
     if snap.native_selected or snap.native_excluded then
+        extra.runtime.profile(snap.mod_choices)
+        if elite.batch~=snap.native_batch then
+            elite.batch=snap.native_batch
+            if elite.batch then cm:set_saved_value(setting('native_ror','batch'),elite.batch)
+            else cm:clear_saved_value(setting('native_ror','batch')) end
+            native_dirty=true
+        end
         for _, def in ipairs(STRATEGIC.units) do
             if snap.native_selected then
                 local ws = snap.native_selected[def.id] == true
-                if (M.native_selected[def.id] == true) ~= ws then
-                    M.native_selected[def.id] = ws
-                    cm:set_saved_value(setting('native_ror', def.id), ws)
+                local remember = ws or (snap.remembered and snap.remembered[def.id]==true) or false
+                if (M.native_selected[def.id] == true) ~= ws or elite.remembered(def)~=remember
+                    or elite.active_pick(def)~=ws then
+                    elite.save_pick(def,ws,remember)
                     native_dirty = true
                 end
             end
@@ -1503,15 +1599,19 @@ local function restore(snap, title, loading, on_ready)
     if snap.full_map ~= nil and set_full_map(snap.full_map) then
         switch_changed = switch_changed + 1
     end
-    if on_ready then on_ready() end
+    -- Disable before enabling so mutually exclusive bundles (e.g. healing/revive) never collide.
     for _, c in ipairs(changed) do
-        if c.val ~= nil then apply_single_bundle(f, c.def, c.val) else disable_feature(c.def) end
+        if c.val == nil then disable_feature(c.def) end
+    end
+    for _, c in ipairs(changed) do
+        if c.val ~= nil then apply_single_bundle(f, c.def, c.val) end
     end
     if not snap.preset then
         local count
         count, native_dirty = restore_switches(snap, loading)
         switch_changed = switch_changed + count
     end
+    if on_ready then on_ready() end
     M.busy = true
     note_wait('正在' .. action .. '……')
     when_settled(function()
@@ -1570,7 +1670,8 @@ end
 -- UI wiring: the kit draws, the views decide what to draw, this file acts.
 -- ===========================================================================
 local K = create_kit({prefix = PREFIX, fonts = UI_FONTS, controls = controls, pages = #PAGES})
-elite_tabs = create_elite_tabs({units = STRATEGIC.units, prefix = PREFIX, px = K.px, make = K.make})
+elite_tabs = create_elite_tabs({units = STRATEGIC.units, prefix = PREFIX, px = K.px, make = K.make, chars=K.utf8_chars, model=M,
+    dynamic=function() return extra.runtime.dynamic_list() end})
 views = create_views({
     buffs = function() return extra.buffs end, faction_actions = function() return extra.faction end,
     prefix = PREFIX, kit = K, model = M, pages = PAGES, commands = COMMANDS, strategic = STRATEGIC,
@@ -1580,6 +1681,12 @@ views = create_views({
     faction = faction, faction_name = function() return faction_name end, read = read, active_items = active_items,
     apply = apply, apply_preset = apply_preset, clear_all = clear_all, command = run_command_action,
     set_resource = set_resource, native_toggle = function(enabled) set_native_recruitment(enabled) end,
+    mod_buy = function(id)
+        if not guarded(function() extra.runtime.purchase(id) end) then M.dynamic_message=M.status end
+        arrange_native_cards()
+    end,
+    mod_stock = function(id) select_native_regiment(extra.runtime.index(id)) end,
+    mod_rescan = function() extra.runtime.request(true) end,
     native_select = select_native_regiment, elite_tabs = function() return elite_tabs end,
     arrange_native_cards = arrange_native_cards, targets = function() return target_actions end,
     mortarchs = function() return mortarch_actions end, auto_upgrade = function() return auto_upgrade end,
@@ -1619,6 +1726,8 @@ reset_player_context = function(starting)
     if extra.ops then extra.ops.reset() end
     M.selected_cqi, M.busy, M.native_syncing, M.native_ready = nil, false, false, {}
     elite.pending, elite.waiting, elite.announce = false, false, false
+    elite.focus,M.dynamic_message=nil,nil
+    elite_tabs.select('all')
     elite.registering, elite.checks = nil, 0
     elite.preseeding, elite.next_index, elite.attempted, elite.fresh = false, 1, {}, {}
     elite.chief_stock, elite.chief_checked, elite.chief_pending = {}, false, false
@@ -1649,13 +1758,16 @@ reset_player_context = function(starting)
     if M.full_map or was_open then guarded(reapply_full_map) end
     M.native_selected = {}
     M.native_excluded = {}
+    elite.batch=tonumber(cm:get_saved_value(setting('native_ror','batch')))
+    extra.runtime.reset()
     for _, def in ipairs(STRATEGIC.units) do
-        M.native_selected[def.id] = cm:get_saved_value(setting('native_ror', def.id)) == true
+        M.native_selected[def.id] = elite.active_pick(def)
         M.native_excluded[def.id] = cm:get_saved_value(setting('native_ror_excl', def.id)) == true
     end
     views.reset()
     if cm:get_saved_value(setting('native_ror', 'enabled')) ~= nil then schedule_native_sync(false) end
     maybe_start_preseed()
+    extra.runtime.request()
 end
 
 local F = {
@@ -1669,6 +1781,9 @@ local function start()
     if cm:is_multiplayer() then out('[WH3PT] Disabled in multiplayer'); return end
     faction_name = cm:get_local_faction_name(true)
     faction()
+    elite.load_catalog()
+    load_mod_catalog('gear',STRATEGIC.ancillaries)
+    load_mod_catalog('buff',STRATEGIC.buffs)
     extra.buffs = F.buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
     extra.faction = F.faction({data=STRATEGIC, model=M, faction=faction, setting=setting,
         resource=resource_interface, entries=pool_entries, owned=regiment_owned, paused=pre_battle_open,
@@ -1681,6 +1796,16 @@ local function start()
         extra.slots = F.towns({data={installed=true, locks=STRATEGIC.slot_locks},
             expansion=true, faction=faction, callback=player_callback, guard=guarded})
     end
+    extra.runtime = create_runtime_elites({
+        model=M, units=STRATEGIC.units, static_count=#elite.originals, base_ids=STRATEGIC.base_unit_ids, stock=POOL_STOCK,
+        categories=STRATEGIC.elite_categories, pools=STRATEGIC.elite_pools, active_pick=elite.active_pick,
+        faction=faction, callback=player_callback, setting=setting, trace=elite_trace,
+        guard=guarded, message=message, check_append=elite.check_append,
+        prebattle=pre_battle_open, redraw=arrange_native_cards,
+        update_tabs=elite_tabs.update,
+        refresh=function() if views.ui.group == '精英' then views.refresh() end end,
+        sync=function(report) schedule_native_sync(report==true, 'live mod stock') end,
+    })
     reset_player_context(true)
     -- Both the end-turn sequence and campaign cutscenes can restore the shroud.
     local function refresh_full_map()
@@ -1748,7 +1873,7 @@ local function start()
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     mortarch_actions = F.mortarchs({faction=faction, message=message, callback=player_callback, guard=guarded})
     auto_upgrade = F.auto_upgrade({faction=faction, setting=setting, message=message, journal=file_journal,
-        permits=extra.towns.permits,
+        permits=function(key) return extra.towns.permits(key) and (not extra.slots or extra.slots.permits(key)) end,
         callback=player_callback, guard=guarded, render=function() views.refresh() end})
     cmd_draft.points_per_rank = tostring(auto_skills.per_rank())
     extra.teleport = F.teleport({faction=faction, message=message, journal=file_journal, character=current_char,
@@ -1797,6 +1922,13 @@ local function start()
             return nil
         end)
         return not ok or owner == nil or owner == faction_name
+    end
+    for _, event in ipairs({'FactionTurnStart','MissionSucceeded'}) do
+        local name = PREFIX .. 'discover_elites_' .. event
+        core:remove_listener(name)
+        core:add_listener(name, event, context_belongs_to_player, function()
+            guarded(function() faction(); extra.runtime.request() end)
+        end, true)
     end
     -- Purchases and recruitment also change vanilla stock with elite mode off.
     -- Read at the event and once after the campaign has consumed queued changes.

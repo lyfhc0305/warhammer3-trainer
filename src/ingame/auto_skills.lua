@@ -322,7 +322,7 @@ local function create_auto_skills(env)
                 local key = ask(cqi, path .. '.Key')
                 local lv, total = ask(cqi, path .. '.Level'), ask(cqi, path .. '.TotalLevels')
                 local status = ask(cqi, path .. '.Status')
-                if type(key) ~= 'string' or key == '' or key:find('[|\n]') or not whole(lv)
+                if type(key) ~= 'string' or key == '' or key:match('[|\n]') or not whole(lv)
                     or not whole(total) or total < 1 or lv > total or type(status) ~= 'string' or status == '' then return end
                 local room = status == 'locked_by_skill' and 0 or total - lv
                 if seen[key] then
@@ -369,7 +369,8 @@ local function create_auto_skills(env)
     end
     local function observe(j)
         local ch = cm:get_character_by_cqi(j.cqi)
-        if not ch or ch:is_null_interface() or ch:faction():name() ~= j.owner or env.faction():name() ~= j.owner
+        if not ch or ch:is_null_interface() then return nil, 'character missing' end
+        if ch:faction():name() ~= j.owner or env.faction():name() ~= j.owner
             or ch:character_subtype_key() ~= j.subtype then return nil, 'character changed' end
         if (exclusive[j.subtype] or {})[j.key] then return nil, 'exclusive skill' end
         if ask(j.cqi, 'HasUncommitedSkills') ~= false then return nil, 'skill selection pending or unreadable' end
@@ -472,6 +473,12 @@ local function create_auto_skills(env)
         j.tries = j.tries - 1
         if not ch then
             if j.tries > 0 then return later(j) end
+            if j.phase == 'recover' and lv == 'character missing' and env.faction():name() == j.owner then
+                log('skill recovery retired: missing character ' .. j.cqi .. ' ' .. j.key)
+                adjusting[j.cqi] = nil
+                save_adjustments()
+                return
+            end
             return park(j)
         end
         -- A second rank may arrive while a temporary point is in flight.
@@ -515,7 +522,7 @@ local function create_auto_skills(env)
             pcall(cm.remove_skill_point, cm, j.lookup, j.key, false)
             return
         elseif j.phase == 'added' and lv == j.lv+1 and (pts == baseline
-            or (not j.target and baseline == j.cap and pts == baseline-1)) then
+            or ((not j.target or (j.incoming or 0) > 0) and baseline == j.cap and pts == baseline-1)) then
             -- Filling the last currently open slot can temporarily lower the
             -- displayed cap. The higher rank must still be visible by key.
             j.temporary_points = pts
@@ -609,6 +616,11 @@ local function create_auto_skills(env)
         local ch = cm:get_character_by_cqi(cqi)
         if not ch or ch:is_null_interface() or ch:faction():name() ~= item.owner or env.faction():name() ~= item.owner
             or ch:character_subtype_key() ~= item.subtype then queued[cqi] = nil; return end
+        if item.gained == 0 and item.bonus == 0 and not in_progress(cqi)
+            and ask(cqi, 'SkillPointsAvailable') == 0 then
+            queued[cqi] = nil
+            return
+        end
         local tree = not in_progress(cqi) and inspect_tree(ch)
         if not tree and retry > 0 then
             env.callback(function() env.guard(function() reconcile(item, retry-1) end) end, 0.25)

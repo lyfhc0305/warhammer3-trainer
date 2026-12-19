@@ -243,6 +243,10 @@ local function create_views(ctx)
     -- Rows. The state button only shows and flips the state; a changed value
     -- on a live row grows the row by a line with its own 应用 / 还原 chips.
     -- ------------------------------------------------------------------
+    local function draft_matches(raw, actual)
+        local n = tonumber(raw)
+        return n ~= nil and actual ~= nil and math.abs(n - actual) <= 0.001
+    end
     local function row_state(def)
         local state = row_states and row_states[def.id]
         local ok, active, actual
@@ -252,7 +256,7 @@ local function create_views(ctx)
             if row_states then row_states[def.id] = {ok, active, actual} end
         end
         local lit = ok and active
-        local changed = lit and not def.toggle and tonumber(draft[def.id]) ~= actual
+        local changed = lit and not def.toggle and not draft_matches(draft[def.id], actual)
         return ok, lit, actual, changed
     end
 
@@ -672,15 +676,37 @@ local function create_views(ctx)
             draw_search(parent)
         else
             card(parent, 'strip', CX, 60, CW, 32, '', 'active')
-            label(parent, 'strip_main', CX + 14, 64, CW - 28 - 56, 24, '原生招募窗口里招募；重复兵牌自动合并', 'muted')
+            local hint = '原生招募窗口里招募；重复兵牌自动合并'
+            local count=(M.mod_flags or 0)+(M.mod_candidates or 0)
+            local ready=(M.preloaded or 0)>0
+            local retry=not M.mod_scanning and (ready or M.mod_scan_warning or count>0)
+            if M.mod_scanning then hint = '正在读取本次战役的 Mod 精英…'
+            elseif ready then
+                hint='已预加载 '..M.preloaded..' 个 Mod 精英'..(count>0 and (' · 补扫 '..count..' 个') or '')
+                    ..(M.mod_scan_warning and ' · 部分数据不可读' or '')
+            elseif M.preload_error then hint='预加载不可用 · 已恢复动态扫描 '..count..' 个'
+            elseif count>0 then
+                hint = count .. ' 个 Mod 兵种' ..
+                    (M.mod_scan_warning and ' · 部分数据不可读' or ' · 全部阵营可搜索 Mod')
+            elseif M.mod_scan_warning then hint = '部分兵种数据不可读，仍可使用原版精英' end
+            local status=label(parent, 'strip_main', CX + 14, 64, CW - 28 - (retry and 106 or 56), 24, hint, 'muted')
+            if M.preload_error then status:SetTooltipText(M.preload_error,true) end
+            if retry then
+                button(parent,'mod_rescan',CX+CW-100,62,44,28,ready and '补扫' or '重扫','chip'):SetTooltipText(
+                    ready and '手动扫描目录外的 Mod 兵种。已预加载的兵种只走原生招募。'
+                    or '重新读取清单和招募表，重试来源未确认的兵种。更换已启用的 Mod 后仍需重启游戏。',true)
+            end
             button(parent, 'search_open', CX + CW - 50, 62, 44, 28, '搜索', 'chip')
         end
         for index, def in ipairs(STRATEGIC.units) do
             local name, own = ctx.strategic_name(def), ctx.regiment_belongs(def, f)
-            if (not ui.own_regiments or own) and ctx.regiment_owned(def) then
+            local added = def.mod and M.native_enabled and M.native_selected[def.id]
+            if (not ui.own_regiments or own or def.local_pool or added) and ctx.regiment_owned(def) then
                 local category = def.category or 'other'
                 categories[category] = {id = category, label = def.category_label or '其他', order = def.category_order or 999}
-                if ui.query == '' or literal_find(name, ui.query, 1, true) or literal_find(def.id, ui.query, 1, true) then
+                if ui.query == '' or literal_find(name, ui.query, 1, true) or literal_find(def.id, ui.query, 1, true)
+                    or (def.shanhai and literal_find('山海池', ui.query, 1, true))
+                    or (def.mod and literal_find('mod ' .. def.mod:lower(), ui.query:lower(), 1, true)) then
                     total = total + 1
                     category_counts[category] = (category_counts[category] or 0) + 1
                     if ui.strategic_category == 'all' or ui.strategic_category == category then
@@ -721,20 +747,50 @@ local function create_views(ctx)
                     local excluded = item.own and M.native_excluded and M.native_excluded[item.def.id] or false
                     local selected = M.native_enabled and (item.own and not excluded or (not item.own and M.native_selected[item.def.id] == true))
                     local queued = selected and M.native_syncing and not (M.native_ready and M.native_ready[item.def.native_key])
-                    local signature = table.concat({tostring(M.native_enabled), tostring(selected), tostring(queued), tostring(M.busy)}, '|')
+                    local signature = table.concat({item.def.id, item.name, item.def.category_label or '', item.def.unit_type or '',
+                        tostring(item.def.recruitment_cost),tostring(item.def.upkeep_cost),item.def.price_hint or '',
+                        tostring(item.def.can_stock), tostring(item.def.mod), tostring(item.def.local_pool),
+                        tostring(M.native_enabled), tostring(selected), tostring(queued), tostring(M.busy), tostring(item.def.dynamic), tostring(item.def.custom), tostring(item.def.pool_error)}, '|')
                     list_row('elite_' .. item.index, y, 60, signature, function(holder)
                         card(holder, 'strategy_card_' .. slot, CX, y, ROW_W, 60, '', selected and 'enabled' or 'active')
                         local icon = K.icon(holder, 'strategy_icon_' .. slot, CX + 6, y + 4, 28, 56)
                         if item.def.icon and item.def.icon ~= '' then icon:SetImagePath(item.def.icon, 0, false) end
                         local category = item.def.category_label or '其他'
-                        local tooltip = item.name .. '\n基础招募费 ' .. tostring(item.def.recruitment_cost or 0) .. ' · 基础维护费 ' .. tostring(item.def.upkeep_cost or 0) .. '\n费用不含领主、科技与阵营修正，并非战斗力评分\n' .. category .. ' · ' .. (item.def.unit_type or '') .. '\n' .. (item.def.details or '')
+                        local price = item.def.price_hint or ('基础招募费 ' .. tostring(item.def.recruitment_cost or 0))
+                        local tooltip = item.name .. '\n' .. price .. ' · 基础维护费 ' .. tostring(item.def.upkeep_cost or 0) .. '\n费用不含领主、科技与阵营修正，并非战斗力评分\n' .. category .. ' · ' .. (item.def.unit_type or '') .. '\n' .. (item.def.details or '')
+                        if item.def.mod then tooltip = tooltip .. '\n来源 Mod · ' .. item.def.mod .. (item.def.shanhai and ' · 山海池' or '') end
                         icon:SetTooltipText(tooltip, true)
                         local name_ui = label(holder, 'strategy_name_' .. slot, CX + 42, y + 3, ROW_W - 48, 25, item.name, 'body')
                         name_ui:SetTooltipText(tooltip, true)
-                        label(holder, 'strategy_info_' .. slot, CX + 42, y + 31, ROW_W - 162, 26,
-                            '招募 ' .. tostring(item.def.recruitment_cost or 0) .. ' · 维护 ' .. tostring(item.def.upkeep_cost or 0), 'quiet')
-                        button(holder, 'strategy_do_' .. item.index, CX + ROW_W - 112, y + 31, 104, 26,
-                            queued and '登记中…' or (selected and '移出招募池' or '加入招募池'), selected and 'enabled' or 'active')
+                        if item.def.runtime or item.def.preloaded then
+                            local dynamic=selected and item.def.dynamic
+                            local problem=selected and item.def.pool_error
+                            if dynamic and item.def.price_hint then
+                                local hint=label(holder,'strategy_info_'..slot,CX+42,y+31,ROW_W-162,26,
+                                    item.def.price_notice,'quiet')
+                                hint:SetTooltipText(item.def.price_hint,true)
+                            elseif dynamic then
+                                local buy=button(holder, 'mod_buy_'..item.def.id, CX+42, y+31, ROW_W-162, 26,
+                                    '动态招募 · '..tostring(item.def.recruitment_cost)..' 金', 'active')
+                                buy:SetTooltipText(dynamic..'。按基础招募费向选中领主加入一队，不消耗原池库存。',true)
+                            else
+                                local info=problem and (item.def.missing_source and '来源未确认 · 请重扫' or '原池登记异常')
+                                    or (item.def.preloaded and ((item.def.shanhai and '山海池' or '预加载')..' · '..item.def.recruitment_cost..' 金'))
+                                    or (selected and item.def.custom and 'Mod 专属招募池')
+                                    or category .. (item.def.local_pool and ' · 本阵营' or ' · 跨阵营')
+                                local tag=label(holder, 'strategy_info_' .. slot, CX + 42, y + 31, ROW_W - 162, 26, info, 'quiet')
+                                if problem then tag:SetTooltipText(problem,true) end
+                            end
+                            local auto = button(holder, 'mod_stock_' .. item.def.id, CX + ROW_W - 112, y + 31, 104, 26,
+                                queued and '登记中…' or (problem and '取消加入' or (selected and '移出招募池' or '加入招募池')), selected and not problem and 'enabled' or 'active')
+                            auto:SetTooltipText(item.def.preloaded and '使用独立精英池，库存补至 20。请保留本档对应的预加载包和原 Mod。'
+                                or problem and (problem..'。点击取消后可以重新登记。') or '有组兵种使用原招募池，解除本方事件锁、提高上限并补至20。缺组时转入动态招募。移出撤销加成，不恢复事件锁。',true)
+                        else
+                            label(holder, 'strategy_info_' .. slot, CX + 42, y + 31, ROW_W - 162, 26,
+                                '招募 ' .. tostring(item.def.recruitment_cost or 0) .. ' · 维护 ' .. tostring(item.def.upkeep_cost or 0), 'quiet')
+                            button(holder, 'strategy_do_' .. item.index, CX + ROW_W - 112, y + 31, 104, 26,
+                                queued and '登记中…' or (selected and '移出招募池' or '加入招募池'), selected and 'enabled' or 'active')
+                        end
                     end)
                 end
             end)
@@ -862,6 +918,7 @@ local function create_views(ctx)
                         local name_ui = label(holder, 'anc_name_' .. item.index, CX + 52, y + 3, ROW_W - 58, 25, item.name, 'body')
                         name_ui:SetTooltipText(tooltip, true)
                         local meta_str = (item.def.rarity_short or '传奇') .. ' · ' .. (item.def.slot_label or '装备')
+                            .. (item.def.mod and ' · Mod' or '')
                             .. (owned > 0 and (' · 已有' .. tostring(owned)) or '')
                         label(holder, 'anc_info_' .. item.index, CX + 52, y + 31, ROW_W - 160, 26, meta_str, 'quiet')
                         button(holder, 'anc_do_' .. item.index, CX + ROW_W - 104, y + 31, 96, 26,
@@ -909,7 +966,7 @@ local function create_views(ctx)
         card(overlay_parent, 'preset_background', CX, top, CW, bottom - top, '', 'raise')
         local overwritten = 0
         for _, it in ipairs(items) do
-            if it.active and (it.def.toggle or math.abs((it.actual or 0) - it.value) > 0.001) then overwritten = overwritten + 1 end
+            if it.active and not it.def.toggle and math.abs((it.actual or 0) - it.value) > 0.001 then overwritten = overwritten + 1 end
         end
         label(overlay_parent, 'preset_title', CX + 14, top + 8, CW - 28, 28, title .. ' · ' .. #items .. ' 项', 'title')
         label(overlay_parent, 'preset_note', CX + 14, top + 36, CW - 28, 20,
@@ -1008,8 +1065,10 @@ local function create_views(ctx)
         local size = math.max(1, math.floor((K.FOOTER_Y - 196) / 54))
         local pages = math.max(1, math.ceil(#results / size))
         ui.buff_page = math.min(pages, math.max(1, ui.buff_page))
+        local progress = ui.buff_page .. '/' .. pages
         label(rows_parent, 'buff_summary', CX, 159, CW-184, 26,
-            '已选 ' .. buffs.count() .. ' · 匹配 ' .. #results .. ' · ' .. ui.buff_page .. '/' .. pages, 'section')
+            #results .. '项  ' .. progress .. '页  已选' .. buffs.count(), 'quiet')
+            :SetTooltipText('匹配 ' .. #results .. ' 项 · 第 ' .. progress .. ' 页 · 已选 ' .. buffs.count() .. ' 项', true)
         button(rows_parent, 'buff_prev', CX+CW-180, 159, 52, 26, '上页','chip'):SetDisabled(ui.buff_page == 1)
         button(rows_parent, 'buff_next', CX+CW-124, 159, 52, 26, '下页','chip'):SetDisabled(ui.buff_page == pages)
         button(rows_parent, 'buff_clear', CX+CW-68, 159, 68, 26, '全关','active'):SetDisabled(M.busy or buffs.count()==0)
@@ -1020,6 +1079,7 @@ local function create_views(ctx)
             local def, y = STRATEGIC.buffs[index], 192 + (slot-1)*54
             local on = buffs.has(def)
             local tip = def.label .. ' · ' .. def.tags .. '\n' .. def.hint .. '\n' .. def.key .. '\n' ..
+                (def.mod and ('来源 Mod · ' .. def.mod .. '\n') or '') ..
                 (def.attr and '手动战斗中生效，可在战斗面板切换' or def.ability and
                  '进战前勾选，仅补足未生效的增益。关闭后保留原生效果' or '战役中持续生效')
             card(rows_parent, 'buff_row_'..index, CX,y,CW,50,'',on and 'enabled' or 'active')
@@ -1389,7 +1449,9 @@ local function create_views(ctx)
                 if id == 'buff_clear' then
                     ctx.buffs().apply({})
                     ctx.message('特殊 Buff 已全部关闭')
-                else ctx.buffs().toggle(tonumber(id:match('^buff_toggle_(%d+)$'))) end
+                elseif id:match('^buff_toggle_(%d+)$') then
+                    ctx.buffs().toggle(tonumber(id:match('^buff_toggle_(%d+)$')))
+                end
             end
         elseif id == 'search_go' then
             ui.buff_page = 1
@@ -1442,6 +1504,15 @@ local function create_views(ctx)
             elseif key == 'teleport' and ctx.teleport and ctx.teleport() then ctx.teleport().toggle(false) end
         elseif id == 'native_toggle' then
             ctx.native_toggle(not M.native_enabled)
+        elseif id=='mod_rescan' then
+            ctx.mod_rescan()
+        elseif substring(id,1,8)=='mod_buy_' then
+            ctx.mod_buy(substring(id,9))
+            return
+        elseif id=='dynamic_prev' or id=='dynamic_next' then
+            ctx.elite_tabs().move(id=='dynamic_next' and 1 or -1)
+            ctx.arrange_native_cards()
+            return
         elseif substring(id, 1, 10) == 'elite_tab_' then
             ctx.elite_tabs().select(substring(id, 11))
             ctx.arrange_native_cards()
@@ -1455,6 +1526,7 @@ local function create_views(ctx)
             local entry = strategic_inputs[key]
             local raw = strategic_draft[key] or (entry and entry.initial)
             strategic_draft[key] = nil
+            strategic_inputs[key] = nil
             local def = STRATEGIC.resources[index]
             if def then cm:clear_saved_value(ctx.setting('resource_' .. def.id, 'target')) end
             ctx.set_resource(index, raw); return
@@ -1469,6 +1541,9 @@ local function create_views(ctx)
         elseif substring(id, 1, 12) == 'strategycat_' then
             V.capture(); ui.strategic_category = substring(id, 13)
             ui.overlay = nil
+        elseif substring(id, 1, 10) == 'mod_stock_' then
+            V.capture()
+            ctx.mod_stock(substring(id, 11))
         elseif substring(id, 1, 12) == 'strategy_do_' then
             V.capture()
             ctx.native_select(tonumber(substring(id, 13)))
@@ -1615,7 +1690,7 @@ local function create_views(ctx)
                 local on, actual = ctx.read(def)
                 -- A typed value the player has not applied yet is not thrown away by
                 -- the state button: it shows the 应用 / 还原 line instead.
-                if on and not def.toggle and tonumber(draft[key]) ~= actual then
+                if on and not def.toggle and not draft_matches(draft[key], actual) then
                     ctx.message('数值已修改：点「应用」生效，或「还原」放弃')
                 else
                     ctx.apply(key, not on, draft[key])
@@ -1663,7 +1738,10 @@ local function create_views(ctx)
 
     function V.launcher() return launcher end
     function V.panel() return panel end
-    function V.left_home(u, name) return left_home(u, name) end
+    function V.left_home(u, name)
+        if not u or root_key(core:get_ui_root()) ~= ui_root then return false end
+        return left_home(u, name)
+    end
     function V.store_point(u, name)
         if u and root_key(core:get_ui_root()) == ui_root then store_point(u, name) end
     end

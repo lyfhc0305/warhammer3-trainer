@@ -80,12 +80,30 @@ local function create_buffs(env)
                 if want[alias] then clean[def.id] = true end
             end
         end
+        -- A missing optional catalog should not erase saved Mod choices.
+        -- Keep them out of the active count and never apply unknown effects.
+        local dormant, active_count = {}, 0
+        for id, enabled in pairs(want) do
+            if enabled and #id == 14 and id:match('^m_[0-9a-f]+$') and not clean[id] then
+                dormant[id] = true
+            end
+        end
+        for _, def in ipairs(catalog) do
+            for _, alias in ipairs(def.aliases or {}) do dormant[alias] = nil end
+        end
         local key, text = env.setting('buffs','selected'), nil
         local previous = cm:get_saved_value(key) or ''
         local ok, err = pcall(function()
             sync(f, clean, migrating)
             for _, def in ipairs(catalog) do
                 if clean[def.id] then ids[#ids+1] = def.id end
+            end
+            active_count = #ids
+            local missing = {}
+            for id in pairs(dormant) do missing[#missing+1] = id end
+            table.sort(missing)
+            for _, id in ipairs(missing) do
+                ids[#ids+1], clean[id] = id, true
             end
             text = table.concat(ids, ',')
             if previous ~= text then
@@ -98,7 +116,7 @@ local function create_buffs(env)
             sync(f, selected)
             error(err)
         end
-        selected, count = clean, #ids
+        selected, count = clean, active_count
         return previous ~= text
     end
     function api.toggle(index)

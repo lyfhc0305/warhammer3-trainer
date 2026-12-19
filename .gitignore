@@ -3,6 +3,7 @@
 /dist/
 /output/
 __pycache__/
+.pytest_cache/
 *.pyc
 *.exe
 *.spec

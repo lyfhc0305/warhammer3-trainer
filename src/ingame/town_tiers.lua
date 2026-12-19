@@ -180,7 +180,7 @@ local function create_town_tiers(env)
                     if target:name() == owner then
                         if not ready then api.reset() else set_player(target, api.enabled(), by_region) end
                     else
-                        apply(target, false, by_region)
+                        apply(target, false, false)
                     end
                     if expansion then check_transfer(c, target, by_region) end
                 end

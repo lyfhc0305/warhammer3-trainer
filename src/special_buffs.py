@@ -85,11 +85,13 @@ def classify(keys):
 def scan(game, templates, occupied, files):
     """Commit the optional tables together. Core tables are validated separately."""
     pending, skipped, filtered = {}, {}, set()
+    local_occupied = occupied.copy()
     try:
-        catalog = generate(game, templates, occupied.copy(), pending, skipped, filtered)
+        catalog = generate(game, templates, local_occupied, pending, skipped, filtered)
     except (ValueError, KeyError, TypeError, IndexError, OverflowError, struct.error, OSError) as exc:
         return [], dict(enabled=False, reason=str(exc)[:240], skipped=0, ids=[])
     files.update(pending)
+    occupied.update(local_occupied)
     errors = list(skipped.values())
     return catalog, dict(enabled=True, skipped=len(errors), filtered=len(filtered), examples=errors[:5],
                          ids=[entry['id'] for entry in catalog])
@@ -100,10 +102,6 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
         filtered = set()
     if skipped is None:
         skipped = {}
-
-    def reject(key, reason):
-        name = key if isinstance(key, str) else ' / '.join(dict.fromkeys(key))
-        skipped[key] = f'{name[:110]}（{str(reason)[:60]}）'
 
     data, versions = defaultdict(list), {}
     for name, raw in read_pack(Path(game) / 'data/db.pack',
@@ -117,6 +115,13 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
         raise ValueError('缺少特殊 Buff 数据表 ' + ', '.join(sorted(missing)))
     loc = chinese_labels(game)
     use_cjk = (localisation_path(game) or Path()).name == 'local_cn.pack'
+    return build_catalog(data, versions, loc, templates, occupied, files, skipped, filtered, use_cjk)
+
+
+def build_catalog(data, versions, loc, templates, occupied, files, skipped, filtered, use_cjk, *, mod_sources=None):
+    def reject(key, reason):
+        name = key if isinstance(key, str) else ' / '.join(dict.fromkeys(key))
+        skipped[key] = f'{name[:110]}（{str(reason)[:60]}）'
 
     def clean(key):
         text = loc.get(key, '')
@@ -134,13 +139,16 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
 
     for attr in ATTRIBUTES:
         label, _, hint = clean('unit_attributes_bullet_text_' + attr).partition('||')
+        if mod_sources is not None:
+            attributes[attr] = label or attr
+            continue
         if label:
             attributes[attr] = label
             append_simple(attr, attr, id='a_' + attr, attr=attr, label=label, group='属性', hint=hint or label)
         else:
             reject(attr, '无属性名称')
     effects = {r['effect'] for r in data['effects_tables']}
-    for suffix, label, scope, value, unit in CAMPAIGN:
+    for suffix, label, scope, value, unit in (CAMPAIGN if mod_sources is None else ()):
         key = 'wh_main_effect_' + suffix
         if key in effects:
             append_simple(key, suffix, id='c_' + suffix, label=label, group='战役', effect=key,
@@ -177,6 +185,8 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
             self_passives[phase].add(key)
     for link in sorted(data[LINK], key=lambda r: (r['special_ability'], r['order'], r['phase'])):
         key, phase = link['special_ability'], link['phase']
+        if mod_sources is not None and key not in mod_sources:
+            continue
         try:
             if not (link['target_self'] or link['target_friends']):
                 continue
@@ -211,7 +221,7 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
             if not hints:
                 filtered.add((key, phase))
                 continue
-            ident = 'p_' + sha1(f'{key}#{phase}'.encode()).hexdigest()[:12]
+            ident = ('m_' if mod_sources is not None else 'p_') + sha1(f'{key}#{phase}'.encode()).hexdigest()[:12]
             if signature in seen:
                 existing = seen[signature]
                 existing['native_phases'].add(phase)
@@ -232,6 +242,8 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
             entry = dict(id=ident, key=key, tags=classify(mechanics), label=title if index == 1 else f'{title} · {index}',
                                 group='治疗' if heal else '战技', hint='、'.join(hints),
                                 ability=ability, effect=ability + '_effect', native_phases={phase})
+            if mod_sources is not None:
+                entry['mod'] = mod_sources[key]
             pending = defaultdict(list)
             # Clone the trainer's isolated self passive, never the original spell, targets or triggers.
             for (table, version), rows in templates.items():
@@ -242,9 +254,12 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
                 row = {k: ability if v == 'wh3pt_healing_1' else ability + '_effect'
                        if v == 'wh3pt_healing_1_effect' else v for k, v in rows[0].items()}
                 if table == UNIT:
-                    row.update(icon_name=skills[key]['icon_name'], is_hidden_in_ui=True, is_hidden_in_ui_for_enemy=True)
+                    if mod_sources is None:
+                        row['icon_name'] = skills[key]['icon_name']
+                    row.update(is_hidden_in_ui=True, is_hidden_in_ui_for_enemy=True)
                 elif table == 'unit_special_abilities_tables':
-                    row.update(unique_id=allocate_ability_id(occupied, 1950001 + len(catalog)),
+                    base = 1950001 if mod_sources is None else 2100001
+                    row.update(unique_id=allocate_ability_id(occupied, base + len(catalog)),
                                can_be_copied_to_transformation_unit=False)
                 elif table == PHASE:
                     row.update(heal_amount=heal, hp_change_frequency=raw['hp_change_frequency'] if heal else 0,
@@ -280,6 +295,8 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
         entry['native_multi'] = sorted(sources.difference(entry['native_single']))
         entry['native_self'] = sorted(set().union(*(self_passives[p] for p in phases)))
         entry['native_phases'] = sorted(phases)
+    if not generated[PHASE] and mod_sources is not None:
+        return []
     if not generated[PHASE] or len({r['id'] for r in catalog}) != len(catalog):
         raise ValueError('特殊 Buff 数据缺失或重复，请核对游戏版本')
     for table, rows in generated.items():

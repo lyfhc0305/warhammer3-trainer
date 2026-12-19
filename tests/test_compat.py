@@ -26,11 +26,14 @@ def table(version, body=b''):
 class FakeGame:
     """A Steam-shaped install whose db.pack holds only the tables a test names."""
 
-    def __init__(self, root, tables):
+    def __init__(self, root, tables, *, empty_order=True):
         self.root = Path(root)
         self.path = self.root / 'steamapps/common/Total War WARHAMMER III'
         (self.path / 'data').mkdir(parents=True)
         (self.path / 'Warhammer3.exe').write_bytes(b'fixture')
+        if empty_order:
+            # Keep real launcher selections out of an isolated game.
+            (self.path / 'used_mods.txt').write_text('', encoding='utf-8')
         (self.root / 'steamapps/appmanifest_1142710.acf').write_text('"AppState"\n{\n\t"buildid"\t\t"123"\n}\n')
         self.write(tables)
 
@@ -459,24 +462,15 @@ class LuaBytecodeLimitTests(unittest.TestCase):
         from lupa import lua51
         runtime = lua51.LuaRuntime(encoding=None)
         dumper = runtime.eval('function(src, name) local fn, err = loadstring(src, name); assert(fn, err); return string.dump(fn) end')
+        from build_ingame import BATTLE_LUA_FILES, PANEL_LUA_FILES
         panel_parts = [
             'local CATALOG = {}; local STRATEGIC = {town_tiers={routes={}, skipped={}, locks={}}, factions={}, resources={}, units={}, ancillaries={}}',
             'local UI_FONTS = {}; local SKILL_DATA = {}; local TRAIT_DATA = {}',
+            *((SRC / 'ingame' / name).read_text(encoding='utf-8') for name in PANEL_LUA_FILES),
         ]
-        for name in (
-            'buff_link.lua', 'buffs.lua', 'manual_battle.lua', 'target_actions.lua',
-            'mortarchs.lua', 'town_tiers.lua', 'auto_upgrade.lua', 'auto_skills.lua',
-            'teleport.lua', 'ancillaries.lua', 'campaign_ops.lua', 'income.lua',
-            'profile.lua', 'elite_tabs.lua', 'kit.lua', 'faction_mechanics.lua',
-            'faction_actions.lua', 'faction_view.lua', 'views.lua', 'panel.lua',
-        ):
-            panel_parts.append((SRC / 'ingame' / name).read_text(encoding='utf-8'))
         battle_parts = [
             'local ENEMY_SUMMONS = {}; local GENERAL_DATA = {}; local BUFF_DATA = {}; local QUICK_DATA = {}',
-            (SRC / 'ingame/buff_link.lua').read_text(encoding='utf-8'),
-            (SRC / 'ingame/quick_charge.lua').read_text(encoding='utf-8'),
-            (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8'),
-            (SRC / 'ingame/battle.lua').read_text(encoding='utf-8'),
+            *((SRC / 'ingame' / name).read_text(encoding='utf-8') for name in BATTLE_LUA_FILES),
         ]
         for chunk_name, parts in (('wh3pt_panel.lua', panel_parts), ('wh3pt_battle.lua', battle_parts)):
             with self.subTest(chunk=chunk_name):

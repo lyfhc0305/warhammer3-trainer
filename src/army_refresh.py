@@ -89,6 +89,15 @@ def army_refresh(game, occupied):
         if not r['is_hidden_in_ui']:
             rosters[r['faction']].add(r['army_special_ability'])
     costs = {r['item_type']: r for r in tables[COST] if r['currency_type'] == 'army_ability_bar_fill'}
+    links_by_key = {}
+    for tab, field in LINKS.items():
+        idx = defaultdict(list)
+        for r in tables[tab]:
+            idx[r[field]].append(r)
+        links_by_key[tab] = idx
+    flags_by_ability = defaultdict(list)
+    for r in tables[FLAGS]:
+        flags_by_ability[r['special_ability']].append(r)
     by_faction = {}
     for race, suffixes in BARS.items():
         prefix = 'wh3_main_prisoners_' if race == 'ogr' else 'wh3_main_army_abilities_'
@@ -117,7 +126,7 @@ def army_refresh(game, occupied):
             out[COST].append(dict(cost, item_type=clone, cost_value=cost['cost_value'] / 10))
             for tab, field in LINKS.items():
                 source = key if tab == SCALE else base
-                out[tab].extend(dict(r, **{field: clone}) for r in tables[tab] if r[field] == source)
+                out[tab].extend(dict(r, **{field: clone}) for r in links_by_key[tab].get(source, ()))
             for stem in ('unit_abilities_onscreen_name_', 'unit_abilities_tooltip_text_'):
                 if labels.get(stem + base):
                     loc.append((stem + clone, labels[stem + base], False))
@@ -132,7 +141,8 @@ def army_refresh(game, occupied):
                    also=[dict(effect=USES, scope=SCOPE, amount=999),
                          dict(effect=QUICK_ENABLE, scope=SCOPE, amount=1)],
                    hint='右下角免冷却、次数 +999、充能消耗降至 10%')
-    private, charge = _early_access(tables, versions, army, units, special, effects, occupied, labels)
+    private, charge = _early_access(tables, versions, army, units, special, effects, occupied, labels,
+                                    links_by_key=links_by_key, flags_by_ability=flags_by_ability)
     files.update(private)
     feature['early_passives'] = {
         'wh2_main_sc_def_dark_elves': 'wh3pt_early_def',
@@ -142,13 +152,25 @@ def army_refresh(game, occupied):
     return files, feature, charge
 
 
-def _early_access(tables, versions, army, units, special, effects, occupied, labels):
+def _early_access(tables, versions, army, units, special, effects, occupied, labels, *,
+                  links_by_key=None, flags_by_ability=None):
     """Script-only casts and dormant personal passives for hard-coded meters.
 
     No extra ability is inserted into a native roll, tech, faction or cost list.
     Active copies are invoked only by the local army script after a roster check.
     """
     out, loc, casts, passives = defaultdict(list), [], [], []
+    if links_by_key is None:
+        links_by_key = {}
+        for tab, field in LINKS.items():
+            idx = defaultdict(list)
+            for r in tables[tab]:
+                idx[r[field]].append(r)
+            links_by_key[tab] = idx
+    if flags_by_ability is None:
+        flags_by_ability = defaultdict(list)
+        for r in tables[FLAGS]:
+            flags_by_ability[r['special_ability']].append(r)
     gods = {r['army_special_ability']: r for r in tables[ROC]}
     seeds = {**army, **units, **special}
 
@@ -170,7 +192,7 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
         out[SPECIAL].append(row)
         for tab, field in LINKS.items():
             if tab != SCALE:
-                out[tab].extend(dict(r, **{field: key}) for r in tables[tab] if r[field] == base)
+                out[tab].extend(dict(r, **{field: key}) for r in links_by_key[tab].get(base, ()))
         label = labels.get('unit_abilities_onscreen_name_' + base, base)
         for stem in ('unit_abilities_onscreen_name_', 'unit_abilities_tooltip_text_'):
             if labels.get(stem + base):
@@ -181,12 +203,16 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
         raise ValueError('军队技能效果重名：' + QUICK_ENABLE)
     out[EFFECT].append(dict(effects['wh3_main_effect_army_ability_enable_curse_of_the_slug_HIDDEN'],
                             effect=QUICK_ENABLE, priority=0))
+    seen_casts = set()
     for r in sorted(tables[COST], key=lambda x: x['item_type']):
         k = r['item_type']
-        if k.startswith('wh3_pro10_'):  # Trials of Fate, not campaign
+        if k in seen_casts or k.startswith('wh3_pro10_'):  # Trials of Fate, not campaign
             continue
-        base = army[k]['unit_special_ability']
-        if special[base]['passive'] or units[base]['is_hidden_in_ui']:
+        army_row = army.get(k)
+        if not army_row:
+            continue
+        base = army_row['unit_special_ability']
+        if base not in special or base not in units or special[base]['passive'] or units[base]['is_hidden_in_ui']:
             continue
         if special[base]['behaviour'] == 'waaagh':
             kind = 'waaagh'
@@ -202,11 +228,12 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
             kind = 'prisoner'
         else:
             continue
+        seen_casts.add(k)
         key = 'wh3pt_quick_' + k
         row, label = copy(base, key)
-        if army[k]['enables_siege_assault'] or not 0 < r['cost_value'] <= 10000:
+        if army_row['enables_siege_assault'] or not 0 < r['cost_value'] <= 10000:
             raise ValueError('未知军队技能规则：' + k)
-        out[ARMY].append(dict(army[k], army_special_ability=key, unit_special_ability=key,
+        out[ARMY].append(dict(army_row, army_special_ability=key, unit_special_ability=key,
                               unique_id=allocate_ability_id(occupied, 1980000 + len(out[ARMY]))))
         out[BONUS].append(dict(effect=QUICK_ENABLE, bonus_value_id='enable', force_ability=key))
         if '{{tr:' in label:
@@ -219,20 +246,24 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
                           cost=r['cost_value'], tier=god.get('tier'), god=god.get('god_type')))
     # Keep the ordinary rout exclusion. Only the hard-coded threshold condition
     # is replaced by our battle-side threshold check.
+    seen_passives = set()
     for race, condition, prefix in (
             ('def', 'unit_does_not_have_murderous_prowess', 'murderous_'),
             ('tmb', 'hasnt_realm_of_souls_tier_', 'wh2_dlc09_faction_passive_realm_of_souls_tier_')):
         effect = 'wh3pt_early_' + race
+        if effect in effects:
+            raise ValueError('军队技能效果重名：' + effect)
         out[EFFECT].append(dict(effects['wh3_main_effect_army_ability_enable_curse_of_the_slug_HIDDEN'],
                                 effect=effect, priority=0))
         for flag in tables[FLAGS]:
             base = flag['special_ability']
-            if not flag['deactivate_flag'].startswith(condition) or prefix not in base:
+            if not flag['deactivate_flag'].startswith(condition) or prefix not in base or base in seen_passives:
                 continue
+            seen_passives.add(base)
             key = 'wh3pt_early_' + base
             copy(base, key, True)
-            out[FLAGS].extend(dict(r, special_ability=key) for r in tables[FLAGS]
-                              if r['special_ability'] == base and r != flag)
+            out[FLAGS].extend(dict(r, special_ability=key) for r in flags_by_ability.get(base, ())
+                              if r != flag)
             out[GRANT].append(dict(effect=effect, unit_ability=key, bonus_value_id='enable'))
             if race == 'tmb':
                 match = re.search(r'_(\d+)$', base)

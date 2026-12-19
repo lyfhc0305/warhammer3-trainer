@@ -147,11 +147,8 @@ class BattleCase(unittest.TestCase):
             function bm:register_phase_change_callback(name,fn) phases[name]=fn end
             function flush_battle() local q=callbacks; callbacks={}; for _,fn in ipairs(q) do fn() end end
         ''')
-        module = self.lua.execute((SRC / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
-                                  + (SRC / 'ingame/battle_buffs.lua').read_text(encoding='utf-8') + '\n'
-                                  + (SRC / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
-                                  + (SRC / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
-                                  + (SRC / 'ingame/battle.lua').read_text(encoding='utf-8'))
+        from build_ingame import BATTLE_LUA_FILES
+        module = self.lua.execute('\n'.join((SRC / 'ingame' / name).read_text(encoding='utf-8') for name in BATTLE_LUA_FILES))
         self.g = self.lua.globals()
         self.module = module
         self.api = module.new(self.g.bm)
@@ -469,8 +466,184 @@ class BattleTests(BattleCase):
         self.assertEqual(self.api.magic_state(),(False,False))
         self.assertIn('回读未达到目标',self.api.status()[0])
 
+    def test_magic_respects_lower_max_wind_reserve_cap(self):
+        self.lua.execute("""
+            common = common or {}
+            function common.get_context_value(root, _, expr)
+                if root == 'CcoBattleRoot' and expr == 'PlayerArmyContext.WindsOfMagicPoolContext.MaxWind' then
+                    return 50
+                end
+            end
+            function player_army:modify_winds_of_magic_reserve(n)
+                assert(n > 0)
+                self.calls = self.calls + 1
+                self.reserve = math.min(50, self.reserve + n)
+            end
+        """)
+        self.api.start()
+        self.g.timers['wh3pt_battle_ui']()
+        self.api.action('magic')
+        self.assertEqual(self.api.magic_state(), (True, False))
+        self.assertEqual((self.g.player_army.current, self.g.player_army.reserve), (30, 50))
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].text, '无限魔法之风：开')
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'enabled')
+        self.g.player_army.current = 12
+        self.api.magic_tick()
+        self.assertEqual((self.g.player_army.current, self.g.player_army.reserve), (30, 50))
+        self.assertEqual(self.api.magic_state(), (True, False))
+
+    def test_magic_fallback_detects_clamped_reserve_without_context_value(self):
+        self.lua.execute("""
+            if common then common.get_context_value = nil end
+            second_army = make_army(10, true, {make_unit(10, true)})
+            second_army.current = 10
+            second_army.reserve = 20
+            function second_army:modify_winds_of_magic_reserve(n)
+                assert(n > 0)
+                self.calls = self.calls + 1
+                self.reserve = math.min(50, self.reserve + n)
+            end
+            battle_armies[#battle_armies + 1] = second_army
+        """)
+        self.api.start()
+        self.g.timers['wh3pt_battle_ui']()
+        self.api.action('magic')
+        self.assertEqual(self.api.magic_state(), (True, False))
+        self.assertEqual((self.g.second_army.current, self.g.second_army.reserve), (30, 50))
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'enabled')
+        self.g.second_army.current = 15
+        self.api.magic_tick()
+        self.assertEqual((self.g.second_army.current, self.g.second_army.reserve), (30, 50))
+        self.assertEqual(self.api.magic_state(), (True, False))
+
+    def test_magic_waits_for_conflict_phase_and_keeps_button_enabled(self):
+        self.publish_campaign_magic()
+        self.g.conflict = False
+        self.api.start()
+        self.g.timers['wh3pt_battle_ui']()
+        self.api.magic_tick()
+        self.assertEqual(self.api.magic_state(), (True, True))
+        self.assertEqual(self.g.player_army.calls, 0)
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].text, '无限魔法之风：开')
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'enabled')
+        self.api.action('magic')
+        self.assertEqual(self.api.magic_state(), (False, True))
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'active')
+        self.api.action('magic')
+        self.assertEqual(self.api.magic_state(), (True, True))
+        self.assertEqual(self.g.player_army.calls, 0)
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'enabled')
+        self.g.conflict = True
+        self.api.magic_tick()
+        self.assertEqual((self.g.player_army.current, self.g.player_army.reserve), (30, 100))
+
+    def test_magic_skips_non_caster_army_with_zero_pool(self):
+        self.lua.execute("""
+            non_caster = make_unit(11, true)
+            function non_caster:can_use_magic() return false end
+            non_caster_army = make_army(11, true, {non_caster})
+            non_caster_army.current = 0
+            non_caster_army.reserve = 0
+            non_caster_army.reject = true
+            battle_armies[#battle_armies + 1] = non_caster_army
+        """)
+        self.api.start()
+        self.g.timers['wh3pt_battle_ui']()
+        self.api.action('magic')
+        self.assertEqual(self.api.magic_state(), (True, False))
+        self.assertEqual((self.g.player_army.current, self.g.player_army.reserve), (30, 100))
+        self.assertEqual(self.g.non_caster_army.calls, 0)
+        self.assertEqual(self.g.widgets['wh3pt_battle_magic'].state, 'enabled')
+
+    def test_magic_tick_preserves_hover_and_fixes_mismatched_button_state(self):
+        self.api.start()
+        self.g.timers['wh3pt_battle_ui']()
+        self.api.action('magic')
+        btn = self.g.widgets['wh3pt_battle_magic']
+        btn.state = 'enabled_hover'
+        self.api.magic_tick()
+        self.assertEqual(btn.state, 'enabled_hover')
+        btn.state = 'hover'
+        self.api.magic_tick()
+        self.assertEqual(btn.state, 'enabled')
+
     def ability_ticks(self):
         for _ in range(5): self.api.magic_tick()
+
+    def test_deployment_keeps_inherited_cooldown_idle_until_combat_and_through_pursuit(self):
+        self.publish_campaign_magic()
+        self.lua.execute("conflict=false; siege=true; ordinary.spells={'buff'}")
+        self.api.start()
+        tick = self.g.timers.wh3pt_battle_magic
+        for _ in range(10):
+            tick()
+        self.assertEqual(len(self.g.player_army.controllers), 0)
+        self.assertEqual(self.api.magic_state(), (True, True))
+        self.g.conflict = True
+        self.g.phases.Deployed()
+        tick()
+        uc = self.g.player_army.controllers[1]
+        self.assertEqual(list(uc.resets.values()), ['buff'])
+        self.g.conflict = False
+        self.g.phases.VictoryCountdown()
+        self.ability_ticks()
+        self.assertEqual(len(uc.resets), 2)
+        self.assertEqual(len(uc.refills), 2)
+        self.g.phases.Complete()
+        self.assertIsNone(self.g.timers.wh3pt_battle_magic)
+        tick()
+        self.assertEqual(len(uc.resets), 2)
+
+    def test_deployment_manual_click_arms_and_cancels_without_controller(self):
+        self.lua.execute("conflict=false; ordinary.spells={'buff'}")
+        self.api.start()
+        self.g.timers.wh3pt_battle_ui()
+        btn = self.g.widgets.wh3pt_battle_cooldown
+        def click():
+            self.lua.execute("core:trigger_event('ComponentLClickUp', {string='wh3pt_battle_cooldown'})")
+        click()
+        self.assertEqual(btn.state, 'enabled')
+        self.assertIn('开战后', self.api.status()[0])
+        self.ability_ticks()
+        click()
+        self.assertEqual(btn.state, 'active')
+        self.g.conflict = True
+        self.ability_ticks()
+        self.assertEqual(len(self.g.player_army.controllers), 0)
+        self.assertNotIn('wh3pt_siege.log', self.g.opened_files.values())
+
+    def test_siege_snapshots_are_read_only_and_do_not_require_the_commander(self):
+        self.publish_campaign_magic()
+        self.g.svr.wh3pt_cooldown_enabled = False
+        self.g.svr.wh3pt_vanguard_status = 'skipped_assault'
+        self.lua.execute("""
+            conflict=false; siege=true; ordinary.spells={'buff'}; siege_text=''
+            function ordinary:has_attribute(key) return key=='guerrilla_deploy' end
+            function ordinary:can_use_behaviour(key)
+                assert(key=='drop_siege_equipment')
+                return not conflict
+            end
+            function io.open(name, mode)
+                if name~='wh3pt_siege.log' or mode=='r' then return nil end
+                return {write=function(_,s) siege_text=siege_text..s end,close=function() end}
+            end
+        """)
+        self.api.start()
+        self.g.timers.wh3pt_battle_ui()
+        self.api.action('cooldown')
+        self.assertEqual(len(self.g.player_army.controllers), 0)
+        self.assertIn('can_drop=true', self.g.siege_text)
+        self.assertIn('trainer_vanguard=skipped_assault', self.g.siege_text)
+        self.assertIn('vanguard=true', self.g.siege_text)
+        self.g.conflict = True
+        self.g.phases.Deployed()
+        self.ability_ticks()
+        self.ability_ticks()
+        self.assertIn('can_drop=false', self.g.siege_text)
+        self.assertIn('can_drop=unknown', self.g.siege_text)
+        self.assertIn('deployed', self.g.siege_text)
+        self.assertEqual(self.g.siege_text.count('first_reset'), 1)
+        self.assertEqual(self.g.player_army.controllers[1].releases, 2)
 
     def test_every_active_ability_gets_cooldown_and_uses_reset(self):
         self.lua.execute("""

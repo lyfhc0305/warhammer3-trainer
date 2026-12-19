@@ -379,6 +379,7 @@ class Switch(tk.Label):
         self.enabled = bool(enabled)
         self.hover = False if not self.enabled else self.hover
         self.configure(cursor='hand2' if self.enabled else '')
+        self._render()
 
     def _set_hover(self, value):
         if not self.enabled:
@@ -457,8 +458,11 @@ class NumberField(tk.Frame):
         self.unit_lbl.configure(fg=THEME['quiet'] if enabled else THEME['faint'])
 
     def _nudge(self, direction):
+        import math
         try:
             cur = float(self.variable.get())
+            if not math.isfinite(cur):
+                cur = float(self.minimum)
         except ValueError:
             cur = float(self.minimum)
         nxt = max(self.minimum, min(self.maximum, cur + direction * self.step))
@@ -467,10 +471,14 @@ class NumberField(tk.Frame):
 
 
 def fmt_number(value):
+    import math
     value = float(value)
-    if value == int(value):
+    if not math.isfinite(value):
+        raise ValueError('数值必须是有限数')
+    if value.is_integer():
         return str(int(value))
-    return f'{value:g}'
+    text = f'{value:.10f}'.rstrip('0').rstrip('.')
+    return '0' if text in ('', '-0') else text
 
 
 class EllipsisLabel(tk.Label):
@@ -566,13 +574,33 @@ class ScrollArea(tk.Frame):
                 if w is self:
                     return
                 w = getattr(w, 'master', None)
-        self.unbind_all('<MouseWheel>')
+        try:
+            self.unbind_all('<MouseWheel>')
+        except tk.TclError:
+            pass
 
     def _wheel(self, event):
+        if not self.winfo_exists():
+            return
+        if event.widget and event.widget.winfo_toplevel() is not self.winfo_toplevel():
+            return
         if self.inner.winfo_reqheight() <= self.canvas.winfo_height():
             return
-        self.canvas.yview_scroll(int(-event.delta / 120) * 3, 'units')
+        delta = getattr(event, 'delta', 0)
+        if not delta:
+            return
+        steps = int(-delta / 120) * 3
+        if steps == 0:
+            steps = -1 if delta > 0 else 1
+        self.canvas.yview_scroll(steps, 'units')
         self._draw_bar()
+
+    def destroy(self):
+        try:
+            self.unbind_all('<MouseWheel>')
+        except tk.TclError:
+            pass
+        super().destroy()
 
     def _geometry(self):
         total = max(1, self.inner.winfo_reqheight())
@@ -724,7 +752,7 @@ class StatusHero(tk.Frame):
 
 
 STEPS = [
-    ('1', '安装面板', '点击「一键安装」写入游戏 data 目录'),
+    ('1', '安装面板', '安装时自动检查 Mod 精英，换 Mod 后可单独复查'),
     ('2', '进入单人战役', '多人模式下面板自动停用'),
     ('3', '按 F9 呼出', '或点击屏幕顶栏「◆ 修改器」'),
 ]

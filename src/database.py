@@ -4,7 +4,7 @@ import struct
 from pack_io import db_header, read_pack
 
 SCHEMA = json.loads(Path(__file__).with_name('schema.json').read_text(encoding='utf-8'))
-FORMATS = {'F32': '<f', 'F64': '<d', 'I32': '<i', 'I64': '<q', 'I16': '<h', 'Boolean': '<?'}
+FORMATS = {'F32': '<f', 'F64': '<d', 'I32': '<i', 'I64': '<q', 'I16': '<h', 'Boolean': '<?', 'ColourRGB': '<I'}
 
 
 def fields_of(table, version):
@@ -38,6 +38,8 @@ def decode(table, data):
         if kind in ('StringU8', 'StringU16'):
             length = struct.unpack_from('<H', data, pos)[0]; pos += 2
             size = length * (2 if kind == 'StringU16' else 1)
+            if pos + size > len(data):
+                raise ValueError(f'{table} 字符串字段被截断')
             value = data[pos:pos+size].decode('utf-16-le' if kind == 'StringU16' else 'utf-8')
             pos += size
             return value
@@ -59,6 +61,8 @@ def default_value(field):
         return value or ''
     if kind == 'Boolean':
         return value == 'true'
+    if kind == 'ColourRGB':
+        return int(value or '0', 16)
     return float(value or 0) if kind.startswith('F') else int(value or 0)
 
 
@@ -68,6 +72,8 @@ def encode(table, version, rows):
         if kind.startswith('Optional'):
             return b'\0' if value is None else b'\1' + write(kind[8:], value)
         if kind in ('StringU8', 'StringU16'):
+            if not isinstance(value, str):
+                raise ValueError(f'{table} 非可选字符串字段无效：{value!r}')
             raw = value.encode('utf-16-le' if kind == 'StringU16' else 'utf-8')
             return struct.pack('<H', len(raw) // (2 if kind == 'StringU16' else 1)) + raw
         return struct.pack(FORMATS[kind], value)

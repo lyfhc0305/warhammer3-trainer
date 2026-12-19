@@ -3,6 +3,7 @@ import unittest
 from collections import Counter
 
 from tests import requires_game, test_battle
+from tests.pack_sources import source_files
 from build_ingame import build_ingame
 from ingame_preview import unpack
 from database import decode, fields_of
@@ -16,7 +17,9 @@ import army_refresh as ar
 class QuickTests(test_battle.BattleCase):
     @classmethod
     def setUpClass(cls):
-        cls.files = unpack(build_ingame()[0])
+        payload, report = build_ingame()
+        cls.files = unpack(payload)
+        cls.sources = source_files(cls.files, report)
 
     def setUp(self):
         super().setUp()
@@ -75,7 +78,7 @@ class QuickTests(test_battle.BattleCase):
                          dict(waaagh=14, ryze=15, god=12, prisoner=3, mark=2, ushabti=1))
         self.assertEqual(len(self.data.passives),7)
         rows={}
-        for path,b in self.files.items():
+        for path,b in self.sources.items():
             if not path.endswith(r'\wh3pt_quick'):
                 continue
             tab=path.split('\\')[1]

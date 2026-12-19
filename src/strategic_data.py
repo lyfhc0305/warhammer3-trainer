@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import struct
 import faction_data
-from database import decode, encode, table_version
+from database import SCHEMA, decode, encode, table_version
 from pack_io import read_pack
 
 CATALOG_TABLES = frozenset({
@@ -49,8 +49,14 @@ def chinese_labels(game):
     cached = _LABELS_CACHE.get(cache_key)
     if cached is not None:
         return cached
+    labels = read_labels(read_pack(path, lambda n: n.endswith('.loc')).values())
+    _LABELS_CACHE[cache_key] = labels
+    return labels
+
+
+def read_labels(blobs, prefixes=None):
     labels = {}
-    for data in read_pack(path, lambda n: n.endswith('.loc')).values():
+    for data in blobs:
         if data[:6] != b'\xff\xfeLOC\x00':
             raise ValueError('Unsupported localisation header')
         pos = 14
@@ -62,10 +68,10 @@ def chinese_labels(game):
                 fields.append(data[pos:pos+size].decode('utf-16-le'))
                 pos += size
             pos += 1
-            labels[fields[0]] = fields[1]
+            if not prefixes or fields[0].startswith(prefixes):
+                labels[fields[0]] = fields[1]
         if pos != len(data):
             raise ValueError('Localisation length mismatch')
-    _LABELS_CACHE[cache_key] = labels
     return labels
 
 
@@ -101,18 +107,129 @@ def native_image_paths(game):
     return names
 
 
-def strategic_catalog(game):
+def _category_layouts():
+    """Describe only the two string columns needed from each enabled Mod table.
+
+    Fold consecutive fixed-size fields into byte skips. The game reads these
+    plans as data, never as Lua source, and rejects unknown table versions.
+    """
+    sizes = {'Boolean': 1, 'I32': 4, 'F32': 4, 'I64': 8}
+    layouts = {}
+    for table, columns in (
+        ('main_units_tables', ('unit', 'ui_unit_group_land')),
+        ('ui_unit_groupings_tables', ('key', 'parent_group')),
+    ):
+        layouts[table] = {}
+        for version, fields in SCHEMA[table].items():
+            plan = []
+            for field in fields:
+                name, kind = field['name'], field['type']
+                if name in columns:
+                    if kind != 'StringU8':
+                        raise ValueError(f'{table} v{version} 分类字段格式不支持 {name}')
+                    plan.append('key' if name == columns[0] else 'value')
+                elif kind in ('StringU8', 'OptionalStringU8'):
+                    plan.append('string' if kind == 'StringU8' else 'optional')
+                else:
+                    if not plan or not isinstance(plan[-1], int):
+                        plan.append(0)
+                    plan[-1] += sizes[kind]
+            if plan.count('key') == plan.count('value') == 1:
+                layouts[table][int(version)] = plan
+    return layouts
+
+
+def _elite_categories(tables, labels):
+    # Some parents (notably campaign_exclusives) have no vanilla RoR. Keep
+    # the full game hierarchy, not just the subset represented by our cards.
+    parents = {r['key']: dict(id=r['key'], order=r['order'],
+                              label=labels.get('ui_unit_group_parents_onscreen_name_' + r['key']) or r['key'])
+               for r in tables['ui_unit_group_parents_tables']}
+    groups = {r['key']: r['parent_group'] for r in tables['ui_unit_groupings_tables']}
+    classes = {}
+    for key, parent in groups.items():
+        label = labels.get('ui_unit_groupings_onscreen_' + key)
+        if label and '{{' not in label:
+            classes.setdefault(label, set()).add(parent)
+    # ClassName alone is unreliable when several parent groups share a label.
+    return dict(parents=parents, groups=groups, layouts=_category_layouts(),
+                classes={k: next(iter(v)) for k, v in classes.items() if len(v) == 1})
+
+
+# Monster hunt bosses share their LAND records with our recruitable copies.
+# Keep the original variant and all faction overrides. Only repair a missing
+# default card when the matching ordinary unit has a real card in the game.
+_BOSS_CARDS = {
+    'wh_dlc08_nor_mon_frost_wyrm_boss': 'wh_dlc08_nor_mon_frost_wyrm_0',
+    'wh_dlc08_grn_mon_giant_boss': 'wh_main_grn_mon_giant',
+    'wh_dlc08_vmp_mon_terrorgheist_boss': 'wh_main_vmp_mon_terrorgheist',
+    'wh_dlc08_wef_forest_dragon_boss': 'wh_dlc05_wef_forest_dragon_0',
+}
+
+
+def _repair_boss_cards(rows, images):
+    defaults = {r['unit']: r for r in rows if not r['faction']}
+    fixed = []
+    for key, donor in _BOSS_CARDS.items():
+        boss, ordinary = defaults.get(key), defaults.get(donor)
+        if not boss or not ordinary:
+            continue
+        if (f"ui/units/icons/{boss['unit_card']}.png" not in images
+                and f"ui/units/icons/{ordinary['unit_card']}.png" in images):
+            boss['unit_card'] = ordinary['unit_card']
+            fixed.append(boss)
+    return fixed
+
+
+def strategic_catalog(game, mods=None, *, core_files=None):
     tables = {t: [] for t in CATALOG_TABLES}
+    versions = {}
     for name, data in read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in CATALOG_TABLES).items():
-        tables[name.split('\\')[1]].extend(decode(name.split('\\')[1], data)[1])
+        table = name.split('\\')[1]
+        version, rows = decode(table, data)
+        versions[table] = version
+        tables[table].extend(rows)
     labels = chinese_labels(game)
     images = native_image_paths(game)
+    variants = 'unit_variants_tables'
+    fixed = _repair_boss_cards(tables[variants], images)
+    if fixed and core_files is not None:
+        core_files[r'db\unit_variants_tables\!wh3pt_boss_cards'] = encode(
+            variants, versions[variants], fixed)
     resources, chiefs = faction_data.resources(tables, labels, images)
     sigil_icon = 'ui/skins/default/dlc29_nag_black_pyramid/icon_mystic_sigil.png'
     if sigil_icon in images:
         resources.append(dict(id='wh3_dlc29_pyramid_initiative_set', kind='sigils',
                               label='可强化符印', min=0, max=10000,
                               faction='wh3_dlc29_nag_host_of_nagash', icon=sigil_icon))
+    categories = _elite_categories(tables, labels)
+    units, groups, pool_factions = _regiments(tables, labels, images, categories)
+    units.sort(key=lambda u: u['id'])
+    if mods:
+        # Keep vanilla ordering, eligibility and all unrelated faction features intact.
+        extra, _, _ = _regiments(mods.catalog_tables(tables), labels | mods.labels, images | mods.icons)
+        for unit in sorted(extra, key=lambda u: u['id']):
+            unit['mod'] = mods.sources[unit['id']]
+            units.append(unit)
+    # The chieftain ritual UI uses main unit keys, not the sometimes different
+    # mercenary group keys. Include absent entries so a new game resets them to 0.
+    chieftains = sorted({key for key in groups.values() if key.startswith('wh3_dlc25_nur_chieftain_')})
+    # A mod may add a junction to a game pool without redefining that pool.
+    # Retain even null-source records: CA uses the pool key for those.
+    elite_pools = {r['key']: dict(source=r.get('recruitment_source'), ui=r.get('ui_recruitment_info'))
+                   for r in tables['mercenary_pools_tables']}
+    return dict(resources=sorted(resources, key=lambda r: r['id']), units=units, elite_categories=categories,
+                elite_pools=elite_pools,
+                base_unit_ids=sorted({r['unit'] for r in tables['main_units_tables']}),
+                chieftain_units=chieftains, chieftains=chiefs,
+                faction_pools=faction_data.reinforcement_pools(tables, groups, pool_factions),
+                faction_names={k.removeprefix('factions_screen_name_'): v for k, v in labels.items()
+                               if k.startswith('factions_screen_name_wh') and v and '{{' not in v},
+                subculture_names={k.removeprefix('cultures_subcultures_name_'): v for k, v in labels.items()
+                                  if k.startswith('cultures_subcultures_name_wh') and v and '{{' not in v})
+
+
+def _regiments(tables, labels, images, categories=None):
     groups = {r['key']: r['unit_record'] for r in tables['mercenary_unit_groups_tables']}
     pools = {r['key'] for r in tables['mercenary_pools_tables'] if r['ui_recruitment_info'] == 'renown'}
     pool_factions = {}
@@ -133,13 +250,13 @@ def strategic_catalog(game):
         else:
             rules.extend(dict(faction=f) for f in holders)
     land = {r['key']: r for r in tables['land_units_tables']}
-    ui_groups = {r['key']: r for r in tables['ui_unit_groupings_tables']}
-    ui_parents = {r['key']: r for r in tables['ui_unit_group_parents_tables']}
+    categories = categories or _elite_categories(tables, labels)
     weapons = {r['key']: r for r in tables['melee_weapons_tables']}
     variants = {}
     for r in tables['unit_variants_tables']:
         if not r['faction'] or r['unit'] not in variants:
             variants[r['unit']] = r['unit_card']
+    images_lower = {p.lower(): p for p in images}
     units = []
     for row in tables['main_units_tables']:
         if row['is_renown'] and row['land_unit'] in variants and not row['is_naval'] and row['caste'] not in ('lord', 'hero'):
@@ -147,13 +264,13 @@ def strategic_catalog(game):
             # The battle UI grouping is distinct from land_units.category:
             # many monsters are internally inf_melee. Follow the real UI join.
             ui_group = row['ui_unit_group_land']
-            parent_key = ui_groups.get(ui_group, {}).get('parent_group', 'other')
-            parent = ui_parents.get(parent_key, {})
+            parent_key = categories['groups'].get(ui_group, 'other')
+            parent = categories['parents'].get(parent_key, {})
             weapon = weapons.get(detail['primary_melee_weapon'], {})
             candidates = ['ui/units/icons/' + variants.get(row['land_unit'], row['land_unit']) + '.png',
                           'ui/units/minspec_portholes/' + row['unit'] + '.png',
                           'ui/units/minspec_portholes/' + row['land_unit'] + '.png']
-            icon = next((n for n in candidates if n in images), '')
+            icon = next((images_lower[n.lower()] for n in candidates if n.lower() in images_lower), '')
             description = labels.get('unit_description_short_texts_text_' + detail['short_description_text'], '')
             stats = ('基础属性（不含领主、科技及面板加成）\n'
                      f"领导力 {detail['morale']}　近攻 {detail['melee_attack']}　近防 {detail['melee_defence']}\n"
@@ -162,7 +279,7 @@ def strategic_catalog(game):
             units.append(dict(recruitment_cost=row['recruitment_cost'], upkeep_cost=row['upkeep_cost'], id=row['unit'], native_key='wh3pt_ror_' + row['unit'], icon=icon, details=description + '\n' + stats, loc='land_units_onscreen_name_' + row['land_unit'],
                               label=labels.get('land_units_onscreen_name_' + row['land_unit'], ''),
                               category=parent_key,
-                              category_label=labels.get('ui_unit_group_parents_onscreen_name_' + parent_key, '其他'),
+                              category_label=parent.get('label', '其他'),
                               category_order=parent.get('order', 999),
                               unit_type=labels.get('ui_unit_groupings_onscreen_' + ui_group, ''),
                               eligibility=eligibility.get(row['unit'], [])))
@@ -193,19 +310,10 @@ def strategic_catalog(game):
             if suffix:
                 unit['label'] = f"{unit['label']} · {suffix}"
 
-    # The chieftain ritual UI uses main unit keys, not the sometimes different
-    # mercenary group keys. Include absent entries so a new game resets them to 0.
-    chieftains = sorted({key for key in groups.values() if key.startswith('wh3_dlc25_nur_chieftain_')})
-    return dict(resources=sorted(resources, key=lambda r: r['id']), units=sorted(units, key=lambda r: r['id']),
-                chieftain_units=chieftains, chieftains=chiefs,
-                faction_pools=faction_data.reinforcement_pools(tables, groups, pool_factions),
-                faction_names={k.removeprefix('factions_screen_name_'): v for k, v in labels.items()
-                               if k.startswith('factions_screen_name_wh') and v and '{{' not in v},
-                subculture_names={k.removeprefix('cultures_subcultures_name_'): v for k, v in labels.items()
-                                  if k.startswith('cultures_subcultures_name_wh') and v and '{{' not in v})
+    return units, groups, pool_factions
 
 
-def native_recruitment_files(game, strategic):
+def native_recruitment_files(game, strategic, mods=None, *, preload=False):
     """Player-only pool entries, sharing native land units, art and unit sets.
 
     Separate main-unit keys avoid the original unit's rank/ritual/campaign caps
@@ -213,6 +321,10 @@ def native_recruitment_files(game, strategic):
     Preserve DLC masks, cost, upkeep and all combat data.
     """
     keys = {u['id']: u['native_key'] for u in strategic['units']}
+    if preload and (not mods or not keys or set(keys) != set(mods.sources)
+                    or len(keys) != len(strategic['units'])
+                    or any(v != 'wh3pt_ror_' + k for k, v in keys.items())):
+        raise ValueError('独立精英包只能包含已核对的第三方兵种')
     # unit_variants.unit references LAND units. Our main units reuse the native
     # land_unit, so their native variants are already available; do not clone them.
     wanted = set(ROR_JUNCTION_FIELDS) | {'effect_bonus_value_missile_weapon_junctions_tables'}
@@ -231,8 +343,12 @@ def native_recruitment_files(game, strategic):
             versions[table] = version
         raw_by_table[table].extend(rows)
 
+    if mods:
+        mods.extend_links(raw_by_table)
     used_mw_ids = {r['id'] for r in raw_by_table['unit_missile_weapon_junctions_tables']}
-    next_mw_id = 1_910_000_000
+    if mods:
+        used_mw_ids.update(r['id'] for r in mods.rows['unit_missile_weapon_junctions_tables'])
+    next_mw_id = 1_920_000_000 if preload else 1_910_000_000
     mw_id_map = {}
 
     result = {}
@@ -283,18 +399,23 @@ def native_recruitment_files(game, strategic):
         for i, k in enumerate(keys.values())])
     # The engine owns these empty groups from campaign initialisation. Lua can
     # change their capacity and stock without replacing a live native record.
-    pool = 'wh3pt_elite_reserves'
+    # A togglable add-on must never require a row defined only by the core.
+    # Each private, empty pool uses the same native RoR recruitment source.
+    pool = 'wh3pt_mod_elite_reserves' if preload else 'wh3pt_elite_reserves'
     pool_tables = {'faction_to_mercenary_set_junctions_tables', 'mercenary_pool_to_groups_junctions_tables'}
     source = {table: [] for table in pool_tables}
     for name, raw in read_pack(Path(game) / 'data/db.pack',
                                lambda n: n.startswith('db\\') and n.split('\\')[1] in pool_tables).items():
         table = name.split('\\')[1]
         source[table].extend(decode(table, raw)[1])
+    if mods:
+        for table in source:
+            source[table].extend(mods.rows[table])
     factions = sorted({r['faction'] for r in source['faction_to_mercenary_set_junctions_tables']})
     used = {r['key'] for r in source['mercenary_pool_to_groups_junctions_tables']}
     junctions = []
-    next_id = 1911000000
-    for key in sorted(keys.values()):
+    next_id = 1_921_000_000 if preload else 1_911_000_000
+    for key in keys.values():
         while next_id in used:
             next_id += 1
         junctions.append(dict(key=next_id, pool=pool, group=key, initial_unit_count=0))
@@ -311,11 +432,14 @@ def native_recruitment_files(game, strategic):
         'campaign_mercenary_unit_character_level_restrictions_tables',
         table_version(game, 'campaign_mercenary_unit_character_level_restrictions_tables'),
         [dict(unit=k, character_level=0, faction_override=None) for k in keys.values()])
-    validate_native_recruitment_files(game, result)
+    if preload:
+        result = {path.removesuffix('wh3pt_native_ror') + 'wh3pt_mod_elites': raw
+                  for path, raw in result.items()}
+    validate_native_recruitment_files(game, result, mods)
     return result
 
 
-def validate_native_recruitment_files(game, files):
+def validate_native_recruitment_files(game, files, mods=None):
     """Check foreign keys in every recruitment table we generate, before packing.
 
     Binary round trips alone cannot detect main-unit vs land-unit reference errors.
@@ -325,6 +449,9 @@ def validate_native_recruitment_files(game, files):
     base = {t: [] for t in wanted}
     for name, data in read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\') and n.split('\\')[1] in wanted).items():
         base[name.split('\\')[1]].extend(decode(name.split('\\')[1], data)[1])
+    if mods:
+        for table in base:
+            base[table].extend(mods.rows[table])
     generated = {}
     for name, data in files.items():
         if name.startswith('db\\'):

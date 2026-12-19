@@ -65,6 +65,8 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         for _, v in ipairs(choices) do
             if value<v.limit then rolls[tier]=v.def; return v.def end
         end
+        rolls[tier]=choices[#choices].def
+        return rolls[tier]
     end
     local function pulse(a, race, amount, limits)
         if not amount then return end
@@ -76,18 +78,32 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
             end
         end
         if #ready==0 then return end
-        local list = a:units()
-        for i=1,list:count() do
-            local u = list:item(i)
-            if u:is_player_controlled() and u:is_deployed() and u:number_of_men_alive()>0
-                and not u:is_routing() and not u:is_shattered() then
-                local owned, id = {}, tostring(u:unique_ui_id())
-                for _, k in pairs(u:owned_passive_special_abilities()) do owned[k]=true end
-                for _, p in ipairs(ready) do
-                    local token = id .. ':' .. p.key
-                    if owned[p.native] and owned[p.key] and not fired[token] then
-                        local ok, sent = pcall(command,u,function(uc) uc:reset_ability_cooldown(p.key) end)
-                        if ok and sent then fired[token]=true end
+        local armies = {}
+        local ok_all, alliance = pcall(function() return bm:get_player_alliance() end)
+        if ok_all and alliance and alliance.armies then
+            local all = alliance:armies()
+            for j = 1, all:count() do
+                local cand = all:item(j)
+                if cand:is_player_controlled() and cand:faction_key() == owner then
+                    armies[#armies + 1] = cand
+                end
+            end
+        end
+        if #armies == 0 then armies[1] = a end
+        for _, current_army in ipairs(armies) do
+            local list = current_army:units()
+            for i=1,list:count() do
+                local u = list:item(i)
+                if u:is_player_controlled() and u:is_deployed() and u:number_of_men_alive()>0
+                    and not u:is_routing() and not u:is_shattered() then
+                    local owned, id = {}, tostring(u:unique_ui_id())
+                    for _, k in pairs(u:owned_passive_special_abilities()) do owned[k]=true end
+                    for _, p in ipairs(ready) do
+                        local token = id .. ':' .. p.key
+                        if owned[p.native] and owned[p.key] and not fired[token] then
+                            local ok, sent = pcall(command,u,function(uc) uc:reset_ability_cooldown(p.key) end)
+                            if ok and sent then fired[token]=true end
+                        end
                     end
                 end
             end
@@ -119,10 +135,19 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
             if update then pulse(a,'tmb',normal,limits) end
             if tier3 and tier3>0 and normal<tier3 then status='灵魂快充 · '..percent(normal,tier3) end
         end
+        local main_cap, ryze_cap = 300, 900
+        for _, d in ipairs(data.casts) do
+            if list[d.base] or list[d.native] then
+                if d.kind == 'ryze' and d.cost > ryze_cap then ryze_cap = d.cost
+                elseif (d.kind == 'mark' or d.kind == 'god' or d.kind == 'prisoner') and d.cost > main_cap then
+                    main_cap = d.cost
+                end
+            end
+        end
         local daemon = context('HasReignOfChaos')==true or owner=='wh3_main_dae_daemon_prince'
-        local c = credit('main',normal,300)
+        local c = credit('main',normal,main_cap)
         if daemon and c then
-            status='混沌霸业 · '..math.floor(c.value)..'/300'
+            status='混沌霸业 · '..math.floor(c.value)..'/'..main_cap
             for i=1,3 do
                 if c.value>=i*100 then
                     local d=weighted(i,bm:time_elapsed_ms())
@@ -130,7 +155,7 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
                 end
             end
         end
-        local r = credit('ryze',ryze,900)
+        local r = credit('ryze',ryze,ryze_cap)
         for _, d in ipairs(data.casts) do
             if list[d.base] or list[d.native] then
                 if d.kind=='waaagh' then

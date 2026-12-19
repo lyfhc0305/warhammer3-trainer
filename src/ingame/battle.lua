@@ -2,6 +2,7 @@
 local function new_battle_trainer(manager)
     local stopped, started, mode, final_phase = false, false, 'inherit', false
     local magic_on, cooldown_on, ability_wait = false, false, 0
+    local magic_caps = {}
     local silence_on, silenced, silence_ready, silence_blocked, silence_removed = false, {}, false, 0, 0
     local restore_pending, restore_tries
     local fatigue_on, fatigue_text, fatigue_tries, fatigue_cleared = false, '', {}, {}
@@ -27,7 +28,7 @@ local function new_battle_trainer(manager)
     local shield = {key='invulnerable_to_effects_ally', on=false, changed={}}
     local controllers = {}
     local tracked, panel, launcher, status_ui, mode_ui = {}, nil, nil, nil, nil
-    local ui = {tips={}, meta={}}
+    local ui = {tips={}, meta={}, rendered={}}
     local home_x, home_y, drag_x, drag_y, watch_launcher
     local panel_drag_x, panel_drag_y, panel_settle, panel_hover = nil, nil, 0, false
     local launcher_s, placed, hover, watching, settle, dock_left = 1, false, false, false, 0, 0
@@ -135,6 +136,28 @@ local function new_battle_trainer(manager)
         end)
         if not ok_fit then pcall(function() u:SetStateText(text) end) end
     end
+    local function sync_state(u, state)
+        if not u or not state or not u.SetState then return end
+        local ok_s, cur_s = pcall(function() return u.CurrentState and u:CurrentState() end)
+        if ok_s and cur_s == state then return end
+        pcall(function() u:SetState(state) end)
+    end
+    local function sync_button(u, text, state)
+        if not u then return end
+        local key = comp_key(u)
+        local last = key and ui.rendered[key]
+        local ok_s, cur_s = pcall(function() return u.CurrentState and u:CurrentState() end)
+        local ok_t, cur_t = pcall(function() return u.GetStateText and u:GetStateText() end)
+        local state_ok = ok_s and (cur_s == state
+            or (state == 'active' and (cur_s == 'hover' or cur_s == 'down'))
+            or cur_s == state .. '_hover' or cur_s == state .. '_down')
+        if state_ok and ok_t and last and last.text == text and last.state == state and cur_t == last.shown then
+            return
+        end
+        fit_text(u, text, state)
+        local ok_shown, shown = pcall(function() return u.GetStateText and u:GetStateText() end)
+        if key then ui.rendered[key] = {text=text, state=state, shown=ok_shown and shown or text} end
+    end
     local rate = {0.01, 0.05, 0.125, 0.25}
     -- fatigue_state() values with a stat penalty. Anything else is left alone.
     local fatigued = {threshold_active=true, threshold_winded=true, threshold_tired=true,
@@ -182,6 +205,28 @@ local function new_battle_trainer(manager)
         end
         return result
     end
+    -- Read-only phase snapshots, independent of AI General. The drop command's
+    -- availability is diagnostic only, not proof that equipment is attached.
+    local siege_log, logged_refresh, vanguard_status = nil, false, 'unknown'
+    local function siege_snapshot(event)
+        if not siege_log then return end
+        pcall(function()
+            local time = manager:time_elapsed_ms()
+            siege_log.add(time, event, 'when', os.date('%Y-%m-%d %H:%M:%S'), 'version', GENERAL_DATA.version,
+                'type', manager:battle_type(), 'cooldown', cooldown_on, 'quick', quick ~= nil,
+                'general', general.mode(), 'vigour', fatigue_on, 'conflict', manager:is_conflict_phase(),
+                'trainer_vanguard', vanguard_status)
+            for _, u in ipairs(units()) do
+                if u:is_deployed() and u:number_of_men_alive() > 0 then
+                    local ok, drop = pcall(function() return u:can_use_behaviour('drop_siege_equipment') end)
+                    siege_log.add(time, 'unit', 'id', u:unique_ui_id(), 'key', u:type(),
+                        'can_drop', ok and tostring(drop) or 'unknown', 'vanguard', u:has_attribute('guerrilla_deploy'),
+                        'active', next(u:owned_non_passive_special_abilities()) ~= nil)
+                end
+            end
+            siege_log.save()
+        end)
+    end
     local GENERAL_MODES = {off='关', all='全军', no_lord='除主将外', reinforcements='仅援军'}
     local GENERAL_DOCTRINES = {auto='自动', attack='进攻', hold='固守', native='原生 AI'}
     local function shortcut_text(key)
@@ -214,11 +259,11 @@ local function new_battle_trainer(manager)
         if ui.shield then
             local pending = not shield.on and next(shield.changed) ~= nil
             local state = pending and '待恢复' or (shield.on and '开' or '关')
-            fit_text(ui.shield, (pending and '友伤防护：' or '友伤防护（试验）：') .. state, pending and 'danger' or (shield.on and 'enabled' or 'active'))
+            sync_button(ui.shield, (pending and '友伤防护：' or '友伤防护（试验）：') .. state, pending and 'danger' or (shield.on and 'enabled' or 'active'))
         end
         local lit = magic_on or cooldown_on or silence_on or free_fire or shield.on
-        if ui.card_magic then ui.card_magic:SetState(lit and 'enabled' or 'active') end
-        if ui.sec_magic then ui.sec_magic:SetState(lit and 'accent_sm' or 'section') end
+        sync_state(ui.card_magic, lit and 'enabled' or 'active')
+        sync_state(ui.sec_magic, lit and 'accent_sm' or 'section')
     end
     -- Reacquire handles each pass. Keep only changes made by this battle.
     function shield.sync()
@@ -230,7 +275,8 @@ local function new_battle_trainer(manager)
                 local u = list:item(i)
                 local id = u:unique_ui_id()
                 found[id] = true
-                local protect = shield.on and (u:is_player_controlled() or (general.owns(u) and general.managed(id)))
+                local live = (not u.is_deployed or u:is_deployed()) and (not u.number_of_men_alive or u:number_of_men_alive() > 0)
+                local protect = shield.on and live and (u:is_player_controlled() or (general.owns(u) and general.managed(id)))
                 if protect or shield.changed[id] then
                     local ok = pcall(function()
                         local prior = u:has_attribute(shield.key)
@@ -255,10 +301,12 @@ local function new_battle_trainer(manager)
     function shield.update(clicked)
         if clicked then shield.on = not shield.on and not next(shield.changed) end
         local ok, count, failed = pcall(shield.sync)
-        if not ok or failed > 0 or (clicked and shield.on and count == 0) then
+        if not ok or (clicked and (failed > 0 or (shield.on and count == 0))) or (not clicked and failed > 0 and count == 0) then
             shield.on = false
             pcall(shield.sync)
             report(next(shield.changed) and '友伤防护恢复失败，请再点一次重试' or '友伤防护未通过回读，已停用', 'danger')
+        elseif failed > 0 then
+            report('部分部队友伤防护回读异常，稍后重试', 'busy')
         elseif clicked then
             if GENERAL_DATA.friendly_fire_off then
                 report((shield.on and '防护开' or '防护关') .. '，全局弹道或友伤模块仍影响双方', 'busy')
@@ -330,27 +378,71 @@ local function new_battle_trainer(manager)
         sync_ai_card()
     end
     local function update_magic_buttons()
-        if magic_ui then fit_text(magic_ui, '无限魔法之风：' .. (magic_on and '开' or '关'), magic_on and 'enabled' or 'active') end
-        if cooldown_ui then fit_text(cooldown_ui, '技能无冷却无限次数：' .. (cooldown_on and '开' or '关'), cooldown_on and 'enabled' or 'active') end
-        if silence_ui then fit_text(silence_ui, '禁止敌方技能与召唤：' .. (silence_on and '开' or '关'), silence_on and 'enabled' or 'active') end
+        if magic_ui then sync_button(magic_ui, '无限魔法之风：' .. (magic_on and '开' or '关'), magic_on and 'enabled' or 'active') end
+        if cooldown_ui then sync_button(cooldown_ui, '技能无冷却无限次数：' .. (cooldown_on and '开' or '关'), cooldown_on and 'enabled' or 'active') end
+        if silence_ui then sync_button(silence_ui, '禁止敌方技能与召唤：' .. (silence_on and '开' or '关'), silence_on and 'enabled' or 'active') end
         sync_magic_card()
+    end
+    local function read_max_wind()
+        if not common or not common.get_context_value then return nil end
+        local ok, v = pcall(common.get_context_value, 'CcoBattleRoot', '', 'PlayerArmyContext.WindsOfMagicPoolContext.MaxWind')
+        if ok and type(v) == 'number' and v >= 0 and v < 1000000 then return v end
+        return nil
+    end
+    local function army_has_magic(army, current, reserve, cap)
+        if cap ~= nil and cap <= 0 and current == 0 and reserve == 0 then return false end
+        if current == 0 and reserve == 0 then
+            local list = army:units()
+            local checked, has_caster = false, false
+            for i = 1, list:count() do
+                local u = list:item(i)
+                if type(u.can_use_magic) == 'function' then
+                    checked = true
+                    local ok, can = pcall(function() return u:can_use_magic() end)
+                    if ok and can == true then has_caster = true; break end
+                end
+            end
+            if checked and not has_caster then return false end
+        end
+        return true
     end
     local function refill_magic()
         local affected = 0
+        local player_armies = {}
         local armies = manager:get_player_alliance():armies()
         for i = 1, armies:count() do
             local army = armies:item(i)
-            if army:is_player_controlled() then
-                local current, reserve = army:winds_of_magic_current(), army:winds_of_magic_reserve()
-                assert(type(current) == 'number' and current >= 0 and current < 1000000
-                    and type(reserve) == 'number' and reserve >= 0 and reserve < 1000000, '魔法池读取异常')
+            if army:is_player_controlled() then player_armies[#player_armies + 1] = army end
+        end
+        local primary_max_wind = read_max_wind()
+        local ok_pa, primary_army = pcall(function() return manager.get_player_army and manager:get_player_army() end)
+        local primary_id = ok_pa and primary_army and primary_army.unique_id and primary_army:unique_id() or nil
+        for _, army in ipairs(player_armies) do
+            local current, reserve = army:winds_of_magic_current(), army:winds_of_magic_reserve()
+            assert(type(current) == 'number' and current >= 0 and current < 1000000
+                and type(reserve) == 'number' and reserve >= 0 and reserve < 1000000, '魔法池读取异常')
+            local army_id = army:unique_id()
+            local cap = (primary_max_wind ~= nil and ((primary_id ~= nil and primary_id == army_id) or (#player_armies == 1 and primary_id == nil)))
+                and primary_max_wind or magic_caps[army_id]
+            if army_has_magic(army, current, reserve, cap) then
                 -- Direct addition cannot drain reserves. Never reduce higher
-                -- pools provided by the game, other effects or storm battles.
-                if reserve < 100 then army:modify_winds_of_magic_reserve(100 - reserve) end
-                if current < 30 then army:modify_winds_of_magic_current(30 - current, true) end
-                assert(army:winds_of_magic_current() >= math.max(30, current) - 0.01
-                    and army:winds_of_magic_reserve() >= math.max(100, reserve) - 0.01,
-                    '魔法池补充回读未达到目标')
+                -- pools provided by the game, other effects or storm battles,
+                -- and respect armies whose reserve cap (MaxWind) is under 100.
+                local reserve_target = cap ~= nil and math.min(100, cap) or 100
+                local current_target = (cap ~= nil and cap > 0) and math.min(30, cap) or 30
+                if reserve < reserve_target then army:modify_winds_of_magic_reserve(reserve_target - reserve) end
+                if current < current_target then army:modify_winds_of_magic_current(current_target - current, true) end
+                local after_current, after_reserve = army:winds_of_magic_current(), army:winds_of_magic_reserve()
+                local current_ok = after_current >= math.max(current_target, current) - 0.01
+                local reserve_ok = after_reserve >= math.max(reserve_target, reserve) - 0.01
+                if current_ok and not reserve_ok and after_reserve >= reserve - 0.01
+                    and (after_reserve > reserve + 0.01
+                        or (current < current_target and after_current > current + 0.01)
+                        or after_reserve >= 30) then
+                    magic_caps[army_id] = after_reserve
+                    reserve_ok = true
+                end
+                assert(current_ok and reserve_ok, '魔法池补充回读未达到目标')
                 affected = affected + 1
             end
         end
@@ -544,15 +636,20 @@ local function new_battle_trainer(manager)
             report('已禁敌方技能 ' .. silence_blocked .. ' 项 · 清除召唤 ' .. silence_removed .. ' 队')
         end
     end
+    -- is_deployed() can be true while the player is still arranging the army.
+    -- No controller calls for cooldowns until combat, including manual clicks.
+    local function cooldown_ready()
+        return final_phase or manager:is_conflict_phase()
+    end
     function api.magic_tick()
         if not allowed() then return end
         local armies, abilities = 0, 0
-        if magic_on then
+        if magic_on and manager:is_conflict_phase() then
             local ok, result = pcall(refill_magic)
             if ok then armies = result
             else magic_on = false; report('无限魔法之风已暂停：' .. tostring(result), 'danger') end
         end
-        if cooldown_on then
+        if cooldown_on and cooldown_ready() then
             -- Twice a second: this reaches every unit that owns an active ability.
             if ability_wait > 0 then
                 ability_wait = ability_wait - 1
@@ -561,15 +658,21 @@ local function new_battle_trainer(manager)
                 local ok, result = pcall(refresh_abilities)
                 if ok then abilities = result
                 else cooldown_on = false; report('技能无冷却无限次数已暂停：' .. tostring(result), 'danger') end
+                if siege_log and not logged_refresh and abilities > 0 then
+                    logged_refresh = true
+                    siege_snapshot('first_reset')
+                end
             end
         end
-        update_magic_buttons()
+        if panel and (panel:Visible(true) or magic_on or cooldown_on or silence_on or fatigue_on or shield.on) then
+            update_magic_buttons()
+        end
         return armies, abilities
     end
     local function track(u)
         local key = u:unique_ui_id()
         if not tracked[key] then
-            local entry = {unit=u, rate=0, abilities={}}
+            local entry = {rate=0, abilities={}, fallback=false}
             for _, ability in pairs(u:owned_passive_special_abilities()) do
                 for index, amount in ipairs(rate) do
                     if ability == 'wh3pt_revive_' .. index then
@@ -588,10 +691,10 @@ local function new_battle_trainer(manager)
     local function active(entry)
         return mode == 'on' or (mode == 'inherit' and entry.rate > 0)
     end
-    local function suppress_native(entry, value)
+    local function suppress_native(u, entry, value)
         -- Own only the trainer resurrection passive. Other healing stays intact.
         for _, ability in ipairs(entry.abilities) do
-            entry.unit:disable_special_ability(ability, value)
+            u:disable_special_ability(ability, value)
         end
     end
     -- A dot on the unit card shows who answers to the commander. Looked up afresh each
@@ -686,11 +789,24 @@ local function new_battle_trainer(manager)
     function api.tick(full)
         if not allowed() then return end
         local restored, missing, failures, affected = 0, 0, 0, 0
+        local seen = {}
         for _, u in ipairs(units()) do
+            local key = u:unique_ui_id()
+            seen[key] = true
             local ok, err = pcall(function()
                 local entry = track(u)
-                suppress_native(entry, true)
-                if not active(entry) or not u:is_deployed() then return end
+                if not active(entry) then
+                    entry.fallback = false
+                    suppress_native(u, entry, true)
+                    return
+                end
+                if not u:is_deployed() then
+                    suppress_native(u, entry, true)
+                    return
+                end
+                if not entry.fallback or full then
+                    suppress_native(u, entry, true)
+                end
                 affected = affected + 1
                 local before = u:number_of_men_alive()
                 local hp = u:unary_hitpoints()
@@ -704,16 +820,22 @@ local function new_battle_trainer(manager)
                 if after <= before and after < u:initial_number_of_men() and target >= 1 then
                     -- Keep native recovery available if this unit cannot be
                     -- resurrected by the direct engine method (e.g. handlers).
-                    suppress_native(entry, false)
+                    entry.fallback = true
+                    suppress_native(u, entry, false)
+                elseif after > before then
+                    entry.fallback = false
                 end
                 restored = restored + math.max(0, after - before)
                 missing = missing + math.max(0, u:initial_number_of_men() - after)
             end)
             if not ok then
                 failures = failures + 1
-                pcall(function() local entry = track(u); if active(entry) then suppress_native(entry, false) end end)
+                pcall(function() local entry = track(u); if active(entry) then suppress_native(u, entry, false) end end)
                 log(tostring(err))
             end
+        end
+        for key in pairs(tracked) do
+            if not seen[key] then tracked[key] = nil end
         end
         if affected > 0 or failures > 0 then
             last_status = '复活 +' .. restored .. '人 · 缺 ' .. missing .. '人 · 异常 ' .. failures .. '队'
@@ -735,8 +857,20 @@ local function new_battle_trainer(manager)
                 report((action == 'magic' and '无限魔法之风' or '技能无冷却无限次数') .. '：已关闭')
                 return
             end
+            if action == 'magic' and not manager:is_conflict_phase() then
+                update_magic_buttons()
+                report('无限魔法之风：已开启，开战后持续补充')
+                return
+            end
+            if action == 'cooldown' and not cooldown_ready() then
+                update_magic_buttons()
+                report('技能无冷却无限次数：已开启，开战后持续重置')
+                return
+            end
             local armies, abilities = api.magic_tick()
-            if action == 'magic' and magic_on then report('无限魔法之风：持续补充 ' .. armies .. ' 支玩家军队')
+            if action == 'magic' and magic_on then
+                report(armies > 0 and ('无限魔法之风：持续补充 ' .. armies .. ' 支玩家军队')
+                    or '无限魔法之风：已开启（当前军队无可用魔法池）')
             elseif action == 'cooldown' and cooldown_on then report('技能无冷却无限次数：持续重置 ' .. abilities .. ' 项技能')
             end
             return
@@ -837,10 +971,16 @@ local function new_battle_trainer(manager)
     local function toggle_panel()
         if not panel then return end
         local open = panel:Visible(true)
-        if not open then place_panel() end
+        if not open then
+            place_panel()
+            update_magic_buttons()
+            update_general_buttons()
+            update_supply_section()
+        end
         panel:SetVisible(not open)
     end
     function api.shortcut(key)
+        if stopped then return end
         if capturing then
             if PANEL_KEYS[key] and hotkey == DEFAULT_HOTKEY then pcall(keep_camera) end
             return capture(key)
@@ -945,7 +1085,7 @@ local function new_battle_trainer(manager)
                 end
             end
         else
-            panel_drag_x, panel_drag_y, panel_settle = nil, nil, 0
+            panel_drag_x, panel_drag_y, panel_settle, panel_hover = nil, nil, 0, false
         end
         if hover or panel_hover or drag_x or panel_drag_x or settle > 0 or panel_settle > 0 then
             start_watching()
@@ -1064,8 +1204,8 @@ local function new_battle_trainer(manager)
         status_ui = make(panel, 'status', 'label', 28, 342, 328, 22, '', 'muted', 12, true)
 
         set_help(mode_ui, '点击在 跟随战役 / 开 / 关 之间切换；复活以开战人数为上限，仅手动战斗。')
-        set_help(magic_ui, '继承战役设置，可在本场独立切换；每0.1秒补充玩家军队魔法池至至少30、储备至至少100。关闭后停止补充。')
-        set_help(cooldown_ui, '继承战役设置，可在本场独立切换；每0.5秒重置玩家部队全部主动技能与法术的冷却和使用次数。仍需施法动作和有效目标，法术仍消耗魔法。')
+        set_help(magic_ui, '继承战役设置，可在本场独立切换；开战后每0.1秒补充玩家军队魔法池至至少30、储备至上限（最高100）。关闭后停止补充。')
+        set_help(cooldown_ui, '继承战役设置，可在本场独立切换；开战后每0.5秒重置玩家部队主动技能与法术的冷却和使用次数，胜利追击时继续生效。仍需施法动作和有效目标，法术仍消耗魔法。')
         set_help(silence_ui, '继承战役设置，可在本场独立切换；只作用于敌方。每秒禁用敌方单位的法术、主动技能和会触发召唤的被动，召唤出的部队到场即清除。军队技能无法禁用，炮击和增益类军队技能仍可能释放。关闭后恢复敌方技能。')
         set_help(fire_ui, '只影响 AI 选目标，不会关闭友军伤害或改变法术判断。开启后允许向友军附近开火，射线受阻时仍可能换位。关闭后直射兵避开友军，炮兵避开贴近友军的常规目标。仅加射程建议关。默认关闭，手动选择长期保存。')
         set_help(general_ui, '点击在 关 / 全军 / 除主将外 / 仅援军 之间切换。部队仍在你手里：随时可以下令，你下的命令优先，15 秒内 AI 不再插手这支部队。')
@@ -1082,12 +1222,7 @@ local function new_battle_trainer(manager)
         panel:SetVisible(false)
         keep_docking()
     end
-    function api.start()
-        if started then return false end
-        local pending = core:svr_load_bool('wh3pt_magic_pending')
-        core:svr_save_bool('wh3pt_magic_pending', false)
-        if not allowed() then return false end
-        started = true
+    local function load_preferences(pending)
         local loaded, saved_key = pcall(function() return core:svr_load_registry_string(HOTKEY_SETTING) end)
         if loaded and type(saved_key) == 'string' and saved_key ~= '' then hotkey = saved_key end
         local read, saved_fire = pcall(function() return core:svr_load_registry_string(FREE_FIRE_SETTING) end)
@@ -1113,11 +1248,14 @@ local function new_battle_trainer(manager)
                     local level = tonumber(core:svr_load_string('wh3pt_revive_level'))
                     if level == 0 then campaign_revive_rate = 0
                     elseif level and rate[level] then campaign_revive_rate = rate[level] end
+                    vanguard_status = core:svr_load_string('wh3pt_vanguard_status')
                     report('已载入战役设置；复活：' .. (campaign_revive_rate and campaign_revive_rate > 0 and '开' or '关') .. '；本场可独立切换')
                     break
                 end
             end
         end)
+    end
+    local function register_controls()
         core:add_listener('wh3pt_battle_click', 'ComponentLClickUp', function(c)
             if quick and type(c.string)=='string' and c.string:match('^wh3pt_battle_quick_') then return true end
             return (type(c.string) == 'string' and c.string:match('^wh3pt_battle_buff_') ~= nil) or c.string == 'wh3pt_battle_open' or c.string == 'wh3pt_battle_close'
@@ -1158,6 +1296,7 @@ local function new_battle_trainer(manager)
         end, true)
         core:add_listener('wh3pt_battle_mouse_on', 'ComponentMouseOn', function(c)
             return type(c.string) == 'string' and substring(c.string, 1, 13) == 'wh3pt_battle_'
+                and substring(c.string, 1, 19) ~= 'wh3pt_battle_quick_'
         end, function(c)
             if c.string == 'wh3pt_battle_open' then hover = true else panel_hover = true end
             guard(start_watching)
@@ -1168,12 +1307,23 @@ local function new_battle_trainer(manager)
             if c.string == 'wh3pt_battle_panel' then panel_hover = false else hover = false end
         end, true)
         core:add_listener('wh3pt_battle_dock_loaded', 'LoadingScreenDismissed', true, function() guard(keep_docking) end, true)
+    end
+    local function register_battle_callbacks()
         guard(buffs.fast_tick)
+        pcall(function()
+            if manager:is_siege_battle() then siege_log = new_general_journal('wh3pt_siege.log') end
+        end)
         manager:register_phase_change_callback('Deployed', function()
             guard(keep_docking)
-            if allowed() then guard(buffs.fast_tick) end
+            if allowed() then
+                siege_snapshot('deployed')
+                guard(buffs.fast_tick)
+            end
         end)
-        manager:real_callback(function() guard(api.ui) end, 1000, 'wh3pt_battle_ui')
+        manager:real_callback(function()
+            if siege_log and allowed() and not cooldown_ready() then siege_snapshot('deployment') end
+            guard(api.ui)
+        end, 1000, 'wh3pt_battle_ui')
         manager:repeat_callback(function()
             guard(function() api.tick(final_phase) end)
             guard(api.fatigue_tick)
@@ -1207,16 +1357,35 @@ local function new_battle_trainer(manager)
             shield.on = false
             if next(shield.changed) then guard(shield.sync) end
             stopped = true
-            manager:remove_process('wh3pt_battle_revival')
-            manager:remove_process('wh3pt_battle_magic')
-            manager:remove_process('wh3pt_battle_general')
+            capturing = false
+            for _, proc in ipairs({'wh3pt_battle_revival', 'wh3pt_battle_magic', 'wh3pt_battle_general',
+                                   'wh3pt_battle_ui', 'wh3pt_battle_dock', 'wh3pt_battle_watch',
+                                   'wh3pt_battle_capture', 'wh3pt_battle_flash', 'wh3pt_battle_keep_camera',
+                                   'wh3pt_battle_readback'}) do
+                pcall(function() manager:remove_process(proc) end)
+            end
+            for _, listener in ipairs({'wh3pt_battle_click', 'wh3pt_battle_panel_drag', 'wh3pt_battle_hotkey',
+                                       'wh3pt_battle_mouse_on', 'wh3pt_battle_mouse_off', 'wh3pt_battle_dock_loaded'}) do
+                pcall(function() core:remove_listener(listener) end)
+            end
             guard(general.stop)
-            magic_on, cooldown_on, fatigue_on, silence_on, controllers = false, false, false, false, {}
+            magic_on, cooldown_on, fatigue_on, silence_on, controllers, magic_caps = false, false, false, false, {}, {}
             update_supply_section()
             update_magic_buttons()
             update_general_buttons()
             if panel then panel:SetVisible(false) end
+            if launcher then launcher:SetVisible(false) end
         end)
+    end
+    function api.start()
+        if started then return false end
+        local pending = core:svr_load_bool('wh3pt_magic_pending')
+        core:svr_save_bool('wh3pt_magic_pending', false)
+        if not allowed() then return false end
+        started = true
+        load_preferences(pending)
+        register_controls()
+        register_battle_callbacks()
         log('Started: revival timer 1000ms; magic timer 100ms; F9 panel registered')
         return true
     end
@@ -1237,6 +1406,7 @@ local function new_battle_trainer(manager)
         walled=function()
             return manager:is_siege_battle() and not string.find(tostring(manager:battle_type()), 'unfortified')
         end})
+    load_mod_catalog('buff',BUFF_DATA)
     buffs = create_battle_buffs(manager, general, BUFF_DATA or {}, fit_text, set_help, report)
     api.general = general
     return api

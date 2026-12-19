@@ -131,7 +131,7 @@ local function create_faction_view(ctx, list)
                     ctx.command(row.command)
                 else
                     local v = drafts[key] or initial
-                    drafts[key] = nil
+                    drafts[key], fields[key] = nil, nil
                     service.act(row.id, v, row.expected)
                 end
             end)
@@ -159,12 +159,12 @@ local function create_faction_view(ctx, list)
                     add(key, 68, sig, function(p,y) return resource(p, y, row, initial, ready) end, key, initial)
                     bind('set_' .. key, ready, function()
                         local v = drafts[key] or initial
-                        drafts[key] = nil
+                        drafts[key], fields[key] = nil, nil
                         service.set(row.index, v)
                     end)
                     bind('floor_' .. key, ready and row.def.floor and (row.floor or row.max > 0), function()
                         local v = drafts[key] or initial
-                        drafts[key] = nil
+                        drafts[key], fields[key] = nil, nil
                         if row.floor then service.floor(row.index, false)
                         else service.floor(row.index, v) end
                     end)
@@ -213,11 +213,11 @@ local function create_faction_view(ctx, list)
                     else
                         bind('apply_' .. key, ready, function()
                             local v = drafts[key] or initial
-                            drafts[key] = nil
+                            drafts[key], fields[key] = nil, nil
                             service.perk(row.index, v)
                         end)
                         bind('off_' .. key, ready and row.value, function()
-                            drafts[key] = nil
+                            drafts[key], fields[key] = nil, nil
                             service.perk(row.index, false)
                         end)
                     end
@@ -237,7 +237,7 @@ local function create_faction_view(ctx, list)
         K.tooltip(header, title .. '\n' .. info.key .. (ready and '' or '\n请等待己方回合或上次操作完成。'))
         act(parent, 'refresh', X+CW-74, 59, 74, 28, '刷新', 'chip', true, '重新读取阵营、选中目标与资源')
         bind('refresh', true, function()
-            drafts = {}
+            drafts, fields = {}, {}
             ctx.message('已刷新当前派系与选中目标')
         end)
         local width = math.floor((CW+4)/#filters)

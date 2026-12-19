@@ -38,8 +38,13 @@ def snapshot(tag=None, reference_dest=None):
     except (OSError, subprocess.CalledProcessError):
         commit = None
     dirty = bool(git('status', '--porcelain')) if commit else None
-    if tag and (not commit or dirty or tag != 'v' + VERSION or git('rev-list', '-n', '1', tag) != commit):
-        raise ValueError('发布标签、源码版本和当前提交须一致，并使用干净的发布工作树')
+    if tag:
+        try:
+            tag_commit = git('rev-list', '-n', '1', tag)
+        except (OSError, subprocess.CalledProcessError):
+            tag_commit = None
+        if not commit or dirty or tag != 'v' + VERSION or tag_commit != commit:
+            raise ValueError('发布标签、源码版本和当前提交须一致，并使用干净的发布工作树')
     refs = release_references()
     if tag:
         tracked = set(git('ls-files', '-z', '--', 'reference').split('\0'))

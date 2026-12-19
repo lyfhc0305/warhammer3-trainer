@@ -2828,15 +2828,16 @@ new_general_tactics = function(ctx)
         raid_retry[id]=nil
         evasion[id],progress[id],exposed[id],blocked_shots[id]=nil,nil,nil,nil
         assigned[id], jobs[id], resting[id], braced[id], shots[id] = nil, nil, nil, nil, nil
+        fight_since[id], broke_at[id], rotated_at[id], march_slot[id], previous_ammo[id] = nil, nil, nil, nil, nil
     end
     function tactics.reset()
         S = {}
         raid_retry,pursued={},{}
         blocked_shots={}
         phase,march_slot,last_run,jobs,assigned=nil,{},false,{},{}
-        march_at,empty_since,reserves=-60000,nil,nil
+        march_at,empty_since,reserves,pressure_at=-60000,nil,nil,nil
         sector_state,previous_ammo,direction,pressure={},{},nil,nil
-        evasion,progress,exposed={},{},{}
+        evasion,progress,exposed,broke_at,rotated_at={},{},{},{},{}
         fight_since,braced,resting,shots,ignored={},{},{},{},{}
     end
     return tactics

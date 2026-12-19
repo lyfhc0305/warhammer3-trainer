@@ -49,9 +49,10 @@ local function create_kit(env)
         local m = metadata(u)
         if m then
             m.w, m.h = w, h
-            if m.base_y then
-                local x = u:Position()
-                u:MoveTo(x, m.base_y)
+            if m.y_shift and m.y_shift ~= 0 then
+                local x, y = u:Position()
+                u:MoveTo(x, y + m.y_shift)
+                m.y_shift = 0
             end
         end
     end
@@ -179,15 +180,17 @@ local function create_kit(env)
         if line_h and line_h > m.h + 1 then
             local x, y = u:Position()
             local h = math.ceil(line_h)
+            local shift = math.floor((h - m.h) / 2)
             u:Resize(m.w, h)
-            u:MoveTo(x, y - math.floor((h - m.h) / 2))
+            u:MoveTo(x, y - shift)
+            m.y_shift = (m.y_shift or 0) + shift
             m.h = h
             u:SetStateText(text)
             local w_ok, h_ok, w = check(u, m, state, text, inner_w)
             if w_ok and h_ok then m.text_w = w; return w end
         end
         local chars = utf8_chars(text)
-        if not chars then m.text_w = width; return width end
+        if not chars then u:SetStateText(text); m.text_w = width; return width end
         local lo, hi, best = 0, #chars - 1, -1
         while lo <= hi do
             local mid = math.floor((lo + hi) / 2)
@@ -256,7 +259,7 @@ local function create_kit(env)
         end
         u:MoveTo(x, y)
         if kind then
-            local record = {kind = kind, base = state, cur = state, w = w, h = h, base_y = y}
+            local record = {kind = kind, base = state, cur = state, w = w, h = h, y_shift = 0}
             meta[u] = record
             local address = mkey(u)
             if address then by_address[address] = record end

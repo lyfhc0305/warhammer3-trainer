@@ -66,6 +66,7 @@ local function create_ancillaries(env)
     end
 
     function api.grant_key(def, faction_name)
+        if def.mod_token then return def.native_key end
         local fname = faction_name or ''
         local sub = def.subcategory or ''
         if (sub == 'character_rune' or sub == 'banner_rune' or sub == 'engineering_rune')

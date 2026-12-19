@@ -119,11 +119,16 @@ class TownTierTests(unittest.TestCase):
             game, history = Path(temp)/'game', Path(temp)/'history'
             data = game/'data'
             data.mkdir(parents=True)
+            (game/'used_mods.txt').write_text('', encoding='utf8')
             (game/'Warhammer3.exe').touch()
             shutil.copyfile(Path(GAME)/'data/local_cn.pack',data/'local_cn.pack')
-            for archive, entry in (('ui.pack', r'ui\cco\dlc25tamurkhan.cco'),
-                                   ('ui3.pack', r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml')):
-                (data/archive).write_bytes(write_pack(read_pack(Path(GAME)/'data'/archive, lambda n: n == entry)))
+            from collections import defaultdict
+            from game_compat import UI_FINGERPRINT_ENTRIES
+            ui_targets = defaultdict(set)
+            for archive, entry in UI_FINGERPRINT_ENTRIES:
+                ui_targets[archive].add(entry)
+            for archive, targets in ui_targets.items():
+                (data/archive).write_bytes(write_pack(read_pack(Path(GAME)/'data'/archive, lambda n, t=targets: n in t)))
             db = read_pack(Path(GAME)/'data/db.pack')
             second, third = self.routes[self.KHO][1:3]
             for name, raw in db.items():

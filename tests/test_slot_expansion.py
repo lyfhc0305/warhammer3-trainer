@@ -44,7 +44,7 @@ class MapTests(unittest.TestCase):
         for key, rows in original.items():
             n = len(rows)
             self.assertEqual(rows, result[key][:n])
-            if n >= 10 or n <= 2 or 'bastion' in rows[0][1]:
+            if n >= 10 or n <= 2 or 'bastion' in rows[0][1] or 'oak_of_ages' in rows[0][1]:
                 self.assertEqual(result[key], rows)
             else:
                 target, template = (10, slots.MAJOR) if n == 8 else (6, slots.MINOR)
@@ -57,6 +57,14 @@ class MapTests(unittest.TestCase):
             if key in changes:
                 self.assertEqual(len(rows), 13 if len(original[key]) == 8 else 7)
             self.assertEqual(rows[:len(result[key])], result[key])
+        self.assertEqual(result['wh3_main_combi_region_the_oak_of_ages'], original['wh3_main_combi_region_the_oak_of_ages'])
+        chaos_source = (Path(GAME) / 'data/campaigns' / slots.CAMPAIGNS[1] / 'startpos.esf').read_bytes()
+        chaos_orig = inventory(chaos_source)
+        chaos_blob, _ = slots.expand(chaos_source, 12, 6, campaign=slots.CAMPAIGNS[1])
+        chaos_res = inventory(chaos_blob)
+        self.assertEqual(len(chaos_orig['wh3_main_chaos_region_volksgrad']), 4)
+        self.assertEqual(len(chaos_res['wh3_main_chaos_region_volksgrad']), 6)
+        self.assertEqual({v for _, v in chaos_res['wh3_main_chaos_region_volksgrad'][4:]}, {slots.MINOR})
 
     def test_only_dedicated_chains_are_assigned_and_locked(self):
         files, settings = town.town_tier_entries(GAME)
@@ -192,3 +200,47 @@ class OwnershipTests(unittest.TestCase):
                              for r in prereq_rows))
         display_rows = rows(town.DISPLAY)
         self.assertEqual(len({r['key'] for r in display_rows}), len(display_rows))
+
+    @requires_game
+    def test_special_capitals_secondary_coverage_constraints_and_town_tiers_sync(self):
+        files, settings = town.town_tier_entries(GAME)
+        extras_10, _ = buildings.building_files(GAME, 10, 6, settings['routes'], dict(files))
+        extras_12, _ = buildings.building_files(GAME, 12, 6, settings['routes'], dict(files))
+        town_files_copy = dict(files)
+        extras_tt, _ = buildings.building_files(GAME, 12, 6, settings['routes'], town_files_copy, town_tiers=True)
+
+        def rows(table, group):
+            return [r for key, raw in group.items() if key.startswith('db\\' + table + '\\')
+                    for r in decode(table, raw)[1]]
+
+        def unlock_map(group, base_files=None):
+            src = rows(town.SLOTS, group) + (rows(town.SLOTS, base_files) if base_files else [])
+            return {(r['building_chain'], r['level']): r['active_slot_count'] for r in src}
+
+        u10 = unlock_map(extras_10)
+        u12 = unlock_map(extras_12)
+        for chain in ('wh_main_special_settlement_altdorf', 'wh2_main_special_settlement_lothern',
+                      'wh2_dlc09_special_settlement_khemri_tmb', 'wh3_dlc23_chd_special_settlement_tower'):
+            self.assertNotIn((chain, 5), u10)
+            self.assertEqual(u12[chain, 5], 11)
+        for excluded in ('wh_dlc05_wef_oak_of_ages', 'wh2_main_special_empire_fort_emp'):
+            self.assertFalse(any(c == excluded for c, _ in u12))
+        self.assertEqual(u12['wh3_main_chs_settlement_minor', 3], 5)
+
+        cloned_levels = {r['level_name'] for r in rows(town.LEVELS, extras_12)}
+        self.assertIn('wh3pt_x_wh_main_grn_military_1', cloned_levels)
+        self.assertIn('wh3pt_x_wh_main_grn_military_3', cloned_levels)
+        self.assertNotIn('wh3pt_x_wh_main_grn_military_4', cloned_levels)
+        self.assertIn('wh3pt_x_wh3_dlc20_woc_dark_fortress_knights_1', cloned_levels)
+        self.assertIn('wh3pt_x_wh_dlc05_wef_armoury_1', cloned_levels)
+        self.assertNotIn('wh3pt_x_wh_dlc05_wef_garrison_1', cloned_levels)
+
+        constraints = {r['building'] for r in rows('building_pooled_resource_effect_constraints_tables', extras_12)}
+        self.assertIn('wh3pt_x_wh2_main_def_farm_1', constraints)
+        self.assertIn('wh3pt_x_wh3_dlc23_chd_factory_assembly_line_1', constraints)
+
+        minor_12 = {r['chain'] for r in rows(town.ITEMS, extras_12) if r['set'] == slots.MINOR}
+        minor_tt = {r['chain'] for r in rows(town.ITEMS, extras_tt) if r['set'] == slots.MINOR}
+        self.assertNotIn('wh3pt_x_wh3_main_tze_library', minor_12)
+        self.assertIn('wh3pt_x_wh3_main_tze_library', minor_tt)
+        self.assertNotIn('wh3pt_x_wh2_main_lzd_slann', minor_tt)

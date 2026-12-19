@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from tests import ROOT, requires_game, test_ingame
+from tests.pack_sources import source_files
 from build_ingame import build_ingame
 from database import decode
 from faction_data import CHIEFS, COOLDOWNS, FESTUS, FLOORS, PERKS, POOL_LABELS, TAMURKHAN, _ritual_matches
@@ -33,6 +34,7 @@ class FactionTests(unittest.TestCase):
             path = Path(tmp) / 'faction.pack'
             path.write_bytes(payload)
             cls.files = read_pack(path)
+            cls.sources = source_files(cls.files, cls.report)
 
     def setUp(self):
         self.panel = test_ingame.InGameTests()
@@ -134,7 +136,7 @@ class FactionTests(unittest.TestCase):
             native.setdefault(table, []).extend(decode(table, data)[1])
         scopes = {(r['effect_key'], r['effect_scope']) for r in native[tables[2]]}
         def shipped(table):
-            return decode(table, self.files['db\\' + table + '\\wh3pt_faction'])[1]
+            return decode(table, self.sources['db\\' + table + '\\wh3pt_faction'])[1]
         effects = shipped('effects_tables')
         ids = {r['effect'] for r in effects}
         self.assertEqual(len(ids), len(effects))

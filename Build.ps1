@@ -6,6 +6,7 @@ $env:PYTHONUTF8 = '1'
 $run = Join-Path $PSScriptRoot ("build\package-" + [guid]::NewGuid().ToString('N'))
 $stage = Join-Path $run 'release'
 $reference = Join-Path $run 'reference'
+try {
 $null = New-Item -ItemType Directory -Path $stage -Force
 $tagArgs = @()
 if ($ReleaseTag) { $tagArgs = @('--tag', $ReleaseTag) }
@@ -42,7 +43,8 @@ $process = Start-Process -FilePath $exe.FullName -ArgumentList '--smoke', ('"' +
 if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'Frozen EXE test timed out' }
 if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw 'Frozen EXE test failed' }
 $smoke = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($smoke.error -or $smoke.version -ne $trainerVersion -or $smoke.bundle -ne 'current' -or -not $smoke.recovery_verified) {
+if ($smoke.error -or $smoke.version -ne $trainerVersion -or $smoke.bundle -ne 'current' -or
+    -not $smoke.recovery_verified -or -not $smoke.cache_verified -or -not $smoke.elite_mods_verified) {
     throw "Frozen EXE test failed: $($smoke.error)"
 }
 $after = python tools/release_info.py @tagArgs
@@ -64,3 +66,8 @@ if ((Get-Item -LiteralPath $stage).Parent.FullName -ne $run) { throw 'Invalid bu
 [IO.Directory]::Move($stage, $target)
 Write-Host ("已验证 " + (Join-Path $target $exe.Name))
 Write-Host "SHA256 $digest"
+} finally {
+    if (Test-Path -LiteralPath $run) {
+        Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

@@ -12,11 +12,11 @@ import zlib
 from attributes import ATTRIBUTES, NEGATIVE, PANEL_SCOPES, SCOPE_CORRECTIONS, panel_agent_ai_rows, templates, validate_value
 from trainer_core import GAME, Options, EFFECTS, OUTPUT, REFERENCE, VERSION, build, sha, atomic_write, PACK_NAME
 from trainer_core import MARKER, MARKER_FILE, allocate_ability_id, native_ability_ids
-from database import encode, decode, table_version
+from database import encode, decode, fields_of, table_version
 from friendly_fire_addon import friendly_fire_entries
 from game_compat import MANIFEST, addon_record, check_startup_tables, database_digest, game_version, make_manifest, manifest_addons, table_fingerprints, seal_manifest, ui_file_fingerprints
 from general_data import FLAGS as GENERAL_FLAGS, USES as GENERAL_USES, SOURCE_TABLES as GENERAL_TABLES, general_data
-from pack_io import read_pack, write_pack
+from pack_io import db_header, read_pack, read_pack_bytes, write_pack
 from shop_addon import SHOP_FILENAME
 from siege_supply_addon import DEFAULT_SIEGE_SUPPLY_RATE, siege_supply_entries
 from skill_data import SOURCE_TABLES as SKILL_TABLES, skill_data
@@ -195,7 +195,7 @@ LABEL_STATES['hint'] = (PALETTE['Hint'], '12', 'Left')
 HINTS = {
     'vigour': '不累积疲劳，开战后清除开局疲劳',
     'unbreakable': '全军战斗永不白旗溃散',
-    'vanguard': '全军获得先锋部署能力',
+    'vanguard': '全军获得先锋部署。进攻有城墙的城镇时暂停此加成，保留兵种原生先锋部署。',
     'attrition': '全军免疫战役非战斗损耗',
     'foreign_replenishment': '非己方领土也可补员',
     'replenishment_cap': '突破每回合补员速率上限',
@@ -392,24 +392,47 @@ def ui_template(kind):
     return ET.tostring(layout, encoding='utf-8', xml_declaration=True)
 
 
+def _lua_escape_char(match):
+    ch = match.group(0)
+    if ch == '\\':
+        return '\\\\'
+    if ch == '"':
+        return '\\"'
+    if ch == '\n':
+        return '\\n'
+    if ch == '\r':
+        return '\\r'
+    if ch == '\t':
+        return '\\t'
+    return f'\\{ord(ch):03d}'
+
+
+_LUA_ESCAPE_RE = re.compile(r'[\x00-\x1f\x7f"\\]')
+
+
 def lua(value):
     if value is None:
         return 'nil'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f'Lua 不支持非有限数值：{value}')
+        return repr(value)
+    if isinstance(value, str):
+        return '"' + _LUA_ESCAPE_RE.sub(_lua_escape_char, value) + '"'
     if isinstance(value, dict):
         keys = sorted(value, key=lambda k: (isinstance(k, str), k))
         return '{' + ','.join('[' + lua(k) + ']=' + lua(value[k]) for k in keys if value[k] is not None) + '}'
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return '{' + ','.join(map(lua, value)) + '}'
-    if isinstance(value, bool):
-        return 'true' if value else 'false'
-    return json.dumps(value, ensure_ascii=False)
+    raise TypeError(f'无法序列化为 Lua 字面量：{type(value).__name__}')
 
 
 def _unpack(payload):
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'p.pack'
-        path.write_bytes(payload)
-        return read_pack(path)
+    return read_pack_bytes(payload)
 
 
 def icon_template():
@@ -466,6 +489,18 @@ def trait_tables(game):
 # Modules that stop shots hurting friends: the commander's shooters start out relying on that.
 FRIENDLY_FIRE_ADDONS = {'ballistic', 'friendly_fire'}
 
+PANEL_LUA_FILES = (
+    'mod_catalog.lua', 'buff_link.lua', 'buffs.lua', 'manual_battle.lua', 'target_actions.lua', 'mortarchs.lua',
+    'town_tiers.lua', 'auto_upgrade.lua', 'auto_skills.lua', 'teleport.lua', 'ancillaries.lua',
+    'campaign_ops.lua', 'income.lua', 'profile.lua', 'preload.lua', 'group_frame.lua',
+    'mod_list.lua', 'group_index.lua', 'runtime_elites.lua', 'elite_tabs.lua', 'kit.lua',
+    'faction_mechanics.lua', 'faction_actions.lua', 'faction_view.lua', 'views.lua', 'panel.lua',
+)
+
+BATTLE_LUA_FILES = (
+    'quick_charge.lua', 'mod_catalog.lua', 'buff_link.lua', 'battle_buffs.lua', 'general.lua', 'general_tactics.lua', 'battle.lua',
+)
+
 
 def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_supply_rate=None, warnings=None, town_tiers=False, quick=None):
     """Everything in the pack that defines the look of the panel."""
@@ -473,30 +508,11 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
     files = {'script\\campaign\\mod\\wh3pt_panel.lua': (
         'local CATALOG = ' + lua(catalog) + '; local STRATEGIC = '
         + lua(dict(strategic or {'resources': [], 'units': [], 'ancillaries': []}, build={'trainer': VERSION, 'game': game_version(game) or ''})) + '\n'
-        + ('STRATEGIC.town_tiers.installed = true\n' if town_tiers else '')
+        + ('STRATEGIC.town_tiers = STRATEGIC.town_tiers or {}; STRATEGIC.town_tiers.installed = true\n' if town_tiers else '')
         + 'local UI_FONTS = ' + lua(ui_font_table()) + '\n'
         + 'local SKILL_DATA = ' + lua(skill_tables(game, warnings)) + '\n'
         + 'local TRAIT_DATA = ' + lua(trait_tables(game)) + '\n'
-        + (ROOT / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/buffs.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/manual_battle.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/target_actions.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/mortarchs.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/town_tiers.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/auto_upgrade.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/auto_skills.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/teleport.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/ancillaries.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/campaign_ops.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/income.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/profile.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/elite_tabs.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/kit.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/faction_mechanics.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/faction_actions.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/faction_view.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/views.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/panel.lua').read_text(encoding='utf-8')
+        + '\n'.join((ROOT / 'ingame' / name).read_text(encoding='utf-8') for name in PANEL_LUA_FILES)
     ).encode('utf-8')}
     files['script\\battle\\mod\\wh3pt_battle.lua'] = (
         'local ENEMY_SUMMONS = ' + lua(enemy_summons(game)) + '\n'
@@ -504,12 +520,7 @@ def ui_files(catalog, strategic=None, game=GAME, friendly_fire_off=False, siege_
                                              siege_supply_rate=siege_supply_rate, version=VERSION)) + '\n'
         + 'local BUFF_DATA = ' + lua(battle_buffs) + '\n'
         + 'local QUICK_DATA = ' + lua(quick or {}) + '\n'
-        + (ROOT / 'ingame/quick_charge.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/buff_link.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/battle_buffs.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/general.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/general_tactics.lua').read_text(encoding='utf-8') + '\n'
-        + (ROOT / 'ingame/battle.lua').read_text(encoding='utf-8')
+        + '\n'.join((ROOT / 'ingame' / name).read_text(encoding='utf-8') for name in BATTLE_LUA_FILES)
     ).encode('utf-8')
     for name, make in UI_IMAGES.items():
         files['ui\\wh3pt\\' + name + '.png'] = make()
@@ -557,6 +568,127 @@ def chieftain_ui(game, warnings=None):
         return blob.replace(lookup, b'Chieftains.Wh3ptAvailableCount(').replace(count, b'merc')
 
     return {cco: patch(rules).replace(anchor, numeric + anchor), panel: patch(layout)}
+
+
+def building_duplicate_ui(game, warnings=None):
+    """Make province duplicate-building icons recognize wh3pt_x_* and wh3pt_m_* chains."""
+    cco = r'ui\cco\buildings.cco'
+    twuis = (
+        (r'ui\campaign ui\building_construction_popup.twui.xml', 2),
+        (r'ui\campaign ui\building_browser.twui.xml', 3),
+        (r'ui\campaign ui\settlement_building_slot.twui.xml', 1),
+    )
+    data = Path(game) / 'data'
+    try:
+        rules = read_pack(data / 'ui.pack', lambda n: n == cco).get(cco, b'')
+        layouts = read_pack(data / 'ui3.pack', lambda n, targets={p for p, _ in twuis}: n in targets)
+    except (OSError, ValueError) as exc:
+        if warnings is not None:
+            warnings.append(f'无法读取建筑界面，已跳过行省重复建筑提示适配：{exc}')
+        return {}
+    anchor = b'\tExCurrentBuiltOrUnderConstructionBuildingLevelRecordContext\r\n'
+    if rules.count(anchor) != 1 or not rules.endswith(b'\r\n}') or any(
+        layouts.get(path, b'').count(b'IsRedundantDuplicate(') != expected
+        for path, expected in twuis
+    ):
+        if warnings is not None:
+            warnings.append('建筑界面结构已变化或缺失，已跳过行省重复建筑提示适配')
+        return {}
+    slot_helper = (
+        b'\r\n\tExWh3ptMatchesBaseChain(String my_chain, String base_chain, String base_level, CcoCampaignSettlement target, CcoCampaignSettlement owner)\r\n'
+        b'\t{\r\n'
+        b'\t\t(other = ExCurrentBuiltOrUnderConstructionBuildingLevelRecordContext) =>\r\n'
+        b'\t\t{\r\n'
+        b'\t\t\tIsDismantling == false\r\n'
+        b'\t\t\t\t&& IsContextValid(other)\r\n'
+        b'\t\t\t\t&& other.BuildingChainRecordContext.Key != my_chain\r\n'
+        b'\t\t\t\t&& other.BuildingChainRecordContext.Key.Replace("wh3pt_x_", "").Replace("wh3pt_m_", "") == base_chain\r\n'
+        b'\t\t\t\t&& (\r\n'
+        b'\t\t\t\t\towner == target\r\n'
+        b'\t\t\t\t\t|| DatabaseRecordContext(\r\n'
+        b'\t\t\t\t\t\t"CcoBuildingLevelRecord",\r\n'
+        b'\t\t\t\t\t\tGetIfElse(\r\n'
+        b'\t\t\t\t\t\t\tother.Key.StartsWith("wh3pt_x_"),\r\n'
+        b'\t\t\t\t\t\t\t"wh3pt_x_" + base_level,\r\n'
+        b'\t\t\t\t\t\t\tGetIfElse(\r\n'
+        b'\t\t\t\t\t\t\t\tother.Key.StartsWith("wh3pt_m_"),\r\n'
+        b'\t\t\t\t\t\t\t\t"wh3pt_m_" + base_level,\r\n'
+        b'\t\t\t\t\t\t\t\tbase_level\r\n'
+        b'\t\t\t\t\t\t\t)\r\n'
+        b'\t\t\t\t\t\t)\r\n'
+        b'\t\t\t\t\t).IsRedundantDuplicate(target)\r\n'
+        b'\t\t\t\t)\r\n'
+        b'\t\t}\r\n'
+        b'\t}\r\n'
+    )
+    level_block = (
+        b'\r\n\r\nCcoBuildingLevelRecord\r\n'
+        b'{\r\n'
+        b'\tWh3ptIsRedundantDuplicate(CcoCampaignSettlement settlement)\r\n'
+        b'\t{\r\n'
+        b'\t\t(my_chain = BuildingChainRecordContext.Key,\r\n'
+        b'\t\t base_chain = my_chain.Replace("wh3pt_x_", "").Replace("wh3pt_m_", ""),\r\n'
+        b'\t\t base_level = Key.Replace("wh3pt_x_", "").Replace("wh3pt_m_", "")) =>\r\n'
+        b'\t\t{\r\n'
+        b'\t\t\tIsRedundantDuplicate(settlement)\r\n'
+        b'\t\t\t\t|| (\r\n'
+        b'\t\t\t\t\tCampaignRoot.IsMultiplayer == false\r\n'
+        b'\t\t\t\t\t&& IsContextValid(settlement)\r\n'
+        b'\t\t\t\t\t&& IsContextValid(settlement.ProvinceContext)\r\n'
+        b'\t\t\t\t\t&& settlement.ProvinceContext.SettlementList.Any(\r\n'
+        b'\t\t\t\t\t\t(s) => IsContextValid(s.FactionContext)\r\n'
+        b'\t\t\t\t\t\t\t&& s.FactionContext == settlement.FactionContext\r\n'
+        b'\t\t\t\t\t\t\t&& s.BuildingSlotList.Any(\r\n'
+        b'\t\t\t\t\t\t\t\t(slot) => slot.ExWh3ptMatchesBaseChain(my_chain, base_chain, base_level, settlement, s)\r\n'
+        b'\t\t\t\t\t\t\t)\r\n'
+        b'\t\t\t\t\t)\r\n'
+        b'\t\t\t\t)\r\n'
+        b'\t\t}\r\n'
+        b'\t}\r\n'
+        b'}\r\n'
+    )
+    patched = {cco: rules[:-1] + slot_helper + b'}' + level_block}
+    for path, _ in twuis:
+        patched[path] = layouts[path].replace(b'IsRedundantDuplicate(', b'Wh3ptIsRedundantDuplicate(')
+    return patched
+
+
+def merge_generated_tables(files):
+    """Combine private rows in Pack order, without touching priority overrides or imported mods."""
+    private = {'wh3pt_army', 'wh3pt_quick', 'wh3pt_buffs', 'wh3pt_runtime',
+               'wh3pt_faction', 'wh3pt_income', 'wh3pt_slots', 'wh3pt_town_tiers'}
+    groups, merged = {}, {}
+    for name in sorted(files, key=str.lower):
+        parts = name.split('\\')
+        if len(parts) == 3 and parts[0] == 'db' and parts[2] in private:
+            groups.setdefault(parts[1], []).append(name)
+    for table, names in groups.items():
+        if len(names) < 2:
+            continue
+        target = f'db\\{table}\\wh3pt_merged'
+        if target in files:
+            raise ValueError('重复的合并表：' + table)
+        header, bodies, sources = None, [], []
+        for name in names:
+            data = files[name]
+            _, count, start = db_header(data)
+            if header is None:
+                header = data[:start-4]
+            if header != data[:start-4]:
+                raise ValueError('合并表版本或表头不一致：' + table)
+            bodies.append(data[start:])
+            sources.append(dict(name=name, rows=count, sha256=sha(data)))
+        total = sum(s['rows'] for s in sources)
+        blob = header + struct.pack('<I', total) + b''.join(bodies)
+        version, rows = decode(table, blob)
+        keys = [f['name'] for f in fields_of(table, version) if f.get('is_key')]
+        if not keys or len({tuple(row[k] for k in keys) for row in rows}) != total:
+            raise ValueError('合并表缺少主键或存在重复键：' + table)
+        for name in names:
+            del files[name]
+        files[target] = blob
+        merged[target] = sources
+    return merged
 
 
 def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
@@ -802,7 +934,9 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
 
     from strategic_data import SOURCE_TABLES as STRATEGIC_TABLES, strategic_catalog, native_recruitment_files
     import special_buffs
-    strategic = strategic_catalog(game)
+    # Movie packs load before campaign scripts. Never depend on a third-party
+    # main/land unit or on the launcher's potentially stale selection here.
+    strategic = strategic_catalog(game, core_files=files)
     files.update(faction_files(game, strategic))
     strategic['buffs'], buff_scan = special_buffs.scan(game, ability_tables, occupied_ids, files)
     if not buff_scan['enabled']:
@@ -819,7 +953,10 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         from slot_buildings import building_files
         from slot_expansion import targets, start_positions
         capital, minor = targets(addons.get('capital_slots', 10), addons.get('minor_slots', 6))
-        slot_files, locks = building_files(game, capital, minor, strategic['town_tiers']['routes'], town_files)
+        slot_files, locks = building_files(
+            game, capital, minor, strategic['town_tiers']['routes'], town_files,
+            town_tiers=bool(addons.get('town_tiers') and strategic['town_tiers']['locks']),
+        )
         maps, startpos = start_positions(game, capital, minor)
         files.update(maps)
         files.update(slot_files)
@@ -836,6 +973,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     files.update(native_income_files(game, strategic))
     files.update(native_recruitment_files(game, strategic))
     files.update(chieftain_ui(game, warnings=warnings))
+    files.update(building_duplicate_ui(game, warnings=warnings))
     files.update(native_ancillary_files(game, strategic['ancillaries']))
     files.update(ui_files(
         catalog, strategic, game, quick=quick,
@@ -847,6 +985,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     files[MARKER_FILE] = MARKER
     files['wh3pt_mode.txt'] = b'ingame-v2'
     check_startup_tables(files)
+    merged = merge_generated_tables(files)
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
     if buff_scan["enabled"]:
         shipped.update(special_buffs.SOURCE_TABLES)
@@ -855,14 +994,18 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         VERSION, addon_record(enabled_addons, addon_values), skipped_towns=skipped_towns, buff_scan=buff_scan,
         ui_files=ui_file_fingerprints(game),
     )
-    if startpos:
+    if startpos or warnings:
         manifest = json.loads(files[MANIFEST])
-        manifest['startpos'] = startpos
+        if startpos:
+            manifest['startpos'] = startpos
+        if warnings:
+            manifest['build_warnings'] = list(warnings)
         files[MANIFEST] = json.dumps(manifest).encode()
     seal_manifest(files)
-    payload = write_pack(files)
+    payload = write_pack(files, compress=True)
     report = dict(
         mode='ingame-v2', features=catalog, addons=enabled_addons, addon_values=addon_values, sha256=sha(payload),
+        merged_fragments=merged,
         strategic_counts={k: len(v) for k, v in strategic.items()},
         warnings=warnings, buff_scan=buff_scan, validation='Offline only; native UI and game effects require in-game verification',
     )
@@ -884,7 +1027,14 @@ def rebuild_ui_only(pack_path):
         raise ValueError('旧包没有阵营专属目录，请完整重建 Pack')
     if '["charge_by_faction"]' not in catalog_line:
         raise ValueError('旧包没有军队技能刷新数据，请完整重建 Pack')
+    if '["base_unit_ids"]' not in catalog_line or json.loads(files.get(MANIFEST, b'{}')).get('elite_mods'):
+        raise ValueError('旧版第三方精英数据需要完整重建，不能仅更新界面')
+    if '["elite_categories"]' not in catalog_line:
+        raise ValueError('旧包没有游戏原生兵种分类目录，请完整重建 Pack')
+    if '["elite_pools"]' not in catalog_line:
+        raise ValueError('旧包没有原版招募池来源，请完整重建 Pack')
     files.update(chieftain_ui(GAME, warnings=[]))
+    files.update(building_duplicate_ui(GAME, warnings=[]))
     if 'text\\db\\wh3pt_town_tiers.loc' not in files or '["town_tiers"]' not in catalog_line:
         raise ValueError('旧包没有玩家专用小城建筑，请完整重建 Pack')
     battle_path = 'script\\battle\\mod\\wh3pt_battle.lua'
@@ -929,7 +1079,7 @@ def rebuild_ui_only(pack_path):
         manifest['trainer_version'] = VERSION
         files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
         seal_manifest(files)
-    return write_pack(files)
+    return write_pack(files, compress=True)
 
 
 def write_previews(payload):

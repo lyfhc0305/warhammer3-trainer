@@ -17,7 +17,7 @@ from attributes import ATTRIBUTES, NEGATIVE, SCOPE_CORRECTIONS, templates, valid
 from shop_addon import SHOP_FILENAME, safe_shop_entries
 from ballistic_addon import BALLISTIC_FILENAME, safe_ballistic_entries
 
-VERSION = '2.40.1'
+VERSION = '2.47.2'
 PACK_NAME = 'zz_wh3_personal_trainer.pack'
 CAP_VALUE_RANGE = (0, 100000000)  # healing_percentage_cap, as a multiple of unit health
 ROOT = Path(__file__).parent
@@ -199,7 +199,7 @@ class Options:
     def validate(self):
         for name, low, high in [('cap_value', *CAP_VALUE_RANGE), ('heal_percent', 0.01, 100), ('ammo_percent', 0, 100), ('reload_value', 0, 500), ('foreign_value', 0, 500)]:
             value = getattr(self, name)
-            if not isinstance(value, (float, int)) or not math.isfinite(value) or not low <= value <= high:
+            if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
                 raise ValueError(f'{name} 必须在 {low}～{high} 之间')
         for name, value in asdict(self).items():
             if name not in ('cap_value', 'heal_percent', 'local_mods', 'attributes', 'ammo_percent', 'reload_value', 'foreign_value') and type(value) is not bool:
@@ -350,7 +350,11 @@ def discover_game(default='', roots=None):
         try:
             saved_file = user_data_dir() / 'settings.json'
             if saved_file.is_file():
-                saved_game = json.loads(saved_file.read_text(encoding='utf-8')).get('game_path')
+                saved_data = json.loads(saved_file.read_text(encoding='utf-8'))
+                if isinstance(saved_data, dict):
+                    raw_game = saved_data.get('game') or saved_data.get('game_path')
+                    if isinstance(raw_game, str) and raw_game:
+                        saved_game = raw_game
         except (OSError, ValueError):
             saved_game = None
         direct_hits, reg_steam_roots = _registry_candidates()
@@ -615,17 +619,21 @@ def atomic_write(path, data):
     try:
         with os.fdopen(fd, 'wb') as f:
             f.write(data); f.flush(); os.fsync(f.fileno())
-        for attempt in range(5):
+        delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+        for attempt, delay in enumerate(delays):
             try:
                 os.replace(temp, path)
                 break
             except PermissionError:
-                if attempt == 4:
+                if attempt == len(delays) - 1:
                     raise
-                time.sleep(0.05)
+                time.sleep(delay)
     finally:
         if os.path.exists(temp):
-            os.unlink(temp)
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
 
 
 def running():
@@ -648,9 +656,19 @@ def running():
             ('szExeFile', wintypes.WCHAR * 260),
         ]
 
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = ctypes.WinDLL('kernel32')
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    invalid = wintypes.HANDLE(-1).value
     snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
-    if snap == ctypes.c_void_p(-1).value:
+    if not snap or snap == invalid:
         return False
     try:
         entry = PROCESSENTRY32W()
@@ -685,15 +703,29 @@ def pack_target(game):
 
 def backup_pack(target, history):
     old = target.read_bytes()
-    name = sha(old) + '.pack'
+    digest = sha(old)
+    name = digest + '.pack'
+
+    def write_safe(folder):
+        folder = Path(folder)
+        if folder.is_symlink() or folder.is_junction():
+            raise OSError('备份目录不能是链接')
+        dest = folder / name
+        if dest.is_symlink() or dest.is_junction() or dest.is_dir():
+            raise OSError('备份路径异常')
+        if dest.is_file() and sha(dest.read_bytes()) == digest:
+            return dest
+        atomic_write(dest, old)
+        return dest
+
     try:
-        atomic_write(Path(history) / name, old)
+        return write_safe(history)
     except OSError:
-        fallback = user_data_dir() / 'history' / name
+        fallback = user_data_dir() / 'history'
         try:
-            atomic_write(fallback, old)
+            return write_safe(fallback)
         except OSError as exc:
-            raise OSError(f'备份写入失败，原包已保留。备用位置：{fallback}') from exc
+            raise OSError(f'备份写入失败，原包已保留。备用位置：{fallback / name}') from exc
 
 
 def newer_version(installed, candidate):
@@ -760,6 +792,11 @@ def install(game, payload, history):
         manifest = read_manifest(check)
         verify_contents(check, manifest)
         incoming = (manifest or {}).get('trainer_version', VERSION)
+    if manifest and 'slots' in (manifest.get('addons') or {}).get('enabled', ()):
+        # A Steam update or launcher change during a build invalidates its maps.
+        from mixer_slots import check_mode
+        check_mode(game, manifest)
+    saved = None
     if target.exists():
         owned(target)
         try:
@@ -768,9 +805,16 @@ def install(game, payload, history):
             installed = None  # An intact ownership marker still permits a backed-up repair.
         if newer_version(installed, incoming):
             raise ValueError(f'已安装较新版本 {installed}，请使用对应版本或更新的安装器')
-        backup_pack(target, history)
+        saved = backup_pack(target, history)
     atomic_write(target, payload)
     if sha(target.read_bytes()) != sha(payload):
+        try:
+            if saved is not None and saved.is_file():
+                atomic_write(target, saved.read_bytes())
+            elif target.is_file():
+                target.unlink()
+        except OSError:
+            pass
         raise IOError('安装回读不一致')
     return target
 

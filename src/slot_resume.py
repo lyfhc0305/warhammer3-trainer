@@ -51,11 +51,21 @@ class ResumePlan:
 
 
 def _snapshot(folder):
+    import stat as stat_mod
     if not folder.exists():
         return ()
     check(not folder.is_symlink() and not folder.is_junction(), '存档目录是链接，请手动选择存档')
-    return tuple(sorted(((p.lstat().st_mtime_ns, p) for p in folder.iterdir()
-                         if p.suffix.lower() == '.save'), reverse=True))
+    entries = []
+    for p in folder.iterdir():
+        if p.suffix.lower() != '.save':
+            continue
+        try:
+            st = p.lstat()
+        except FileNotFoundError:
+            continue
+        if stat_mod.S_ISREG(st.st_mode):
+            entries.append((st.st_mtime_ns, p))
+    return tuple(sorted(entries, reverse=True))
 
 
 def _auto(name):
@@ -177,10 +187,19 @@ def _publish(plan, item, folder, original, result):
         os.utime(temp, ns=times)
         check(temp.stat().st_mtime_ns == stat.st_mtime_ns, '无法保留原存档时间')
         check(backup.read_bytes() == original, '原档备份校验失败')
-        check(not running(), '游戏已启动，取消存档切换')
-        _unchanged(plan, item)
-        os.replace(temp, source)
-        temp = None
+        import time
+        delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+        for attempt, delay in enumerate(delays):
+            check(not running(), '游戏已启动，取消存档切换')
+            _unchanged(plan, item)
+            try:
+                os.replace(temp, source)
+                temp = None
+                break
+            except PermissionError:
+                if attempt == len(delays) - 1:
+                    raise
+                time.sleep(delay)
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
@@ -254,7 +273,10 @@ def adapt_saves(plan, capital, minor, *, cache_key=None):
         while pending:
             finish_one()
     if verified and cache_key and verified != previous:
-        install_cache.write(cache, cache_key, json.dumps(sorted(verified)).encode())
+        try:
+            install_cache.write(cache, cache_key, json.dumps(sorted(verified)).encode())
+        except OSError:
+            pass
     if hits:
         details.insert(0, f'已核对 {hits} 份存档的 SHA-256，跳过重复解压。')
     if plan.recent:
@@ -283,5 +305,7 @@ def resume_after_install(game, plan, capital, minor):
     check(status.usable and record and 'slots' in record['enabled']
           and record['values'].get('capital_slots') == capital
           and record['values'].get('minor_slots') == minor, '已安装的扩容设置与本次选择不一致')
+    if status.manifest.get('mixer_compat'):
+        return 'MIXER 兼容地图用于新战役，未改写现有存档。', '', False
     key = install_cache.save_key(status.manifest, capital, minor)
     return adapt_saves(plan, capital, minor, cache_key=key)

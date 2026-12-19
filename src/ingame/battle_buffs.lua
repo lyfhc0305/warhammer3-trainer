@@ -36,14 +36,14 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
             if ok then return value end
         end
         local function parse(text)
-            if type(text) ~= 'string' or text == '' or text:match('[^%w_,%-]') or
-                text:match(',,') or text:match('^,') or text:match(',$') then return end
-            local keys = {}
+            if type(text) ~= 'string' or text == '' or text:match('[^%w_,%.%-]') then return end
+            local keys, count = {}, 0
             for key in text:gmatch('[^,]+') do
                 if not key:match('_') then return end
                 keys[key] = true
+                count = count + 1
             end
-            return keys
+            if count > 0 then return keys end
         end
         local phases = parse(read(phases_expr))
         if phases then return phases end
@@ -64,7 +64,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
         local function visit(u, id, player)
             local added, paused = changed[id] or {}, disabled[id] or {}
             changed[id], disabled[id] = added, paused
-            local owned, phases, sources
+            local owned, phases, sources, active_abilities
             if has_passives and not stopping then
                 owned = {}
                 for _, key in pairs(u:owned_passive_special_abilities()) do owned[key] = true end
@@ -98,17 +98,32 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
                             elseif sources and not matches(sources, d.native_multi) then
                                 pause = matches(sources, d.native_single)
                             else
-                                -- No reliable active list: prefer the unit's own
-                                -- passive and retry, never toggle a native skill.
+                                -- Retry on the next tick. Only the private copy
+                                -- may be suspended, never the unit's original.
                                 pause = matches(owned, d.native_self)
+                                if d.mod_token then
+                                    -- Equipment may grant an active ability or a multi-stage cast.
+                                    -- Keep a confirmed duplicate paused during a context gap.
+                                    if not active_abilities then
+                                        active_abilities = {}
+                                        local ok, list = pcall(function() return u:owned_non_passive_special_abilities() end)
+                                        if ok and type(list) == 'table' then
+                                            for _, name in pairs(list) do active_abilities[name] = true end
+                                        end
+                                    end
+                                    pause = pause or paused[key] == 'native'
+                                        or (sources and matches(sources, d.native_multi))
+                                        or matches(owned, d.native_single) or matches(owned, d.native_multi)
+                                        or matches(active_abilities, d.native_single) or matches(active_abilities, d.native_multi)
+                                end
                                 if pause then uncertain = true end
                             end
                         end
-                        if (paused[key] == true) ~= pause then
+                        if (paused[key] ~= nil) ~= pause then
                             assert(key:match('^wh3pt_buff_'), '非法特殊 Buff 标识')
                             u:disable_special_ability(key, pause)
-                            paused[key] = pause or nil
                         end
+                        paused[key] = pause and (want and 'native' or 'off') or nil
                     end
                 end
             end
@@ -121,7 +136,8 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
                 local u = list:item(i)
                 local id = u:unique_ui_id()
                 seen[id] = true
-                local player = u:is_player_controlled() or (general.owns(u) and general.managed(id))
+                local live = (not u.is_deployed or u:is_deployed()) and (not u.number_of_men_alive or u:number_of_men_alive() > 0)
+                local player = live and (u:is_player_controlled() or (general.owns(u) and general.managed(id)))
                 if player or changed[id] or disabled[id] then
                     if not pcall(visit, u, id, player) then failures = failures + 1 end
                 end
@@ -151,8 +167,16 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
         if failed > 0 and failed ~= last_failed then report(failed .. ' 支部队未能同步特殊 Buff，正在重试','danger') end
         last_failed = failed
     end
+    local function has_active_passives()
+        if not has_passives then return false end
+        if next(disabled) then return true end
+        for _, d in ipairs(available) do
+            if d.ability and selected[d.id] then return true end
+        end
+        return false
+    end
     function api.fast_tick()
-        if has_passives then api.tick(true) end
+        if has_active_passives() then api.tick(true) end
     end
     function api.stop()
         -- The engine discards battle-only passives. Never re-enable a duplicate
@@ -173,7 +197,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
         end)
         if not ok then
             selected[d.id] = old
-            sync()
+            pcall(sync)
             error(err)
         end
         watch = needs_sync()
@@ -198,6 +222,7 @@ local function create_battle_buffs(manager, general, catalog, fit, help, report)
                 local on = selected[d.id]
                 fit(slots[i], (on and '✓ ' or '□ ') .. d.group .. ' · ' .. d.label, on and 'enabled' or 'active')
                 help(slots[i], d.label .. '\n' .. d.hint .. '\n' .. d.key ..
+                    (d.mod and ('\n来源 Mod · '..d.mod) or '') ..
                     (d.ability and '\n原生效果生效时暂停补充，失效时自动补回。关闭不影响原技能。' or ''))
             end
         end

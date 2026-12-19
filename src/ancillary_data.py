@@ -127,8 +127,10 @@ def ancillary_catalog(game):
     ).items()):
         tables[name.split('\\')[1]].extend(decode(name.split('\\')[1], data)[1])
 
-    labels = chinese_labels(game)
-    images = native_image_paths(game)
+    return catalog_from_tables(tables, chinese_labels(game), native_image_paths(game))
+
+
+def catalog_from_tables(tables, labels, images):
     valid_effects = {r['effect'] for r in tables['effects_tables']}
     groupings = tables['ancillary_uniqueness_groupings_tables']
 
@@ -290,7 +292,6 @@ def ancillary_catalog(game):
 
 def native_ancillary_files(game, ancillaries):
     """Generate isolated wh3pt_anc_* DB and localisation tables without touching vanilla rows."""
-    keys = {a['id']: a['native_key'] for a in ancillaries}
     labels = chinese_labels(game)
     wanted = {
         'ancillaries_tables',
@@ -315,6 +316,13 @@ def native_ancillary_files(game, ancillaries):
             versions[table] = version
         raw[table].extend(rows)
 
+    result = clone_files(game, ancillaries, raw, versions, labels)
+    validate_ancillary_files(game, result)
+    return result
+
+
+def clone_files(game, ancillaries, raw, versions, labels):
+    keys = {a['id']: a['native_key'] for a in ancillaries}
     valid_effects = {r['effect'] for r in raw['effects_tables']}
     source_rows = {}
     for row in raw['ancillaries_tables']:
@@ -428,7 +436,6 @@ def native_ancillary_files(game, ancillaries):
         ),
         'text\\db\\wh3pt_ancillaries.loc': encode_loc(loc_rows),
     }
-    validate_ancillary_files(game, result)
     return result
 
 

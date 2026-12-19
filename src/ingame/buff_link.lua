@@ -2,11 +2,13 @@
 -- and profiles use stable IDs instead, so an update can reorder the catalog.
 local function buff_link(catalog)
     local defs, api = {}, {}
+    local tag = catalog[#catalog] and catalog[#catalog].mod_token or ''
     local sub = string.sub_lua or string.sub
     for _, def in ipairs(catalog) do
         if def.attr or def.ability then defs[#defs + 1] = def end
     end
     function api.write(key, selected)
+        core:svr_save_string(key .. 'catalog', tag)
         local bits = {}
         for i, def in ipairs(defs) do bits[i] = selected[def.id] and '1' or '0' end
         local value = table.concat(bits)
@@ -17,6 +19,7 @@ local function buff_link(catalog)
         end
     end
     function api.read(key)
+        if (core:svr_load_string(key .. 'catalog') or '') ~= tag then return end
         local parts, result = {}, {}
         for i = 1, #defs, 180 do
             local part = core:svr_load_string(key .. i)
@@ -35,6 +38,6 @@ end
 local function buff_matches(def, query)
     local find = string.find_lua or string.find
     local lower = string.lower_lua or string.lower
-    return query == '' or find(lower(def.label .. ' ' .. def.hint .. ' ' .. def.key .. ' ' .. def.group .. ' ' .. (def.tags or '')), lower(query), 1, true)
+    return query == '' or find(lower(def.label .. ' ' .. def.hint .. ' ' .. def.key .. ' ' .. def.group .. ' ' .. (def.tags or '') .. ' ' .. (def.mod or '')), lower(query), 1, true)
 end
 

@@ -29,6 +29,252 @@
       }
     ]
   },
+  "ai_usage_groups_tables": {
+    "12": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "melee",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "ranged_indirect",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "ranged_direct",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "fast",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flanker",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "support",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flying",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "high_value",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "gate_crusher",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "bomber",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "shock",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "use_skirmish",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "harasser",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "stalker",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "building_breaker",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "passive_shooter",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "artillery",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "hybrid_melee",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "7": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "melee",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "ranged_indirect",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "ranged_direct",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "fast",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flanker",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "support",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flying",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "high_value",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "gate_crusher",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "bomber",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "shock",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "use_skirmish",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "harasser",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "stalker",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "5": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "melee",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "ranged_indirect",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "ranged_direct",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "fast",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flanker",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "support",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flying",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "high_value",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "gate_crusher",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "bomber",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "shock",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "use_skirmish",
+        "type": "Boolean",
+        "default": null
+      }
+    ]
+  },
   "ancillaries_included_agent_subtypes_tables": {
     "0": [
       {
@@ -691,6 +937,21 @@
       }
     ]
   },
+  "ancillary_types_tables": {
+    "0": [
+      {
+        "name": "type",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "ui_icon",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
   "ancillary_uniqueness_groupings_tables": {
     "4": [
       {
@@ -834,6 +1095,272 @@
       }
     ]
   },
+  "audio_vo_actor_groups_tables": {
+    "4": [
+      {
+        "name": "name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "vo_actor_1",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_2",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_3",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_4",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_5",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_6",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_7",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_8",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_9",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_10",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_11",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_12",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_13",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_14",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_15",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "cooldown_overlap",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "container",
+        "type": "StringU8",
+        "default": "random"
+      }
+    ],
+    "3": [
+      {
+        "name": "name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "vo_actor_1",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_2",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_3",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_4",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_5",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_6",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_7",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_8",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_9",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_10",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_11",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_12",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_13",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_14",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_15",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "cooldown_overlap",
+        "type": "F32",
+        "default": "0"
+      }
+    ],
+    "2": [
+      {
+        "name": "name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "vo_actor_1",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_2",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_3",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_4",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_5",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_6",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_7",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_8",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_9",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_10",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_11",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_12",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_13",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_14",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "vo_actor_15",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
   "banners_tables": {
     "1": [
       {
@@ -844,6 +1371,21 @@
       },
       {
         "name": "effect_bundle",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "battle_animations_table_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "skeleton",
         "type": "StringU8",
         "default": null
       }
@@ -886,6 +1428,16 @@
       },
       {
         "name": "modifier_type",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "battle_entities_size_enums_tables": {
+    "0": [
+      {
+        "name": "key",
         "type": "StringU8",
         "default": null,
         "is_key": true
@@ -1187,6 +1739,86 @@
       }
     ]
   },
+  "battle_entity_locomotion_constants_tables": {
+    "1": [
+      {
+        "name": "face_destination_tolerance_angle",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "force_initial_turn_angle",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "max_standing_turn_speed",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "min_stopping_distance",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "min_turn_to_move_distance",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "precise_distance",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "precise_movement_completion_distance",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "engine_crew_max_turn_delta",
+        "type": "F32",
+        "default": "35"
+      },
+      {
+        "name": "engine_crew_enable_bearing_tolerance",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "engine_crew_bearing_tolerance",
+        "type": "F32",
+        "default": "40"
+      }
+    ]
+  },
+  "battle_entity_stats_tables": {
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "primary_melee_weapon",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "primary_missile_weapon",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
   "battle_secondary_currency_sources_links_tables": {
     "3": [
       {
@@ -1298,6 +1930,589 @@
         "name": "defender",
         "type": "Boolean",
         "default": "true"
+      }
+    ]
+  },
+  "battle_skeletons_tables": {
+    "17": [
+      {
+        "name": "head_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "hips_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftarm_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftfoot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "lefthand_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftshoulder_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftupleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftwheel_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "neck_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightarm_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightfoot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "righthand_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightshoulder_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightupleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightwheel_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "root",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "scale_deviation",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "spine_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon1_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon2_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon3_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon4_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon5_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftfinger_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightfinger_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "category_man",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_mount",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_engine",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "weapon6_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "category_animal",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_fauna",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "cinematic",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "locomotion",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "leftwingbase_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightwingbase_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "head_tracking_angle",
+        "type": "F32",
+        "default": "45"
+      },
+      {
+        "name": "back_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_left_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_right_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_left_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_right_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "footstep_nodes",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "footstep_detection_height",
+        "type": "F32",
+        "default": "0.05000000074505806"
+      },
+      {
+        "name": "articulation_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "flying_pivot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "filter_projectiles_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "torso_splice_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "foot_ik_type",
+        "type": "StringU8",
+        "default": null
+      }
+    ],
+    "15": [
+      {
+        "name": "head_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "hips_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftarm_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftfoot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "lefthand_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftshoulder_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftupleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftwheel_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "neck_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightarm_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightfoot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "righthand_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightshoulder_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightupleg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightwheel_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "root",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "scale_deviation",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "spine_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon1_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon2_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon3_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon4_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "weapon5_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "leftfinger_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightfinger_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "category_man",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_mount",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_engine",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "weapon6_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "category_animal",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "category_fauna",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "cinematic",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "locomotion",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "leftwingbase_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rightwingbase_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "head_tracking_angle",
+        "type": "F32",
+        "default": "45"
+      },
+      {
+        "name": "back_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_left_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_right_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "front_righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_left_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_right_upper_leg_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_lefttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rear_righttoe_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "footstep_nodes",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "footstep_detection_height",
+        "type": "F32",
+        "default": "0.05"
+      },
+      {
+        "name": "articulation_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "flying_pivot_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "filter_projectiles_node",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "torso_splice_node",
+        "type": "OptionalStringU8",
+        "default": null
       }
     ]
   },
@@ -3155,6 +4370,22 @@
       }
     ]
   },
+  "building_pooled_resource_effect_constraints_tables": {
+    "0": [
+      {
+        "name": "building",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "pooled_resource_effect_constraint",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
   "building_set_to_building_junctions_tables": {
     "0": [
       {
@@ -3378,6 +4609,64 @@
       }
     ]
   },
+  "campaign_map_attritions_tables": {
+    "4": [
+      {
+        "name": "damage",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "message_event_association",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "show_vfx",
+        "type": "Boolean",
+        "default": "true"
+      }
+    ],
+    "3": [
+      {
+        "name": "damage",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "message_event_association",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_snow",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ]
+  },
   "campaign_mercenary_unit_character_level_restrictions_tables": {
     "1": [
       {
@@ -3409,6 +4698,132 @@
         "type": "StringU8",
         "default": null,
         "is_key": true
+      }
+    ]
+  },
+  "campaign_mounts_tables": {
+    "9": [
+      {
+        "name": "animation_set",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "model",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "variant",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "0.10000000149011612"
+      },
+      {
+        "name": "actor",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ignore_rider_variant_scale",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "vfx_filter",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "banner_relative_to_mount",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "prebattle_separation_offset",
+        "type": "F32",
+        "default": "0"
+      }
+    ],
+    "8": [
+      {
+        "name": "animation_set",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "model",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "variant",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "0.10000000149011612"
+      },
+      {
+        "name": "actor",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ignore_rider_variant_scale",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "vfx_filter",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "banner_relative_to_mount",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "6": [
+      {
+        "name": "animation_set",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "model",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "variant",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "actor",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ignore_rider_variant_scale",
+        "type": "Boolean",
+        "default": null
       }
     ]
   },
@@ -3494,6 +4909,21 @@
         "name": "turns_for_a_decrease",
         "type": "I32",
         "default": "0"
+      }
+    ]
+  },
+  "capture_tier_to_power_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "power",
+        "type": "F32",
+        "default": "10"
       }
     ]
   },
@@ -4065,6 +5495,28 @@
       }
     ]
   },
+  "effect_bonus_value_unit_set_unit_ability_junctions_tables": {
+    "0": [
+      {
+        "name": "bonus_value_id",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "effect",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "unit_set_ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
   "effect_bundles_tables": {
     "4": [
       {
@@ -4369,6 +5821,2089 @@
         "type": "StringU8",
         "default": null,
         "is_key": true
+      }
+    ]
+  },
+  "factions_tables": {
+    "36": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_name",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_adjective",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "mp_available_naval",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "republican_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "same_gov_type_revolution_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": "0"
+      },
+      {
+        "name": "mp_use_republic_early",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_late",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "ship_name_group",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "attack_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "defend_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "senator_total",
+        "type": "I32",
+        "default": "500"
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": "blk_blockout"
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "has_politics",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "feature_forest",
+        "type": "StringU8",
+        "default": "LOCKED_STANDARD"
+      },
+      {
+        "name": "neutral_reinforcement_factions",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "can_accept_gifts_when_dead",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "35": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_name",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_adjective",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available_naval",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "republican_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "same_gov_type_revolution_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_early",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_late",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "ship_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "attack_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "defend_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "senator_total",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "has_politics",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "feature_forest",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "neutral_reinforcement_factions",
+        "type": "StringU8",
+        "default": null
+      }
+    ],
+    "34": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_name",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_adjective",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available_naval",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "republican_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "same_gov_type_revolution_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_early",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_late",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "ship_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "attack_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "defend_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "senator_total",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "has_politics",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "feature_forest",
+        "type": "StringU8",
+        "default": null
+      }
+    ],
+    "28": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_name",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "screen_adjective",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_available_naval",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "republican_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "same_gov_type_revolution_flag_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_early",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "mp_use_republic_late",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "ship_name_group",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "attack_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "defend_desc",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "can_be_regionless",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "senator_total",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "can_be_horde",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "has_politics",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_waaagh_faction",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      }
+    ],
+    "6": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": "0"
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "ship_name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": "blk_blockout"
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "feature_forest",
+        "type": "StringU8",
+        "default": "LOCKED_STANDARD"
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "text_replacement_key",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "neutral_reinforcement_factions",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "can_accept_gifts_when_dead",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "uniform_colour_primary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "uniform_colour_secondary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "uniform_colour_tertiary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_primary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_secondary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_tertiary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "primary_colour",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "override_target_unit_vo_culture",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "music_feedback_group",
+        "type": "StringU8",
+        "default": "Feedback_Good_Faction_Percentage"
+      },
+      {
+        "name": "ui_main_theme_skin",
+        "type": "StringU8",
+        "default": "wh3_main_theme_red"
+      }
+    ],
+    "5": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "index",
+        "type": "I64",
+        "default": null
+      },
+      {
+        "name": "subculture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "skin",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ui_skin",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_rebel",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "flags_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_primary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_secondary_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "alt_uniform_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "rebel_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "military_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "movie_death_event",
+        "type": "OptionalStringU8",
+        "default": "0"
+      },
+      {
+        "name": "unit_regiment_name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "ship_name_group",
+        "type": "StringU8",
+        "default": "0"
+      },
+      {
+        "name": "pre_battle_speech_parameter",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "card_colour_r",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_g",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "card_colour_b",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "audio_voiceover_culture",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "mp_force_gen_template",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "faction_swapping_id",
+        "type": "StringU8",
+        "default": "blk_blockout"
+      },
+      {
+        "name": "win_movie",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_faction",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "waaagh_general_unit",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "is_quest_faction",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "cdir_military_generator_config",
+        "type": "StringU8",
+        "default": "default"
+      },
+      {
+        "name": "feature_forest",
+        "type": "StringU8",
+        "default": "LOCKED_STANDARD"
+      },
+      {
+        "name": "default_audio_actor_vo_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "text_replacement_key",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "neutral_reinforcement_factions",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "can_accept_gifts_when_dead",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "uniform_colour_primary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "uniform_colour_secondary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "uniform_colour_tertiary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_primary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_secondary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "banner_colour_tertiary",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "primary_colour",
+        "type": "ColourRGB",
+        "default": "000000"
+      },
+      {
+        "name": "override_target_unit_vo_culture",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "music_feedback_group",
+        "type": "StringU8",
+        "default": "Feedback_Good_Faction_Percentage"
+      }
+    ]
+  },
+  "first_person_engines_tables": {
+    "3": [
+      {
+        "name": "auto_target",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "camera_offset_x",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "camera_offset_y",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "camera_offset_z",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "half_accuracy_arc",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "half_horizontal_fire_arc",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "half_vertical_fire_arc_elevation",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "near_clipping_plane",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "reload_time",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "track_projectile_distance",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "turn_delay",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "half_vertical_fire_arc_declination",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "allow_direct_control",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "show_trajectory",
+        "type": "Boolean",
+        "default": "true"
+      }
+    ]
+  },
+  "ground_type_stat_effect_groups_tables": {
+    "1": [
+      {
+        "name": "group_name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "harmony_amplification_types_tables": {
+    "0": [
+      {
+        "name": "amplifier",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "land_unit_articulated_vehicles_tables": {
+    "6": [
+      {
+        "name": "ammo_caisson_entity",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_destruction",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_destroyed_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "articulated_entity",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "head_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "engine_articulation_node_index",
+        "type": "I32",
+        "default": "2"
+      },
+      {
+        "name": "draughts_articulation_node_index",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "is_train",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "4": [
+      {
+        "name": "ammo_caisson_destroyed_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_destruction",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_entity",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "ammo_caisson_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "articulated_entity",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "articulation_node_1_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "articulation_node_1_radius",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "articulation_node_2_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "articulation_node_2_radius",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "articulation_node_3_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "articulation_node_3_radius",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "articulation_max_angle",
+        "type": "F32",
+        "default": "45"
+      },
+      {
+        "name": "head_offset",
+        "type": "F32",
+        "default": "0"
       }
     ]
   },
@@ -5851,6 +9386,63 @@
         "name": "sync_locomotion",
         "type": "Boolean",
         "default": "false"
+      }
+    ]
+  },
+  "land_units_to_extra_engines_tables": {
+    "0": [
+      {
+        "name": "land_unit",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "attach_articulation",
+        "type": "I32",
+        "default": "-1",
+        "is_key": true
+      },
+      {
+        "name": "battle_engine",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "land_units_to_unit_abilites_junctions_tables": {
+    "1": [
+      {
+        "name": "ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "land_unit",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "culture",
+        "type": "StringU8",
+        "default": "*"
+      }
+    ],
+    "0": [
+      {
+        "name": "ability",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "land_unit",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -8003,6 +11595,37 @@
       }
     ]
   },
+  "missile_weapons_to_projectiles_tables": {
+    "0": [
+      {
+        "name": "missile_weapon",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "projectile",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "modifiable_unit_stats_tables": {
+    "0": [
+      {
+        "name": "localisation",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "stat_key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
   "mounts_tables": {
     "10": [
       {
@@ -8035,6 +11658,111 @@
         "name": "voiceover",
         "type": "StringU8",
         "default": null
+      }
+    ]
+  },
+  "naval_units_tables": {
+    "18": [
+      {
+        "name": "campaign_action_points",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "class",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "historical_description_text",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "ship",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "strengths_weaknesses_text",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "short_description_text",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit_type_icon",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "supports_first_person",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "primary_naval_weapon",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "secondary_naval_weapon",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "rank_depth",
+        "type": "I32",
+        "default": "1"
+      },
+      {
+        "name": "attribute_groups",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "can_board",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "unit_card",
+        "type": "StringU8",
+        "default": "default.png"
+      },
+      {
+        "name": "is_composite",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "ignition_threshold",
+        "type": "I32",
+        "default": "500"
+      }
+    ]
+  },
+  "particle_effects_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -8482,6 +12210,633 @@
       }
     ]
   },
+  "projectile_bombardments_tables": {
+    "7": [
+      {
+        "name": "arrival_window",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "bombardment_key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "num_projectiles",
+        "type": "I32",
+        "default": "1"
+      },
+      {
+        "name": "projectile_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "radius_spread",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "start_time",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "launch_source",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "launch_vfx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height",
+        "type": "I32",
+        "default": "100"
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height_underground",
+        "type": "I32",
+        "default": "100"
+      },
+      {
+        "name": "randomise_launch",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "deterministic_launch_cadence",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "6": [
+      {
+        "name": "arrival_window",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "bombardment_key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "num_projectiles",
+        "type": "I32",
+        "default": "1"
+      },
+      {
+        "name": "projectile_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "radius_spread",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "start_time",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "launch_source",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "launch_vfx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height",
+        "type": "I32",
+        "default": "100"
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height_underground",
+        "type": "I32",
+        "default": "100"
+      },
+      {
+        "name": "randomise_launch",
+        "type": "Boolean",
+        "default": "true"
+      }
+    ],
+    "5": [
+      {
+        "name": "arrival_window",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "bombardment_key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "num_projectiles",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "projectile_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "radius_spread",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "start_time",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "launch_source",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "launch_vfx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "launch_height_underground",
+        "type": "I32",
+        "default": null
+      }
+    ]
+  },
+  "projectile_displays_tables": {
+    "12": [
+      {
+        "name": "display_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "launch_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "trail_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "stationary_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "airborne_anim",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "landing_anim",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "tip_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "trail_spin",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "launch_camera_shake",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_bounce",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_penetrate",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_bounce_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_penetrate_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mirroring_start",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mirroring_trail",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "1.0"
+      }
+    ],
+    "10": [
+      {
+        "name": "display_model",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "launch_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "trail_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "stationary_fx",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "airborne_anim",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "landing_anim",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "tip_offset",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "trail_spin",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "launch_camera_shake",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_bounce",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_penetrate",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_bounce_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "impact_penetrate_blood",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
+  "projectile_first_person_params_tables": {
+    "1": [
+      {
+        "name": "angular_velocity_decay",
+        "type": "F32",
+        "default": "0.5"
+      },
+      {
+        "name": "camera_y_offset",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "camera_z_offset",
+        "type": "F32",
+        "default": "3"
+      },
+      {
+        "name": "drag_coefficent",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "gravity",
+        "type": "F32",
+        "default": "5"
+      },
+      {
+        "name": "impact_view_distance",
+        "type": "F32",
+        "default": "10"
+      },
+      {
+        "name": "impact_view_elevation",
+        "type": "F32",
+        "default": "30"
+      },
+      {
+        "name": "impact_view_time",
+        "type": "F32",
+        "default": "5"
+      },
+      {
+        "name": "invert_pitch_control",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "launch_elevation",
+        "type": "F32",
+        "default": "25"
+      },
+      {
+        "name": "launch_speed",
+        "type": "F32",
+        "default": "50"
+      },
+      {
+        "name": "lift_coefficent",
+        "type": "F32",
+        "default": "0.2"
+      },
+      {
+        "name": "mouse_sensitivity",
+        "type": "F32",
+        "default": "5e-05"
+      },
+      {
+        "name": "tail_coefficent",
+        "type": "F32",
+        "default": "0.01"
+      },
+      {
+        "name": "yaw_control",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "yaw_coefficient",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "use_reload_stage",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ]
+  },
+  "projectile_homing_params_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "lookahead_time",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "max_target_angle_delta",
+        "type": "F32",
+        "default": "60"
+      },
+      {
+        "name": "start_time",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "steering_coefficient",
+        "type": "F32",
+        "default": "0.1"
+      }
+    ]
+  },
+  "projectile_penetration_junctions_tables": {
+    "0": [
+      {
+        "name": "description",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "entity_size_cap",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "max_penetration",
+        "type": "I32",
+        "default": null
+      }
+    ]
+  },
+  "projectile_shot_type_displays_tables": {
+    "1": [
+      {
+        "name": "ui_sound_event",
+        "type": "StringU8",
+        "default": "UI_BAT_SABL_Generic_Enable"
+      },
+      {
+        "name": "icon_name",
+        "type": "StringU8",
+        "default": "0_placeholder_active_abilitiy&spell"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "projectile_shot_type_enum_tables": {
+    "6": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "requires_effect_enabling",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "supersedes_shot_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "icon_name",
+        "type": "StringU8",
+        "default": "placeholder"
+      },
+      {
+        "name": "ui_sound_event",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "5": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "requires_effect_enabling",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "supersedes_shot_type",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "icon_name",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "projectile_shrapnels_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "projectile",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "amount",
+        "type": "I32",
+        "default": "1"
+      },
+      {
+        "name": "launch_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "sector_angle",
+        "type": "F32",
+        "default": null
+      }
+    ]
+  },
   "projectiles_explosions_tables": {
     "19": [
       {
@@ -8790,6 +13145,36 @@
         "name": "detonation_force",
         "type": "F32",
         "default": null
+      }
+    ]
+  },
+  "projectiles_scaling_damages_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "max_damage_multiplier",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "max_health_ratio",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "min_damage_multiplier",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "min_health_ratio",
+        "type": "F32",
+        "default": "0"
       }
     ]
   },
@@ -10473,6 +14858,64 @@
         "name": "tier",
         "type": "I64",
         "default": "0"
+      }
+    ]
+  },
+  "resource_costs_tables": {
+    "2": [
+      {
+        "name": "id",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "treasury_cost",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "expenditure_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "income_type",
+        "type": "StringU8",
+        "default": null
+      }
+    ],
+    "0": [
+      {
+        "name": "id",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "treasury_cost",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "expenditure_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "income_type",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "expenditure_type_when_regular",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "income_type_when_regular",
+        "type": "StringU8",
+        "default": null
       }
     ]
   },
@@ -13061,6 +17504,49 @@
       }
     ]
   },
+  "ui_unit_bullet_point_enums_tables": {
+    "4": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "state",
+        "type": "StringU8",
+        "default": "positive"
+      },
+      {
+        "name": "sort_order",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "icon_path",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "3": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "state",
+        "type": "StringU8",
+        "default": "positive"
+      },
+      {
+        "name": "sort_order",
+        "type": "I32",
+        "default": "0"
+      }
+    ]
+  },
   "ui_unit_bullet_point_unit_overrides_tables": {
     "0": [
       {
@@ -13435,6 +17921,118 @@
       }
     ]
   },
+  "unit_ability_source_types_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "unit_ability_types_tables": {
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "show_cursor_trail",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "icon_path",
+        "type": "StringU8",
+        "default": "ui/skins/default/placeholder.png"
+      }
+    ]
+  },
+  "unit_armour_types_tables": {
+    "6": [
+      {
+        "name": "armour_value",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "5": [
+      {
+        "name": "armour_value",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "audio_type",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_attributes_groups_tables": {
+    "0": [
+      {
+        "name": "group_name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "unit_attributes_tables": {
+    "5": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ],
+    "4": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "unit_attributes_to_groups_junctions_tables": {
+    "2": [
+      {
+        "name": "attribute",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "attribute_group",
+        "type": "OptionalStringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
   "unit_banner_unit_height_offsets_tables": {
     "2": [
       {
@@ -13486,6 +18084,61 @@
       }
     ]
   },
+  "unit_castes_tables": {
+    "2": [
+      {
+        "name": "caste",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "localised_name",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "sort_priority",
+        "type": "I32",
+        "default": "0"
+      }
+    ]
+  },
+  "unit_category_tables": {
+    "3": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "localised_name",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_class_tables": {
+    "5": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "onscreen",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "sort_priority",
+        "type": "I32",
+        "default": "0"
+      }
+    ]
+  },
   "unit_missile_weapon_junctions_tables": {
     "1": [
       {
@@ -13529,6 +18182,76 @@
       }
     ]
   },
+  "unit_porthole_camera_settings_tables": {
+    "2": [
+      {
+        "name": "distance",
+        "type": "F32",
+        "default": "2.5"
+      },
+      {
+        "name": "fov",
+        "type": "F32",
+        "default": "28"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "phi",
+        "type": "F32",
+        "default": "180"
+      },
+      {
+        "name": "theta",
+        "type": "F32",
+        "default": "180"
+      },
+      {
+        "name": "target_x",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "target_y",
+        "type": "F32",
+        "default": "1.2"
+      },
+      {
+        "name": "target_z",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "environment_file",
+        "type": "StringU8",
+        "default": "Porthole/advisor/default_porthole.lighting"
+      }
+    ]
+  },
+  "unit_purchasable_effect_prerequisite_sets_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "post_satisfaction_policy",
+        "type": "StringU8",
+        "default": "permanently_satisfied"
+      },
+      {
+        "name": "scope",
+        "type": "StringU8",
+        "default": "faction"
+      }
+    ]
+  },
   "unit_purchasable_effect_sets_tables": {
     "1": [
       {
@@ -13566,6 +18289,74 @@
         "name": "is_exclusive",
         "type": "Boolean",
         "default": "false"
+      }
+    ]
+  },
+  "unit_purchasable_effects_categories_tables": {
+    "0": [
+      {
+        "name": "icon_path",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "unit_purchasable_effects_tables": {
+    "2": [
+      {
+        "name": "cost",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect_bundle",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "pre_requisite_set",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "cost",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "effect_bundle",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
       }
     ]
   },
@@ -13642,6 +18433,456 @@
         "type": "StringU8",
         "default": null,
         "is_key": true
+      }
+    ]
+  },
+  "unit_set_unit_ability_junctions_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "unit_ability",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "unit_set",
+        "type": "StringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_sets_tables": {
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "use_unit_exp_level_range",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "min_unit_exp_level_inclusive",
+        "type": "I32",
+        "default": "-1"
+      },
+      {
+        "name": "max_unit_exp_level_inclusive",
+        "type": "I32",
+        "default": "-1"
+      },
+      {
+        "name": "special_category",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "use_unit_exp_level_range",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "min_unit_exp_level_inclusive",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "max_unit_exp_level_inclusive",
+        "type": "I32",
+        "default": null
+      }
+    ],
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      }
+    ]
+  },
+  "unit_shield_types_tables": {
+    "6": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "shield_defence_value",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "shield_armour_value",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "missile_block_chance",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "audio_type",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ]
+  },
+  "unit_spacings_tables": {
+    "7": [
+      {
+        "name": "close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "routing_space_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "is_chaotic_formation",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "testudo_horizontal_spacing",
+        "type": "F32",
+        "default": "0.85"
+      },
+      {
+        "name": "testudo_vertical_spacing",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "shield_wall_horizontal_spacing",
+        "type": "F32",
+        "default": "0.85"
+      },
+      {
+        "name": "shield_wall_vertical_spacing",
+        "type": "F32",
+        "default": "0.85"
+      }
+    ],
+    "5": [
+      {
+        "name": "close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "routing_space_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "is_chaotic_formation",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "4": [
+      {
+        "name": "close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_close_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "horde",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "routing_space_variation",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "is_chaotic_formation",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "3": [
+      {
+        "name": "close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "close_formation_spacing_variation",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "close_formation_spacing_vertical",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_close_formation_spacing_horizontal",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_close_formation_spacing_variation",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_close_formation_spacing_vertical",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_variation",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "dismounted_loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "horde",
+        "type": "Boolean",
+        "default": null
+      },
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "loose_formation_spacing_horizontal",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "loose_formation_spacing_variation",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "loose_formation_spacing_vertical",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "routing_space_variation",
+        "type": "F32",
+        "default": null
       }
     ]
   },
@@ -16875,6 +22116,41 @@
       }
     ]
   },
+  "unit_stats_land_experience_bonuses_tables": {
+    "2": [
+      {
+        "name": "xp_level",
+        "type": "StringU8",
+        "default": "0",
+        "is_key": true
+      },
+      {
+        "name": "fatigue",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "mp_fixed_cost",
+        "type": "I32",
+        "default": "0"
+      },
+      {
+        "name": "mp_experience_cost_multiplier",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "additional_melee_cp",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "additional_missile_cp",
+        "type": "F32",
+        "default": "0"
+      }
+    ]
+  },
   "unit_to_unit_list_junctions_tables": {
     "0": [
       {
@@ -16919,6 +22195,16 @@
         "name": "unit_card",
         "type": "StringU8",
         "default": "placeholder"
+      }
+    ]
+  },
+  "unit_weights_tables": {
+    "0": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
       }
     ]
   },
@@ -16981,6 +22267,109 @@
         "name": "supports_upgrades",
         "type": "Boolean",
         "default": "false"
+      }
+    ]
+  },
+  "variants_tables": {
+    "6": [
+      {
+        "name": "variant_name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "tech_folder",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "variant_filename",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "low_poly_filename",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mount_scale",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": "1"
+      },
+      {
+        "name": "scale_variation",
+        "type": "F32",
+        "default": "0"
+      },
+      {
+        "name": "super_low_poly_filename",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "5": [
+      {
+        "name": "variant_name",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "tech_folder",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "variant_filename",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "low_poly_filename",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "mount_scale",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "scale",
+        "type": "F32",
+        "default": null
+      },
+      {
+        "name": "scale_variation",
+        "type": "F32",
+        "default": null
+      }
+    ]
+  },
+  "warscape_animated_tables": {
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "texture_filename_base",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "category",
+        "type": "StringU8",
+        "default": null
       }
     ]
   }

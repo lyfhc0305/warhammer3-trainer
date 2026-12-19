@@ -686,6 +686,13 @@ local function new_general(manager, env)
     end
     function choose.burst(rec, field, ability)
         local radius, count = math.max(15, ability.area), 0
+        if ability.danger and ability.danger > 0 then
+            for _, a in ipairs(field.friends) do
+                if a.id ~= rec.id and not a.routing and general_dist(rec, a) < ability.danger then
+                    return
+                end
+            end
+        end
         for _, e in ipairs(field.standing) do
             if general_dist(rec, e) <= radius then count = count + 1 end
         end
@@ -811,19 +818,32 @@ local function new_general(manager, env)
 
     -- The game's own AI -------------------------------------------------------------
     -- Control first, then the planner: the order CA's own planner lets go of a unit in.
-    local function leave_planner(id)
-        pcall(function() controller(id, planned[id]):release_control() end)
-        pcall(function() owners[id]:remove_units(planned[id]) end)
+    local function drop_controller(id)
+        local uc = controllers[id]
+        if uc then
+            pcall(function() if uc.clear_all then uc:clear_all() end end)
+            controllers[id] = nil
+        end
+    end
+    local function leave_planner(id, live_u)
+        local u = live_u or planned[id]
+        if live_u then
+            pcall(function() controller(id, u):release_control() end)
+            pcall(function() owners[id]:remove_units(u) end)
+        end
         planned[id], owners[id] = nil, nil
     end
-    local function release_unit(id)
+    local function release_unit(id, live_u)
         local record = adopted[id]
         adopted[id], plans[id], nudged[id], watched[id] = nil, nil, nil, nil
         tactics.forget(id)
-        if planned[id] then leave_planner(id) end
-        if not record then return end
+        if planned[id] then leave_planner(id, live_u) end
+        if not record or not live_u then
+            drop_controller(id)
+            return
+        end
         pcall(function()
-            local uc = controller(id, record.u)
+            local uc = controller(id, live_u)
             if record.holding then uc:fire_at_will(record.fire_at_will ~= false) end
             if record.defend_set then uc:change_behaviour_active('defend', false, false) end
             if record.skirmish_set then uc:change_behaviour_active('skirmish', false, false) end
@@ -831,6 +851,7 @@ local function new_general(manager, env)
             if record.melee_set then uc:melee(false) end
             uc:release_control()
         end)
+        drop_controller(id)
     end
     -- A planner has a single objective. Keep two independent assault groups
     -- when the army is spread across the wall. Never mix native-only units
@@ -888,7 +909,9 @@ local function new_general(manager, env)
     local function sync_native(field)
         local native=doctrine=='native'
         if active_native~=native then
-            for id in pairs(planned) do leave_planner(id) end
+            local live={}
+            for _,r in ipairs(field.friends) do live[r.id]=r.u end
+            for id in pairs(planned) do leave_planner(id,live[id]) end
             active_native=native
             watched,nudged={},{}
         end
@@ -911,7 +934,7 @@ local function new_general(manager, env)
                     for _,r in ipairs(field.managed) do
                         if (r.x-field.cx)*field.az>(r.z-field.cz)*field.ax then
                             wings[r.id]=2
-                            if planned[r.id] then leave_planner(r.id) end
+                            if planned[r.id] then leave_planner(r.id, r.u) end
                         end
                     end
                 end
@@ -988,7 +1011,13 @@ local function new_general(manager, env)
             end
             if nudge then
                 local plan = e and nudge_plan(rec, e, distance)
-                if plan then order(rec, plan, field) end
+                if plan then
+                    order(rec, plan, field)
+                elseif rec.s.soft then
+                    -- Soft caster is already inside spell range; return to planner immediately.
+                    nudged[rec.id], plans[rec.id] = nil, nil
+                    watched[rec.id] = look(rec, distance)
+                end
             elseif not planned[rec.id] or rec.fighting or rec.s.fixed or not can_order(rec) then
                 -- A nudge just ended keeps its look, cooldown and all, for when the planner has it again.
                 if not ended then watched[rec.id] = nil end
@@ -1016,7 +1045,7 @@ local function new_general(manager, env)
                     if plan then
                         jot('nudge', 'unit', rec.id, 'key', rec.s.key, 'why', why, 'target', e.id,
                             'dist', whole(distance))
-                        leave_planner(rec.id)
+                        leave_planner(rec.id, rec.u)
                         nudged[rec.id] = {until_at=time + T.nudge_time, start_at=time, x=rec.x, z=rec.z}
                         plans[rec.id] = nil
                         order(rec, plan, field)
@@ -1049,10 +1078,11 @@ local function new_general(manager, env)
         return text
     end
     local function run_field(field)
-        local seen = {}
+        local seen, live = {}, {}
+        for _, rec in ipairs(field.friends) do live[rec.id] = rec.u end
         for _, rec in ipairs(field.managed) do seen[rec.id] = true end
         for id in pairs(adopted) do
-            if not seen[id] then release_unit(id) end
+            if not seen[id] then release_unit(id, live[id]) end
         end
         if #field.managed == 0 then
             status = mode == 'off' and '未托管' or '托管 0 队'
@@ -1072,7 +1102,7 @@ local function new_general(manager, env)
             status = describe(field)
             return
         end
-        for id in pairs(planned) do leave_planner(id) end
+        for id in pairs(planned) do leave_planner(id, live[id]) end
         nudged, watched = {}, {}
         active_native = nil
         if not field.ax then status = describe(field); return end
@@ -1145,7 +1175,14 @@ local function new_general(manager, env)
         if failures >= T.fail_limit then
             mode = 'off'
             manual = {}
-            pcall(function() for id in pairs(adopted) do release_unit(id) end end)
+            pcall(function()
+                local live = {}
+                local ok_f, field = pcall(read_field)
+                if ok_f and field then
+                    for _, r in ipairs(field.friends) do live[r.id] = r.u end
+                end
+                for id in pairs(adopted) do release_unit(id, live[id]) end
+            end)
             status = 'AI 将军已停止：' .. tostring(err)
             jot('note', 'text', status)
             if env.report then env.report(status) end
@@ -1269,13 +1306,19 @@ local function new_general(manager, env)
     end
     function api.stop()
         finished = true
+        local live = {}
+        local ok_f, field = pcall(read_field)
+        if ok_f and field then
+            for _, rec in ipairs(field.friends) do live[rec.id] = rec.u end
+            if journaling then pcall(note_field, field) end
+        end
         if journaling then
-            pcall(function() note_field(read_field()) end)
             jot('end', 'orders', counts.orders, 'casts', counts.casts)
             save_journal()
             journaling = false
         end
-        for id in pairs(adopted) do pcall(release_unit, id) end
+        for id in pairs(adopted) do pcall(release_unit, id, live[id]) end
+        for id in pairs(controllers) do drop_controller(id) end
     end
     function api.status() return status end
     function api.counts() return counts end

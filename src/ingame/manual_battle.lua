@@ -28,11 +28,15 @@ local function create_manual_battle(env)
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then cm:remove_effect_bundle('wh3pt_' .. def.id, name) end
         end
+        local errors = {}
         for _, def in ipairs(env.catalog) do
-            if def.manual_battle and not def.battle_setting then assert(not env.read_model(def), '战后加成未撤除：' .. def.label) end
+            if def.manual_battle and not def.battle_setting and env.read_model(def) then
+                errors[#errors + 1] = def.label
+            end
         end
-        if env.buffs then env.buffs().collect() end
+        if env.buffs then pcall(function() env.buffs().collect() end) end
         dirty = false
+        assert(#errors == 0, '战后加成未撤除：' .. table.concat(errors, '、'))
         return true
     end
     function api.migrate()
@@ -46,6 +50,18 @@ local function create_manual_battle(env)
         end
         api.cleanup(true)
     end
+    -- Use this battle's participants, including reinforcements. Sally-outs and
+    -- unfortified settlements have different battle types even when besieged.
+    local function attacking_walled_settlement(name)
+        local pb = cm:model():pending_battle()
+        if not pb:siege_battle() or pb:battle_type() ~= 'settlement_standard' then return false end
+        if pb:has_attacker() and pb:attacker():faction():name() == name then return true end
+        local allies = pb:secondary_attackers()
+        for i = 0, allies:num_items() - 1 do
+            if allies:item_at(i):faction():name() == name then return true end
+        end
+        return false
+    end
     function api.begin(context)
         api.cleanup()
         -- Missing or unknown decision is a failure, never a manual-battle fallback.
@@ -55,10 +71,19 @@ local function create_manual_battle(env)
         dirty = true
         local ok, result = pcall(function()
             local f, count = env.faction(), 0
-            local settings = {magic=false, cooldown=false, silence=false, general=false, revive=0, vigour=false}
+            local settings = {magic=false, cooldown=false, silence=false, general=false, revive=0, vigour=false,
+                vanguard='off'}
             for _, def in ipairs(env.catalog) do
                 if def.manual_battle then
                     local active, value = api.read(def)
+                    if active and def.id == 'vanguard' then
+                        -- Omit our bundle for this battle only. A negative attribute
+                        -- effect would also strip innate and externally granted Vanguard.
+                        local checked, attacking = pcall(attacking_walled_settlement, f:name())
+                        if not checked then log('vanguard: battle check failed, keeping preference: ' .. tostring(attacking)) end
+                        active = not (checked and attacking)
+                        settings.vanguard = active and 'applied' or 'skipped_assault'
+                    end
                     if def.id == 'revive' and active then settings.revive = value end
                     if def.id == 'army_refresh' and active then
                         settings.quick = true
@@ -83,6 +108,7 @@ local function create_manual_battle(env)
             core:svr_save_bool('wh3pt_silence_enabled', settings.silence)
             core:svr_save_bool('wh3pt_general_enabled', settings.general)
             core:svr_save_bool('wh3pt_vigour_enabled', settings.vigour)
+            core:svr_save_string('wh3pt_vanguard_status', settings.vanguard)
             core:svr_save_string('wh3pt_revive_level', tostring(settings.revive))
             if env.buffs then env.buffs().publish() end
             -- Commit last; consumed once by the next battle Lua session.
@@ -91,7 +117,7 @@ local function create_manual_battle(env)
         end)
         if not ok then
             core:svr_save_bool('wh3pt_buff_changed', false)
-            api.cleanup(true)
+            pcall(api.cleanup, true)
             error(result)
         end
         log('manual battle: applied ' .. result .. ' modifiers')

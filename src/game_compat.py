@@ -4,6 +4,7 @@ The Pack is a Movie pack: the game always loads it and the launcher cannot turn
 it off, so stale tables have to be caught here, before the game runs on them.
 """
 from dataclasses import dataclass, field
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -23,7 +24,7 @@ ADDON_VALUES = {'cap': 'cap_value', 'agent_ai': 'agent_ai_value', 'siege_supply'
 
 def steam_build(game):
     """Steam build id of this install, or None outside a normal Steam library."""
-    manifest = Path(game).parent.parent / 'appmanifest_1142710.acf'
+    manifest = Path(game).resolve().parent.parent / 'appmanifest_1142710.acf'
     try:
         match = re.search(r'"buildid"\s+"(\d+)"', manifest.read_text(encoding='utf-8', errors='replace'))
     except OSError:
@@ -36,12 +37,23 @@ def game_version(game):
     path = str(Path(game) / 'Warhammer3.exe')
     try:
         import ctypes
-        api = ctypes.windll.version
+        from ctypes import wintypes
+        api = ctypes.WinDLL('version')
+        api.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        api.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        api.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+        api.GetFileVersionInfoW.restype = wintypes.BOOL
+        api.VerQueryValueW.argtypes = [wintypes.LPCVOID, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+        api.VerQueryValueW.restype = wintypes.BOOL
         size = api.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return None
         data = ctypes.create_string_buffer(size)
-        info, length = ctypes.c_void_p(), ctypes.c_uint()
-        if not size or not api.GetFileVersionInfoW(path, 0, size, data) \
+        info, length = ctypes.c_void_p(), wintypes.UINT()
+        if not api.GetFileVersionInfoW(path, 0, size, data) \
                 or not api.VerQueryValueW(data, '\\', ctypes.byref(info), ctypes.byref(length)):
+            return None
+        if not info.value or length.value < 16:
             return None
         # VS_FIXEDFILEINFO: signature, struct version, file version MS, file version LS.
         high, low = (ctypes.c_uint32 * 4).from_address(info.value)[2:4]
@@ -57,13 +69,19 @@ def table_fingerprints(game, tables):
     result = {}
     for name in sorted(entries):
         table = name.split('\\')[1]
-        record = result.setdefault(table, {'version': db_header(entries[name])[0], 'digest': hashlib.sha256()})
+        version = db_header(entries[name])[0]
+        record = result.get(table)
+        if record is None:
+            record = result[table] = {'version': version, 'digest': hashlib.sha256()}
+        elif record['version'] != version:
+            raise ValueError(f'数据表 {table} 分片版本不一致：v{record["version"]} / v{version}')
         record['digest'].update(name.encode('utf-8') + b'\0' + entries[name])
     return {t: {'version': r['version'], 'sha256': r['digest'].hexdigest()} for t, r in result.items()}
 
 
 def database_digest(game):
-    return hashlib.sha256((Path(game) / 'data/db.pack').read_bytes()).hexdigest()
+    with (Path(game) / 'data/db.pack').open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def addon_record(enabled, values=None):
@@ -89,17 +107,28 @@ def manifest_addons(manifest):
                                             if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
 
+UI_FINGERPRINT_ENTRIES = (
+    ('ui.pack', r'ui\cco\dlc25tamurkhan.cco'),
+    ('ui3.pack', r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'),
+    ('ui.pack', r'ui\cco\buildings.cco'),
+    ('ui3.pack', r'ui\campaign ui\building_construction_popup.twui.xml'),
+    ('ui3.pack', r'ui\campaign ui\building_browser.twui.xml'),
+    ('ui3.pack', r'ui\campaign ui\settlement_building_slot.twui.xml'),
+)
+
+
 def ui_file_fingerprints(game):
-    cco = r'ui\cco\dlc25tamurkhan.cco'
-    panel = r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml'
     data = Path(game) / 'data'
+    by_pack = defaultdict(set)
+    for pack_name, entry in UI_FINGERPRINT_ENTRIES:
+        by_pack[pack_name].add(entry)
     result = {}
-    for pack_name, entry in (('ui.pack', cco), ('ui3.pack', panel)):
+    for pack_name, targets in by_pack.items():
         pack = data / pack_name
         if pack.is_file():
             try:
-                blob = read_pack(pack, lambda n, target=entry: n == target).get(entry)
-                if blob is not None:
+                entries = read_pack(pack, lambda n, t=targets: n in t)
+                for entry, blob in entries.items():
                     result[f'{pack_name}:{entry}'] = hashlib.sha256(blob).hexdigest()
             except (OSError, ValueError):
                 pass
@@ -138,7 +167,7 @@ def read_manifest(pack):
         manifest = json.loads(data)
     except ValueError:
         return None
-    return manifest if isinstance(manifest, dict) and 'tables' in manifest else None
+    return manifest if isinstance(manifest, dict) and isinstance(manifest.get('tables'), dict) else None
 
 
 def content_digest(files):
@@ -207,13 +236,17 @@ def check(game, pack):
         from slot_expansion import CAMPAIGNS
         for key in CAMPAIGNS:
             path = Path(game) / 'data/campaigns' / key / 'startpos.esf'
-            if not path.is_file() or manifest.get('startpos', {}).get(key) != hashlib.sha256(path.read_bytes()).hexdigest():
+            if not path.is_file():
+                return Compatibility('stale', manifest, ['战役地图已变化：' + key])
+            with path.open('rb') as f:
+                digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            if manifest.get('startpos', {}).get(key) != digest:
                 return Compatibility('stale', manifest, ['战役地图已变化：' + key])
     if 'ui_files' in manifest:
         live_ui = ui_file_fingerprints(game)
         for key, digest in manifest['ui_files'].items():
             if live_ui.get(key) != digest:
-                return Compatibility('stale', manifest, ['酋长界面文件已变化：' + key.split(':', 1)[0]])
+                return Compatibility('stale', manifest, ['界面文件已变化：' + key.split(':', 1)[0]])
     same_db = manifest.get('database_sha256') == database_digest(game)
     if 'buff_scan' in manifest:
         # A restored optional table is absent from the previous fingerprints.

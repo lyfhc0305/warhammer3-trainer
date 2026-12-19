@@ -209,10 +209,13 @@ class RealMmapAndCleanupTests(unittest.TestCase):
         saves.mkdir()
         empty = saves / 'a_自动保存.save'
         empty.write_bytes(b'')
+        os.utime(empty, (1740000001,) * 2)
         short = saves / 'b_自动保存.save'
         short.write_bytes(b'\xcb\xab\0\0' + b'\0' * 10)
+        os.utime(short, (1740000002,) * 2)
         bad_esf = saves / 'c_自动保存.save'
         bad_esf.write_bytes(b'\xcb\xab\0\0' + b'\0' * 8 + b'\x14\0\0\0' + b'\0' * 16)
+        os.utime(bad_esf, (1740000003,) * 2)
         with patch.object(resume, 'saves_dir', return_value=saves), \
                 patch.object(resume, 'backups_dir', return_value=backups), \
                 patch.object(resume, 'running', return_value=False):
@@ -222,6 +225,7 @@ class RealMmapAndCleanupTests(unittest.TestCase):
             with patch.object(resume, 'expand', side_effect=RuntimeError('boom')):
                 manual = saves / 'manual.save'
                 manual.write_bytes(b'x' * 24)
+                os.utime(manual, (1740000004,) * 2)
                 plan2 = resume.preview()
                 _, _, failed = resume.adapt_saves(plan2, 10, 6)
                 self.assertTrue(failed)

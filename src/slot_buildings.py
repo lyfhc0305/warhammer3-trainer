@@ -12,14 +12,16 @@ from slot_expansion import MAJOR, MINOR
 PREFIX = 'wh3pt_x_'
 TEMPLATES = 'slot_templates_tables'
 FRAGMENT = 'wh3pt_slots'
+DARK_FORTRESS = 'wh3_dlc20_secondary_addon_woc_dark_fortress'
+EXCLUDED_FOREST = frozenset({'wh_dlc05_wef_garrison'})
 
 
-def permitted(data, levels):
+def permitted(data, levels, *, town_tiers=False):
     def members(key, remove=False):
         return {r['chain'] for r in data[t.ITEMS] if r['set'] == key and r['chain'] and r['remove'] == remove}
 
     minor = members(t.MINOR)
-    major = (minor | members(t.MAJOR)) - members(t.MAJOR, True)
+    major = (minor | members(t.MAJOR) | members(DARK_FORTRESS) | (members(t.FOREST) - EXCLUDED_FOREST)) - members(t.MAJOR, True)
     excluded = t._restricted_chains(data)
     cycles = {r['building_level'] for r in data[t.CYCLES]}
     for row in data[t.LEVELS]:
@@ -29,38 +31,49 @@ def permitted(data, levels):
     eligible = {r['key'] for r in data[t.CHAINS] if not r['is_foreign_slot_chain']
                 and r['can_be_dismantled'] and levels[r['key']]}
     safe = t._safe_secondary(data, levels, ((major | minor) & eligible) - excluded, {})
-    return {MAJOR: major & safe, MINOR: minor & safe}
+    major_safe = major & safe
+    minor_safe = minor & safe
+    if town_tiers:
+        minor_safe = minor_safe | {c for c in major_safe - minor_safe
+                                   if any(r[t.REQUIREMENT] >= 4 for r in levels[c])}
+    return {MAJOR: major_safe, MINOR: minor_safe}
 
 
 def unlocks(data, levels, capital, minor, routes):
     # Preserve progression before the natural final level and never lower a
     # vanilla unlock. Extended minor tiers must retain the same capacity.
     existing = {(r['building_chain'], r['level']): r['active_slot_count'] for r in data[t.SLOTS]}
-    chain_max = {}
+    by_chain = defaultdict(list)
     for (c, l), n in existing.items():
         if l > 0:
-            chain_max[c] = max(chain_max.get(c, 0), n)
+            by_chain[c].append((l, n))
     wanted = {}
     for row in data[t.ITEMS]:
         chain = row['chain']
-        if not chain or row['remove'] or chain in t.SKIP or (chain, -1) in existing:
+        if not chain or row['remove'] or chain in t.SKIP:
             continue
+        tier = max((r['level'] for r in levels[chain]), default=0)
+        min_tier = 1 if chain == 'wh_dlc05_settlement_wef_outpost' else 3
+        if tier < min_tier:
+            continue
+        neg = existing.get((chain, -1))
+        if neg is not None and neg <= 0:
+            continue
+        pos = [n for l, n in by_chain.get(chain, ()) if l <= tier]
         s = row['set']
         if '_primary_' in s and '_major' in s:
-            base = chain_max.get(chain, 7)
+            base = max(pos) if pos else (neg * tier if neg is not None else 7)
             if base < 7:
                 continue
             limit = capital
         elif '_primary_' in s and '_minor' in s:
-            base = chain_max.get(chain, 3)
+            base = max(pos) if pos else (neg * tier if neg is not None else 3)
             if base < 3:
                 continue
             limit = minor
         else:
             continue
-        tier = max((r['level'] for r in levels[chain]), default=0)
-        min_tier = 1 if chain == 'wh_dlc05_settlement_wef_outpost' else 3
-        if tier < min_tier or limit - 1 <= base:
+        if limit - 1 <= base:
             continue
         for level in range(tier, max(tier, len(routes.get(chain, ()))) + 1):
             key = chain, level
@@ -69,7 +82,7 @@ def unlocks(data, levels, capital, minor, routes):
     return [dict(building_chain=c, level=l, active_slot_count=n) for (c, l), n in sorted(wanted.items())]
 
 
-def building_files(game, capital, minor, routes, town_files):
+def building_files(game, capital, minor, routes, town_files, *, town_tiers=False):
     data, versions = t._read(game)
     for name, raw in read_pack(Path(game) / 'data/db.pack', lambda n: n.startswith('db\\' + TEMPLATES + '\\')).items():
         versions[TEMPLATES], rows = decode(TEMPLATES, raw)
@@ -77,7 +90,7 @@ def building_files(game, capital, minor, routes, town_files):
     levels, out, copies = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in data[t.LEVELS]:
         levels[row['chain']].append(row)
-    groups = permitted(data, levels)
+    groups = permitted(data, levels, town_tiers=town_tiers)
     for key, chains in groups.items():
         if not chains:
             raise ValueError('未找到可用的扩容建筑：' + key)
@@ -86,7 +99,7 @@ def building_files(game, capital, minor, routes, town_files):
         out[t.TEMPLATES].append(dict(slot_template=key, chain_set=key, chain=None, super_chain=None, remove=False))
         for chain in sorted(chains):
             out[t.ITEMS].append(dict(chain=PREFIX + chain, super_chain=None, set=key, remove=False))
-    t._clone_secondary(data, out, levels, set.union(*groups.values()), {}, copies, PREFIX)
+    t._clone_secondary(data, out, levels, set.union(*groups.values()), routes if town_tiers else {}, copies, PREFIX)
     for row in out[t.LEVELS]:
         row['can_convert'] = False
     names = t._copy_links(data, out, copies, chinese_labels(game), prefix_side=PREFIX,

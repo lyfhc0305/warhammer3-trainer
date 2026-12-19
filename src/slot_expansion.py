@@ -10,6 +10,7 @@ from elite_save import check, length_bytes, u32, unpack_campaign
 from trainer_core import running
 
 CAMPAIGNS = ('wh3_main_combi', 'wh3_main_chaos', 'wh3_main_prologue')
+EXPANDED = 'cr_combi_expanded'
 MAJOR, MINOR = 'wh3pt_slots_major', 'wh3pt_slots_minor'
 START, SAVE = 'CAMPAIGN_STARTPOS', 'CAMPAIGN_SAVE_GAME'
 
@@ -40,7 +41,8 @@ class Expansion:
         self.model = doc.child(env, 'CAMPAIGN_MODEL')
         self.world = doc.child(self.model, 'WORLD')
         self.campaign = doc.string(self.fields(doc.child(env, 'CAMPAIGN_SETUP'))[0])
-        check(self.campaign in CAMPAIGNS, '仅支持原版战役地图')
+        check(self.campaign in CAMPAIGNS or (self.campaign == EXPANDED and doc.root.name == START),
+              '旧档扩容仅支持原版地图，扩展地图请新开战役')
         self.cai = doc.child(self.model, 'CAI_INTERFACE')
         self.ai = doc.child(self.cai, 'CAI_WORLD')
 
@@ -191,9 +193,9 @@ class Expansion:
                 continue
             records = [d.child(i, 'REGION_SLOT') for i in rows]
             primary = d.string(self.fields(records[0])[3])
-            if primary == 'wh3_main_cth_bastion_primary':
+            if primary in ('wh3_main_cth_bastion_primary', 'wh_dlc05_elf_major_primary_oak_of_ages'):
                 continue
-            limit, template = (capital, MAJOR) if key in capitals and primary != 'wh3_main_prologue_minor_primary' else (minor, MINOR)
+            limit, template = (capital, MAJOR) if key in capitals and '_minor_primary' not in primary else (minor, MINOR)
             delta = max(0, limit - count)
             owner, ref, faction = settlements[index]
             ids = integers(ref, d)
@@ -203,13 +205,21 @@ class Expansion:
                   '不支持的副建筑槽：' + key)
             refs = [links[d.uint(self.fields(n)[0])] for n in records]
             check([x[0] for x in refs] == ids and all(x[1] == owner for x in refs), 'AI 槽位关联异常：' + key)
-            # An existing, fully unlocked player settlement may have no further
-            # upgrade to refresh its active flags. Pair those flags with map IDs.
-            activate = faction == self.player_id and all(self.fields(r)[13].tag == 18 for r in records)
+            # An existing, fully unlocked settlement may have no further upgrade
+            # to refresh its active flags (including AI ones confederated later).
+            # Pair those flags with map IDs; town_tiers.lua still restricts AI.
+            activate = self.player_id is not None and all(self.fields(r)[13].tag == 18 for r in records)
             self.map_slots(region, count, delta, key if activate else None)
             if not delta:
                 continue
-            empty = self.wrap(tail[1], b'\x16\x04\x13' + d.string_field('') + b'\x14\x13\x13\x13' + d.string_field(''))
+            check(tail[1].name == 'REGION_BUILDING_MANAGER', '不支持的建筑管理器结构：' + key)
+            flag_byte = b'\x13'
+            for rec in records:
+                rm = self.fields(self.fields(rec)[1])
+                if len(rm) == 8 and rm[5].tag in (18, 19):
+                    flag_byte = bytes([rm[5].tag])
+                    break
+            empty = self.wrap(tail[1], b'\x16\x04\x13' + d.string_field('') + b'\x14\x13' + flag_byte + b'\x13' + d.string_field(''))
             extra = []
             for j in range(delta):
                 clone = self.clone(last, {0: uint(native), 1: empty, 2: d.string_field(f'{key}:{count+j}'),
@@ -238,6 +248,10 @@ def expand(blob, capital, minor, *, campaign=None, label=None):
     if campaign:
         check(edit.campaign == campaign, '初始地图与战役不匹配')
     else:
+        # A vanilla pass must never rewrite the reserved or occupied slots of a
+        # MIXER campaign after its owner changes the active mod profile.
+        check(not any(key.startswith(('mixer_ime_', 'mixer_roc_')) for key in doc.tables[15][3]),
+              '存档包含 MIXER 地图，请保留原模组组合，已跳过原版扩容')
         player, name = outer.header()
         inside, inner_name = doc.header()
         check(player == inside, '存档内外层玩家不一致')
@@ -280,8 +294,10 @@ def start_positions(game, capital, minor):
 
 
 def expanded_copy(source, capital, minor):
+    import time
     source = Path(source)
     check(not running(), '请先退出游戏，再生成扩容副本')
+    check(not source.is_symlink() and source.is_file(), '请选择普通的单人战役存档文件')
     check(source.suffix.lower() == '.save', '请选择单人战役的 .save 文件')
     capital, minor = targets(capital, minor)
     suffix = re.search(r'(\.\d+)?\.save$', source.name, re.I).group()
@@ -304,10 +320,19 @@ def expanded_copy(source, capital, minor):
             f.flush()
             os.fsync(f.fileno())
         check(tmp.read_bytes() == result and source.read_bytes() == blob, '副本校验失败或源存档已变化')
-        if os.name == 'nt':
-            tmp.rename(target)
-        else:
-            os.link(tmp, target)
+        delays = (0.05, 0.1, 0.2, 0.4)
+        for attempt, delay in enumerate(delays):
+            check(not running(), '游戏已启动，已取消生成扩容副本')
+            try:
+                if os.name == 'nt':
+                    tmp.rename(target)
+                else:
+                    os.link(tmp, target)
+                break
+            except PermissionError:
+                if attempt == len(delays) - 1:
+                    raise
+                time.sleep(delay)
         return target, len(changes)
     finally:
         if tmp is not None:

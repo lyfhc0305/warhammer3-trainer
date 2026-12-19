@@ -38,6 +38,7 @@ LINKS = {
     MEMBERS: 'building_level', FACTORIAL: 'building_level',
     'building_level_ui_position_override_junctions_tables': 'building_level',
     'building_level_required_buildings_tables': 'building_level',
+    'building_pooled_resource_effect_constraints_tables': 'building',
 }
 SOURCE_TABLES = {LEVELS, UP, DOWN, SLOTS, SETS, ITEMS, TEMPLATES, CHAINS, RULES,
                  STATES, CYCLES, CHAIN_OWNERSHIP, LEVEL_OWNERSHIP, *CHAIN_LINKS, *LINKS}
@@ -87,11 +88,29 @@ def _restricted_chains(data):
             | {r['chain'] for r in data[LEVELS] if r['level_name'] in gated})
 
 
+def _live_secondary_levels(data, levels, chains, variants):
+    referenced = set()
+    for table in (UP, DOWN):
+        for row in data[table]:
+            referenced.add(row['from'])
+            referenced.add(row['to'])
+    for row in data[CYCLES]:
+        referenced.add(row['building_level'])
+    for row in data[STATES]:
+        referenced.add(row['shadowed_building_level'])
+    return {
+        chain: [r for r in levels[chain]
+                if r['visible_in_ui'] or r['level_name'] in variants or r['level_name'] in referenced]
+        for chain in chains
+    }
+
+
 def _safe_secondary(data, levels, advanced, skipped):
     # A cloned upgrade must point to another cloned level. Removing one chain
     # can invalidate another, so resolve dependencies before writing any rows.
-    owners = {r['level_name']: chain for chain in advanced for r in levels[chain]}
     variants = {r['building'] for r in data[VARIANTS]}
+    live = _live_secondary_levels(data, levels, advanced, variants)
+    owners = {r['level_name']: chain for chain in advanced for r in live[chain]}
     states = {r['state_key']: r['shadowed_building_level'] for r in data[STATES]}
     required = defaultdict(set)
     for table in (UP, DOWN):
@@ -102,6 +121,10 @@ def _safe_secondary(data, levels, advanced, skipped):
         if row['building_level'] in owners:
             required[owners[row['building_level']]].add(states.get(row['lifecycle_state']))
     valid = set(advanced)
+    for chain in advanced:
+        if not live[chain]:
+            skipped[chain] = '副建筑缺少可用等级'
+            valid.discard(chain)
     for level, chain in owners.items():
         if level not in variants:
             skipped[chain] = '副建筑缺少文化关联'
@@ -153,9 +176,11 @@ def _clone_secondary(data, out, levels, advanced, extended, copies, prefix):
         for r in data[table]:
             if r['building_chain'] in advanced:
                 out[table].append(dict(r, building_chain=prefix + r['building_chain']))
+    variants = {r['building'] for r in data[VARIANTS]}
+    live = _live_secondary_levels(data, levels, advanced, variants)
     side_levels = set()
     for chain in sorted(advanced):
-        for row in levels[chain]:
+        for row in live[chain]:
             source = row['level_name']
             side_levels.add(source)
             out[LEVELS].append(dict(row, level_name=prefix + source, chain=prefix + chain))
@@ -187,6 +212,7 @@ def _clone_secondary(data, out, levels, advanced, extended, copies, prefix):
             continue
         for town_type in TOWN_TYPES.get(r['settlement_type'], ()):
             if town_type in allowed and (chain, town_type) not in existing:
+                existing.add((chain, town_type))
                 out[TYPES].append(dict(r, building_chain=prefix + chain, settlement_type=town_type))
 
 

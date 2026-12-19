@@ -1,7 +1,9 @@
 """In-process widget tests, no game launch, installation, or desktop input."""
 import json
+import os
 from pathlib import Path
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from unittest.mock import patch
@@ -64,6 +66,8 @@ class InstallerTests(unittest.TestCase):
         import ingame_installer as inst
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        # A real enabled preload pack must not open a modal review for a fake game.
+        self.enterContext(patch.dict(os.environ, APPDATA=temp.name))
         path = Path(temp.name) / 'settings.json'
         if settings is not None:
             path.write_text(json.dumps(settings), encoding='utf-8')
@@ -244,6 +248,223 @@ class InstallerTests(unittest.TestCase):
                 win.refresh_status()
                 self.assertEqual(win.primary_cta_btn.text_value, '打开游戏目录')
 
+    def test_manual_recheck_is_separate_from_install_and_blocks_stale_launch(self):
+        import ingame_installer as inst
+        game = self.game_folder(steam=True)
+        status = inst.InstallStatus('ok', '已安装', '', mod_source='used_mods.txt')
+        inst, win, _ = self.window(status, settings={'game': str(game)})
+        with patch.object(inst.preload_ui, 'open_manager') as show, patch.object(win, 'wait_window') as wait, \
+                patch.object(inst, 'install') as install, patch.object(inst, 'prepare_payload') as prepare:
+            show.return_value.review = inst.preload_store.Review(None, error='测试清单异常')
+            self.assertEqual(win.preload_btn.text_value, 'Mod 预加载')
+            win.preload_btn.invoke()
+            show.assert_called_once_with(win, str(game))
+            wait.assert_called_once_with(show.return_value.win)
+            install.assert_not_called()
+            prepare.assert_not_called()
+            self.assertIn('检查未完成', win.elite_note.cget('text'))
+            self.assertIn('测试清单异常', win.logs[-1])
+        with patch.object(inst.preload_store, 'check_launch', side_effect=ValueError('扩展包已过期')), \
+                patch.object(inst, 'messagebox') as dialog, patch.object(inst.subprocess, 'Popen') as launch, \
+                patch.object(inst.os, 'startfile', create=True) as shell, patch.object(inst, 'verify_game') as verify:
+            win.open_game()
+            dialog.showwarning.assert_called_once_with('请检查 Mod 预加载', '扩展包已过期')
+            win.verify_only()
+            dialog.showerror.assert_called_once_with('验证失败', '扩展包已过期')
+            verify.assert_not_called()
+            launch.assert_not_called()
+            shell.assert_not_called()
+
+    def test_install_auto_checks_once_off_ui_thread_and_reuses_preview_without_writing(self):
+        import ingame_installer as inst
+        import threading
+        from elite_mods import Selection
+        game = self.game_folder()
+        inst, win, _ = self.window(inst.InstallStatus('ok', '已安装', ''), settings={'game': str(game)})
+        mod = inst.preload_ui.preload
+        inputs = mod.Inputs(Selection((), 'used_mods.txt', 'stamp', ()), [{'name': 'fixture.pack'}], 'db', 'sig')
+        unit = dict(id='sea', label='白象王', category_label='怪兽', mod='fixture.pack', shanhai=True)
+        preview = mod.Preview(game, inputs, [unit], ['跳过的兵种缺少陆战记录'], b'preview', '',
+                              modules=mod.Modules(True, True, True))
+        windows, events = [], []
+        open_manager = inst.preload_ui.open_manager
+
+        def inspect(*args, modules):
+            self.assertEqual(modules, mod.Modules(True, True, True))
+            events.append(('检查', threading.get_ident()))
+            return preview
+
+        def show(parent, directory, *, review):
+            events.append(('显示', threading.get_ident()))
+            manager = open_manager(parent, directory, review=review)
+            self.assertEqual(manager.modules(), preview.modules)
+            windows.append((manager.busy, manager.preview, manager.text.get('1.0', 'end'),
+                            manager.save_btn.enabled, manager.close_btn.text_value))
+            return manager
+
+        with patch.object(inst, 'prepare_payload', return_value=b'main'), \
+                patch.object(inst, 'install', side_effect=lambda *_: events.append(('写入', threading.get_ident())) or 'main.pack'), \
+                patch.object(mod, 'generate', side_effect=inspect) as generate, \
+                patch.object(inst.preload_ui, 'open_manager', side_effect=show), \
+                patch.object(inst.preload_store, 'save') as save, patch.object(inst, 'messagebox') as dialogs, \
+                patch.object(win, 'wait_window', side_effect=lambda window: window.destroy()):
+            win.deploy(async_mode=True)
+            self.assertTrue(win._busy)
+            self.assertFalse(win.preload_btn.enabled)
+            until = time.monotonic() + 5
+            while win._busy and time.monotonic() < until:
+                win.update()
+                time.sleep(0.01)
+            self.assertFalse(win._busy)
+            self.assertTrue(win.preload_btn.enabled)
+            self.assertEqual([name for name, _ in events], ['写入', '检查', '显示'])
+            self.assertNotEqual(events[1][1], threading.get_ident())
+            self.assertEqual(events[2][1], threading.get_ident())
+            self.assertEqual(len(windows), 1)
+            busy, retained, text, enabled, close = windows[0]
+            self.assertFalse(busy)
+            self.assertIs(retained, preview)
+            self.assertTrue(enabled)
+            self.assertEqual(close, '暂不生成')
+            self.assertLess(text.index('缺少陆战记录'), text.index('白象王'))
+            self.assertIn('精英 1、装备 0、Buff 0，跳过 1 项', win.elite_note.cget('text'))
+            self.assertTrue(any('缺少陆战记录' in line for line in win.logs))
+            generate.assert_called_once()
+            save.assert_not_called()
+            self.assertFalse((game / 'data' / mod.NAME).exists())
+            self.assertEqual(dialogs.mock_calls, [])
+
+    def test_failed_core_does_not_scan_and_optional_check_failure_preserves_install_success(self):
+        import ingame_installer as inst
+        game = self.game_folder()
+        inst, win, _ = self.window(inst.InstallStatus('ok', '已安装', ''), settings={'game': str(game)})
+        with patch.object(inst, 'prepare_payload', return_value=b'pack'), patch.object(inst, 'install') as install, \
+                patch.object(inst.preload_store, 'review', return_value=inst.preload_store.Review(
+                    None, error='无法读取 test.pack')) as check, patch.object(inst, 'messagebox') as dialogs, \
+                patch.object(inst.preload_ui, 'open_manager') as show:
+            install.side_effect = OSError('写入失败')
+            win.deploy(False)
+            check.assert_not_called()
+            dialogs.showerror.assert_called_once()
+            dialogs.reset_mock()
+            install.side_effect = None
+            win.deploy(False)
+            check.assert_called_once_with(str(game))
+            show.assert_not_called()
+            self.assertEqual(dialogs.mock_calls, [])
+            self.assertEqual(win.status.kind, 'ok')
+            self.assertIn('检查未完成', win.elite_note.cget('text'))
+            self.assertTrue(any('无法读取 test.pack' in line for line in win.logs))
+            win.refresh_status()
+            self.assertFalse(win.elite_note.winfo_manager())
+
+    def test_active_stale_pack_has_visible_diff_save_warning_and_close_guard(self):
+        import preload_ui as manager
+        from elite_mods import Selection
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        mod = manager.preload
+        game = self.game_folder()
+        selection = Selection((), 'mod_list.txt', 'stamp', (), (mod.NAME,))
+        inputs = mod.Inputs(selection, [{'name': 'new.pack'}], 'db', 'new')
+        unit = dict(id='sea', label='白象王', category_label='怪兽', mod='new.pack', shanhai=True)
+        preview = mod.Preview(game, inputs, [unit], ['旧坦克缺少默认外观'], b'payload', 'previous', 'digest',
+                              ('test.pack / main_units(原坦克)  战力值异常 melee_cp = -1',))
+        info = dict(signature='old', content='prior', units={'old_tank': 'old.pack'})
+        review = manager.store.Review(preview, 'previous', info)
+        with patch.object(manager.store, 'review') as rescan, patch.object(manager.store, 'save') as save, \
+                patch.object(manager.messagebox, 'askokcancel', return_value=False) as prompt:
+            window = manager.open_manager(root, game, review=review)
+            self.assertIn('新增 1 个，减少 1 个', window.status.cget('text'))
+            self.assertIn('启动前', window.status.cget('text'))
+            self.assertIn('old.pack    old_tank', window.text.get('1.0', 'end'))
+            self.assertIn('新增  白象王', window.text.get('1.0', 'end'))
+            self.assertIn('原 Mod 有启动风险', window.text.get('1.0', 'end'))
+            self.assertIn('melee_cp = -1', window.text.get('1.0', 'end'))
+            window.save_btn.invoke()
+            self.assertIn('旧存档', prompt.call_args.args[1])
+            self.assertIn('原 Mod 仍有启动风险', prompt.call_args.args[1])
+            window.close_btn.invoke()
+            self.assertIn('取消勾选', prompt.call_args.args[1])
+            self.assertTrue(window.win.winfo_exists())
+            ready = manager.store.Review(preview, 'previous', dict(signature='new', content='digest',
+                                                                    units={'sea': 'new.pack'}))
+            window.ready(ready)
+            window.controls()
+            self.assertIn('匹配', window.status.cget('text'))
+            self.assertFalse(window.save_btn.enabled)
+            window.close_btn.invoke()
+            self.assertFalse(window.win.winfo_exists())
+            self.assertEqual(prompt.call_count, 2)
+            rescan.assert_not_called()
+            save.assert_not_called()
+
+    def test_elite_manager_async_search_cancel_and_empty_result(self):
+        import preload_ui as manager
+        from elite_mods import Selection
+        game = self.game_folder()
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        mod = manager.preload
+        selection = Selection((), 'mod_list.txt', 'stamp', ())
+        inputs = mod.Inputs(selection, [{'name': 'fixture.pack'}], 'database', 'signature')
+        units = [dict(id='wh3_sea', label='白象王', category_label='怪兽', mod='fixture.pack', shanhai=True),
+                 dict(id='wh3_tank', label='坦克', category_label='战争机器', mod='fixture.pack', shanhai=False)]
+        preview = mod.Preview(game, inputs, units, ['missing variant'], b'data', '')
+        empty = mod.Preview(game, inputs, [], [], b'', '')
+
+        def finish():
+            until = time.monotonic() + 5
+            while window.busy and time.monotonic() < until:
+                root.update()
+                time.sleep(0.01)
+            self.assertFalse(window.busy)
+
+        with patch.object(mod, 'generate', side_effect=[preview, empty, ValueError('前置包不可用')]), \
+                patch.object(manager.messagebox, 'askokcancel', return_value=False) as prompt, \
+                patch.object(manager.store, 'save') as save:
+            window = manager.open_manager(root, str(game))
+            self.assertFalse(window.save_btn.enabled)
+            finish()
+            self.assertIn('山海池 1 个', window.title.cget('text'))
+            self.assertIn('mod_list.txt', window.status.cget('text'))
+            self.assertTrue(window.save_btn.enabled)
+            self.assertFalse(window.remove_btn.enabled)
+            window.query.set('山海池')
+            text = window.text.get('1.0', 'end')
+            self.assertIn('白象王', text)
+            self.assertNotIn('坦克', text)
+            self.assertIn('missing variant', text)
+            window.save_btn.invoke()
+            prompt.assert_called_once()
+            save.assert_not_called()
+            window.scan_btn.invoke()
+            finish()
+            self.assertFalse(window.save_btn.enabled)
+            window.scan_btn.invoke()
+            finish()
+            self.assertFalse(window.save_btn.enabled)
+            self.assertIn('前置包不可用', window.text.get('1.0', 'end'))
+            self.assertFalse((game / 'data' / mod.NAME).exists())
+            window.close()
+
+    def test_explicit_mod_list_is_passed_only_to_the_game_process(self):
+        import ingame_installer as inst
+        steam=self.game_folder(steam=True)
+        before=inst.os.environ.get('WH3PT_MOD_LIST')
+        for source in ('mod_list.txt','used_mods.txt'):
+            with self.subTest(source=source):
+                status=inst.InstallStatus('ok','已安装','',mod_source=source)
+                inst,win,_=self.window(status,settings={'game':str(steam)})
+                with patch.object(inst.subprocess,'Popen') as launch, patch.object(inst.os,'startfile') as shell:
+                    win.open_game()
+                    shell.assert_not_called()
+                    launch.assert_called_once_with([str(steam/'Warhammer3.exe'),source+';'],
+                        cwd=str(steam),env={**inst.os.environ,'WH3PT_MOD_LIST':source})
+                self.assertEqual(inst.os.environ.get('WH3PT_MOD_LIST'),before)
+
     def test_skipped_town_warning_is_visible_after_install_and_reopen(self):
         import ingame_installer as inst
         note = '已跳过小城路线 wh3_main_kho_settlement_minor：缺少相邻等级的升级记录'
@@ -281,6 +502,7 @@ class InstallerTests(unittest.TestCase):
         plan = inst.slot_resume.ResumePlan((), Path('最近战役.save'), ('a', 'b'), ())
         calls = []
         with patch.object(inst.slot_resume, 'preview', return_value=plan), \
+                patch.object(inst, 'read_manifest', return_value={}) as manifest, \
                 patch.object(inst, 'messagebox') as dialogs, patch.object(inst, 'prepare_payload', return_value=b'pack'), \
                 patch.object(inst, 'install') as install, patch.object(inst.slot_resume, 'resume_after_install') as adapt:
             self.assertEqual(inst.ADDON_NAMES['slots'], '城镇建筑扩容')
@@ -295,6 +517,11 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(calls, ['install', 'adapt'])
             adapt.assert_called_once_with(str(game), plan, 12, 6)
             self.assertTrue(any('原档备份' in msg for msg in win.logs))
+            manifest.return_value = {'mixer_compat': {'expected_sha256': 'test'}}
+            calls.clear()
+            win.deploy(False)
+            self.assertEqual(calls, ['install'])
+            self.assertTrue(any('未修改旧存档' in msg for msg in win.logs))
             self.assertEqual(dialogs.mock_calls, [])
 
     def test_disabling_slots_reinstalls_without_prompts_or_save_changes(self):

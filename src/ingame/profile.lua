@@ -35,14 +35,14 @@ local function create_profile(catalog, units, reserve_def, validate, belongs, ra
         for _, def in ipairs(units) do
             local own = belongs(def, faction)
             if (own and not all and not snap.native_excluded[def.id])
-                or (not own and snap.native_selected[def.id]) then put('unit.' .. def.id, 1) end
+                or (not own and snap.native_selected[def.id]) then put((def.mod and 'modunit.' or 'unit.') .. def.id, 1) end
         end
         return table.concat(rows)
     end
     local function decode(text, faction)
         local fields = {}
         for row in text:gmatch('([^;]+);') do
-            local name, value = row:match('^([%w_.]+)=([^%s]+)$')
+            local name, value = row:match('^([%w_.%-]+)=([^%s]+)$')
             assert(name and not fields[name], '配置格式无效')
             fields[name] = value
         end
@@ -65,8 +65,16 @@ local function create_profile(catalog, units, reserve_def, validate, belongs, ra
         end
         assert(not (snap.features.healing and snap.features.revive), '两种回血能力不能同时开启')
         local all = flag('own_all')
+        -- The first campaign scan may still be running when a profile loads.
+        -- Only keys confirmed by the live roster can activate stock changes.
+        snap.mod_choices = {}
+        for name in pairs(fields) do
+            local id = name:match('^modunit%.([%w_.%-]+)$')
+            if id and flag(name) then snap.mod_choices[id] = true end
+        end
         for _, def in ipairs(units) do
-            local name = 'unit.' .. def.id
+            local name = (def.mod and 'modunit.' or 'unit.') .. def.id
+            if def.preloaded and not fields[name] then name='unit.'..def.id end
             local selected = fields[name] and flag(name)
             if belongs(def, faction) then
                 if not all and not selected then snap.native_excluded[def.id] = true end

@@ -1,0 +1,460 @@
+"""Shared local elite-pack manager for the installer and Workshop users."""
+from collections import defaultdict
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+import json
+import sys
+import tempfile
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+import elite_preload as preload
+import preload_store as store
+from trainer_core import VERSION, discover_game, sha
+import ui_kit as ui
+from ui_kit import THEME, px
+
+
+def summary(review):
+    if review.error:
+        return 'Mod 预加载检查未完成。' + ('启动前请先停用独立包。' if review.at_risk else '详见「查看日志」。')
+    preview = review.preview
+    result = f'Mod 预加载检查完成，合格 {len(preview.units)} 个，跳过 {len(preview.skipped)} 项。'
+    if preview.modules.extras:
+        result = f'预加载检查完成，精英 {len(preview.units)}、装备 {len(preview.gear)}、Buff {len(preview.buffs)}，跳过 {len(preview.skipped)} 项。'
+    if preview.warnings:
+        result += f'原 Mod 有 {len(preview.warnings)} 项启动风险，请查看详情。'
+    if review.uncertain:
+        return result + '未找到启用清单，请核对独立包是否勾选。'
+    if review.at_risk:
+        if not preview.payload:
+            return result + '没有可写入的内容，请先在启动器停用独立包。'
+        return result + '已勾选的独立包缺失或不匹配，请先刷新或停用。'
+    if review.matches:
+        return result + ('独立包已匹配并勾选。' if preview.inputs.enabled else '独立包已匹配，尚未勾选。')
+    if review.installed:
+        return result + '旧包未勾选，启用前请先刷新。'
+    return result + ('未生成独立包，保留动态扫描。' if preview.payload else '保留动态扫描。')
+
+
+def describe(preview, search='', review=None):
+    lines = []
+    added = review.added if review else set()
+    removed = review.removed if review else {}
+    if preview.warnings:
+        lines.append(('原 Mod 有启动风险    ·    跳过副本后，原 Mod 仍可能引起崩溃', 'warning'))
+        lines.append(('请先更新或停用下列来源包，再重新检查。', 'row'))
+        lines.extend((s, 'row') for s in preview.warnings)
+    if preview.skipped:
+        lines.append((f'本次跳过    {len(preview.skipped)} 项', 'warning'))
+        lines.extend((s, 'row') for s in preview.skipped)
+    if review and any(review.removed_extras):
+        gear, buffs = review.removed_extras
+        lines.append((f'本次将移除 {gear} 件装备、{buffs} 个 Buff，旧存档可能依赖这些记录。', 'warning'))
+    if removed:
+        lines.append((f'旧包中本次未收录的兵种    {len(removed)} 个    ·    旧存档可能需要这些兵种', 'warning'))
+        lines.extend((f'    {source}    {key}', 'row') for key, source in sorted(removed.items()))
+    groups = defaultdict(list)
+    for item in preview.units:
+        title = item['label'] or item['id']
+        pool = '  ·  山海池' if item['shanhai'] else ''
+        tag = '新增  ' if item['id'] in added else ''
+        row = f"    {tag}{title}    {item['category_label']}{pool}    {item['id']}"
+        if search.casefold() in (item['mod'] + row).casefold():
+            groups[item['mod']].append(row)
+    for category, entries in [('装备', preview.gear), ('Buff', preview.buffs)]:
+        for item in entries:
+            info = item.get('slot_label') or item.get('hint', '')
+            row = f"    {category}  {item['label']}    {info}    {item.get('key', item['id'])}"
+            if search.casefold() in (item['mod'] + row).casefold():
+                groups[item['mod']].append(row)
+    for name, rows in sorted(groups.items()):
+        lines.append((f'{name}    {len(rows)} 个', 'heading'))
+        lines.extend((s, 'row') for s in rows)
+    if not groups:
+        lines.append(('无匹配项目' if search else '未识别到符合条件的项目，现有文件会保留。', 'row'))
+    if not search and preview.inputs.sources:
+        lines.append(('本次读取顺序    ·    请与实际启动方案核对', 'heading'))
+        lines.extend((f"    {i}.  {source['name']}", 'row') for i, source in enumerate(preview.inputs.sources, 1))
+    return lines
+
+
+class Manager:
+    def __init__(self, win, game, *, standalone=False, review=None):
+        self.win, self.game = win, str(game or '')
+        self.preview, self.previous, self.busy = None, '', False
+        self.review = None
+        self.modified = False
+        ui.setup(win)
+        win.title(f'战锤 3 · Mod 预加载  v{VERSION}')
+        win.minsize(px(660), px(480))
+        ui.center_window(win, px(816), px(674))
+        win.protocol('WM_DELETE_WINDOW', self.close)
+        pad = px(22)
+        head = tk.Frame(win, bg=THEME['bg'], padx=pad, pady=px(14))
+        head.pack(fill='x')
+        self.scan_btn = ui.Button(head, '重新扫描', self.refresh)
+        self.scan_btn.pack(side='right')
+        self.browse_btn = ui.Button(head, '选择游戏目录', self.browse, variant='ghost')
+        if standalone:
+            self.browse_btn.pack(side='right', padx=px(8))
+        ui.label(head, '已安装主包 · Mod 预加载' if review else 'Mod 预加载', 'h1').pack(anchor='w')
+        self.path_label = ui.EllipsisLabel(head, text=self.game, font=ui.font(win, 'sm'),
+                                           fg=THEME['muted'], bg=THEME['bg'])
+        self.path_label.pack(fill='x', pady=(px(4), 0))
+        toggles = tk.Frame(head, bg=THEME['bg'])
+        toggles.pack(anchor='w', pady=(px(6), 0))
+        self.options, self.buttons = {}, {}
+        defaults = preload.Modules.for_preview()
+        for key, label in (('elites', '精英'), ('gear', '装备（试用）'), ('buffs', '特殊 Buff（试用）')):
+            self.options[key] = tk.BooleanVar(win, getattr(defaults, key))
+            btn = tk.Checkbutton(toggles, text=label, variable=self.options[key], command=self.refresh,
+                bg=THEME['bg'], fg=THEME['ink'], activebackground=THEME['bg'],
+                activeforeground=THEME['gold'], selectcolor=THEME['input_bg'],
+                font=ui.font(win, 'body'), padx=0, highlightthickness=0)
+            btn.pack(side='left', padx=(0, px(14)))
+            self.buttons[key] = btn
+
+        bottom = tk.Frame(win, bg=THEME['side'], padx=pad, pady=px(14))
+        bottom.pack(side='bottom', fill='x')
+        self.save_btn = ui.Button(bottom, '生成预加载包', self.save, variant='primary', min_width=142)
+        self.save_btn.pack(side='right')
+        self.close_btn = ui.Button(bottom, '关闭', self.close, variant='ghost')
+        self.close_btn.pack(side='right', padx=px(8))
+        self.remove_btn = ui.Button(bottom, '备份并移除', self.remove, variant='secondary')
+        self.remove_btn.pack(side='left')
+        self.restore_btn = ui.Button(bottom, '恢复备份', self.restore, variant='ghost')
+        self.restore_btn.pack(side='left', padx=px(10))
+        warning = ui.card(win, padx=14, pady=10)
+        warning.pack(side='bottom', fill='x', padx=pad, pady=px(12))
+        ui.label(warning, '仅用于单人战役   ·   安装器版与工坊版主包二选一', 'body_b', fg=THEME['gold']).pack(anchor='w')
+        ui.label(warning, '生成后在启动器勾选 wh3pt_mod_elites.pack。增删、更新 Mod 或调整顺序后请重新检查。'
+                 '\n直接从 Steam 启动时不会检查。请为旧档保留对应的独立包和原 Mod。', 'sm',
+                 justify='left', fg=THEME['muted'], wraplength=px(590)).pack(anchor='w', pady=(px(3), 0))
+
+        panel = ui.card(win, padx=14, pady=12)
+        panel.pack(fill='both', expand=True, padx=pad)
+        bar = tk.Frame(panel, bg=THEME['card'])
+        bar.pack(fill='x')
+        self.title = ui.label(bar, '正在准备…', 'em')
+        self.title.pack(side='left')
+        self.query = tk.StringVar(win)
+        entry = tk.Entry(bar, textvariable=self.query, width=19, font=ui.font(win, 'body'),
+                         bg=THEME['input_bg'], fg=THEME['ink'], insertbackground=THEME['gold'],
+                         highlightthickness=1, highlightbackground=THEME['frame'], highlightcolor=THEME['gold'], bd=0)
+        entry.pack(side='right', ipady=px(4))
+        ui.label(bar, '搜索', 'sm', fg=THEME['muted']).pack(side='right', padx=px(6))
+        self.query.trace_add('write', lambda *_: self.render())
+        self.status = ui.label(panel, '', 'sm', anchor='w', justify='left', wraplength=px(590))
+        self.status.pack(fill='x', pady=(px(3), px(9)))
+        listing = tk.Frame(panel, bg=THEME['card'])
+        listing.pack(fill='both', expand=True)
+        scroll = tk.Scrollbar(listing, orient='vertical')
+        scroll.pack(side='right', fill='y')
+        self.text = tk.Text(listing, width=1, height=3, relief='flat', padx=px(9), pady=px(6),
+                            bg=THEME['input_bg'], fg=THEME['muted'], wrap='word', font=ui.font(win, 'sm'),
+                            yscrollcommand=scroll.set, cursor='arrow', state='disabled')
+        self.text.pack(fill='both', expand=True)
+        scroll.configure(command=self.text.yview)
+        self.text.tag_configure('heading', font=ui.font(win, 'body_b'), foreground=THEME['gold'],
+                                spacing1=px(6), spacing3=px(5))
+        self.text.tag_configure('row', spacing3=px(4))
+        self.text.tag_configure('warning', foreground=THEME['red'], spacing1=px(8), spacing3=px(5))
+        if review is None:
+            self.refresh(detect=True)
+        else:
+            self.ready(review)
+            self.controls()
+
+    def close(self):
+        if self.busy:
+            return
+        if self.review and self.review.at_risk and not messagebox.askokcancel(
+                '启动前需要处理独立包',
+                '独立包仍可能被游戏加载，当前无法确认它与启用清单匹配。\n'
+                '请在启动游戏前刷新，或在启动器取消勾选 wh3pt_mod_elites.pack。\n\n仍要关闭检查窗口吗？',
+                parent=self.win):
+            return
+        self.win.destroy()
+
+    def browse(self):
+        folder = filedialog.askdirectory(parent=self.win, initialdir=self.game or None, title='选择战锤 3 游戏目录')
+        if folder:
+            p = Path(folder)
+            if p.name.lower() == 'data' and (p.parent / 'Warhammer3.exe').is_file():
+                folder = str(p.parent)
+            self.game = folder
+            self.path_label.set_text(folder)
+            self.refresh(detect=True)
+
+    def render(self):
+        if self.preview:
+            self.show(describe(self.preview, self.query.get().strip(), self.review))
+
+    def show(self, lines):
+        self.text.configure(state='normal')
+        self.text.delete('1.0', 'end')
+        for line, tag in lines:
+            self.text.insert('end', line + '\n', tag)
+        self.text.configure(state='disabled')
+
+    def controls(self):
+        for button in self.buttons.values():
+            button.configure(state='disabled' if self.busy else 'normal')
+        self.browse_btn.set_enabled(not self.busy)
+        self.scan_btn.set_enabled(not self.busy)
+        self.close_btn.set_enabled(not self.busy)
+        self.save_btn.set_enabled(not self.busy and bool(self.review and self.review.can_save))
+        self.remove_btn.set_enabled(not self.busy and bool(self.previous))
+        self.restore_btn.set_enabled(not self.busy and bool(self.game))
+
+    def run(self, title, job, done, *, keep_preview=False):
+        if self.busy:
+            return
+        self.busy = True
+        self.controls()
+        self.title.configure(text=title)
+        self.status.configure(text='正在核对本机游戏与启用的 Mod，请稍候。', fg=THEME['muted'])
+        result = Queue()
+
+        def worker():
+            try:
+                result.put((job(), None))
+            except Exception as exc:
+                result.put((None, str(exc) or type(exc).__name__))
+
+        def poll():
+            if not self.win.winfo_exists():
+                return
+            try:
+                value, error = result.get_nowait()
+            except Empty:
+                self.win.after(75, poll)
+                return
+            self.busy = False
+            if error:
+                if keep_preview and self.review is not None:
+                    self.ready(self.review)
+                    messagebox.showerror('操作未完成', error, parent=self.win)
+                else:
+                    self.ready(store.Review(None, self.previous, error=error,
+                                            uncertain=bool(self.review and self.review.at_risk)))
+            else:
+                done(value)
+            if self.win.winfo_exists():
+                self.controls()
+
+        Thread(target=worker, daemon=True).start()
+        self.win.after(75, poll)
+
+    def modules(self):
+        return preload.Modules(**{key: value.get() for key, value in self.options.items()})
+
+    def refresh(self, detect=False):
+        if self.busy:
+            return
+        self.previous, self.preview = '', None
+        self.show([])
+        game = self.game
+        modules = None if detect else self.modules()
+        self.run('正在检查 Mod…', lambda: store.review(game, modules=modules), self.ready)
+
+    def ready(self, review):
+        self.review = review
+        self.preview, self.previous = review.preview, review.previous
+        preview = review.preview
+        self.close_btn.set_text('关闭')
+        if review.error:
+            self.title.configure(text='检查未完成')
+            self.save_btn.set_text('生成预加载包')
+            text = '请查看下方原因，处理后重新扫描。'
+            if review.at_risk:
+                text = '启动游戏前请在启动器停用独立包，处理下方问题后重新扫描。'
+            self.status.configure(text=text, fg=THEME['red'])
+            self.show([(review.error, 'warning')])
+            return
+        special = sum(u['shanhai'] for u in preview.units)
+        for key, option in self.options.items():
+            option.set(getattr(preview.modules, key))
+        self.title.configure(text=f'合格 {len(preview.units)} 个    ·    山海池 {special} 个    ·    跳过 {len(preview.skipped)} 项')
+        if preview.modules.extras:
+            self.title.configure(text=f'精英 {len(preview.units)} · 装备 {len(preview.gear)} · Buff {len(preview.buffs)} · 跳过 {len(preview.skipped)}')
+        state = '未生成独立包，仍可用动态扫描'
+        if self.previous:
+            if not preview.payload:
+                state = '旧包已保留'
+            else:
+                state = '清单和内容匹配' if review.matches else f'需刷新，精英新增 {len(review.added)} 个，减少 {len(review.removed)} 个'
+            if not review.uncertain:
+                state += '，已勾选' if preview.inputs.enabled else '，未勾选'
+        elif preview.inputs.enabled:
+            state = '独立包已勾选但文件缺失'
+        elif preview.payload:
+            self.close_btn.set_text('暂不生成')
+        if review.uncertain:
+            state = '请在启动器保存启用清单，再重新扫描'
+        elif review.at_risk:
+            if not preview.payload:
+                state += '。没有可写入的内容，请先停用'
+            else:
+                state += '。启动前请先刷新或停用' if self.previous else '。启动前请先生成或停用'
+        if not preview.modules.elites and not preview.modules.extras:
+            self.title.configure(text='未选择预加载内容')
+            state = ('原包仍保留。要全部关闭，请在启动器取消勾选独立包。' if self.previous
+                     else '请选择需要预加载的内容。精英动态扫描仍可用。')
+        source = preview.inputs.selection.source or '未发现清单'
+        self.status.configure(text=f'{source}    ·    {len(preview.inputs.sources)} 个来源包    ·    {state}',
+                              fg=THEME['red'] if review.at_risk or preview.warnings else THEME['muted'])
+        self.save_btn.set_text('已匹配' if review.matches else ('刷新预加载包' if self.previous else '生成预加载包'))
+        self.render()
+
+    def _finish(self, text):
+        def done(path):
+            self.modified = True
+            messagebox.showinfo('Mod 预加载', text + f'\n\n{path}', parent=self.win)
+            self.refresh(detect=True)
+        return done
+
+    def save(self):
+        game, preview = self.game, self.preview
+        if self.busy or not self.review or not self.review.can_save:
+            return
+        prompt = f'将 {len(preview.units)} 个精英写入 data/{preload.NAME}，跳过 {len(preview.skipped)} 项。\n'
+        if preview.modules.extras:
+            prompt = (f'将 {len(preview.units)} 个精英、{len(preview.gear)} 件装备、{len(preview.buffs)} 个特殊 Buff'
+                      f'写入 data/{preload.NAME}。跳过 {len(preview.skipped)} 项。请先用新档测试。\n')
+        if (self.review.installed or {}).get('extras'):
+            gear, buffs = self.review.removed_extras
+            if gear or buffs:
+                prompt += f'本次将移除 {gear} 件装备、{buffs} 个 Buff，依赖这些记录的旧存档可能无法读取。\n'
+            prompt += '旧存档可能依赖原装备和 Buff。请保留旧包与对应 Mod 组合。\n'
+        if preview.warnings:
+            prompt += '原 Mod 仍有启动风险。生成独立包不会修复原 Mod，请在进游戏前处理警告。\n'
+        if self.review.removed:
+            prompt += f'旧包中有 {len(self.review.removed)} 个兵种未收录，依赖这些兵种的旧存档可能无法读取。\n'
+        prompt += '会先备份已有扩展包，保留原主包、Mod 清单和存档。请确认游戏已关闭。'
+        if messagebox.askokcancel('生成独立预加载包', prompt, parent=self.win):
+            result = ('已生成。请先处理原 Mod 启动风险，重新检查后再启用独立包。' if preview.warnings else
+                      '已生成。请在启动器保留原 Mod 并勾选 wh3pt_mod_elites.pack。')
+            self.run('正在生成并验证…', lambda: store.save(game, preview),
+                     self._finish(result), keep_preview=True)
+
+    def remove(self):
+        game, previous = self.game, self.previous
+        if previous and not self.busy and messagebox.askokcancel('备份并移除预加载包',
+                '请先退出游戏。仅移除本工具生成的预加载包。旧档可能依赖它，恢复对应组合后再读旧档。',
+                parent=self.win):
+            self.run('正在备份…', lambda: store.remove(game, previous),
+                     self._finish('已备份并移除。请在启动器取消勾选该包，主包将恢复动态扫描。备份位置如下。'),
+                     keep_preview=True)
+
+    def restore(self):
+        game, previous = self.game, self.previous
+        if self.busy:
+            return
+        try:
+            folder = store.backups(game)
+            if not folder.is_dir():
+                messagebox.showinfo('恢复备份', '这个游戏目录尚无预加载包备份。', parent=self.win)
+                return
+            filename = filedialog.askopenfilename(parent=self.win, initialdir=folder, title='选择预加载包备份',
+                                                   filetypes=[('预加载包备份', '*.pack')])
+            if not filename:
+                return
+            meta = preload.inspect_pack(filename)
+            extras = meta.get('extras', {})
+            prompt = (f"恢复 v{meta['version']} 的 {len(meta['units'])} 个精英、"
+                      f"{extras.get('gear', 0)} 件装备和 {extras.get('buffs', 0)} 个 Buff？\n"
+                      '需要原游戏数据、Mod 和顺序一致，且通过当前检查。当前扩展包会先备份。')
+        except (ValueError, OSError, KeyError) as exc:
+            messagebox.showerror('恢复备份', str(exc), parent=self.win)
+            return
+        if messagebox.askokcancel('恢复预加载包', prompt, parent=self.win):
+            self.run('正在验证备份…', lambda: store.restore(game, filename, previous),
+                     self._finish('已恢复备份。请核对启动器中的勾选状态。'), keep_preview=True)
+
+
+def open_manager(parent, game, *, review=None):
+    win = tk.Toplevel(parent)
+    win.transient(parent)
+    manager = Manager(win, game, review=review)
+    win.grab_set()
+    return manager
+
+
+def smoke(report, game):
+    """Exercise the frozen UI and worker without pressing any file-changing button."""
+    root = None
+    try:
+        ui.enable_dpi_awareness()
+        root = tk.Tk()
+        root.withdraw()
+        manager = Manager(root, game, standalone=True)
+        deadline = time.monotonic() + 120
+        while manager.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        preview = manager.preview
+        if not preview or manager.busy:
+            raise ValueError(manager.text.get('1.0', 'end').strip() or '扫描超时')
+        initial = manager.modules()
+        if initial != preview.modules or initial != preload.Modules.for_preview(manager.review.installed):
+            raise ValueError('预加载初始勾选与预览或已有包不一致')
+        # Exercise all three switches through the worker, ending with all on.
+        steps = []
+        for key, enabled in [('buffs', False), ('gear', False), ('elites', False),
+                             ('gear', True), ('buffs', True), ('elites', True)]:
+            if manager.options[key].get() != enabled:
+                manager.buttons[key].invoke()
+                while manager.busy and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                preview = manager.preview
+                if manager.busy or not preview or preview.modules != manager.modules():
+                    raise ValueError(manager.text.get('1.0', 'end').strip() or '扩展扫描超时')
+                opts = preview.modules
+                if (getattr(opts, key) != enabled or (not opts.elites and preview.units)
+                        or (not opts.gear and preview.gear) or (not opts.buffs and preview.buffs)):
+                    raise ValueError('开关和预览结果不一致')
+                steps.append([len(preview.units), len(preview.gear), len(preview.buffs)])
+        manager.query.set('山海池')
+        special = sum(u['shanhai'] for u in preview.units)
+        can_write = manager.review.can_save
+        if manager.save_btn.enabled != can_write or (special and '山海池' not in manager.text.get('1.0', 'end')):
+            raise ValueError('预加载窗口状态与扫描结果不符')
+        # The installation path presents the exact same result without rescanning.
+        ready = open_manager(root, game, review=manager.review)
+        if ready.busy or ready.modules() != preload.Modules(True, True, True) or ready.preview is not preview or ready.save_btn.enabled != can_write:
+            raise ValueError('安装后检查结果未能复用')
+        ready.win.destroy()
+        result = dict(version=VERSION, api=preload.API, initial=vars(initial), modules=vars(preview.modules), steps=steps,
+                      units=len(preview.units), skipped=preview.skipped,
+                      warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs),
+                      shanhai=special, ui_checked=True, review_reused=True, sources=len(preview.inputs.sources),
+                      signature=preview.inputs.signature, sha256=sha(preview.payload))
+        if preview.payload:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / preload.NAME
+                path.write_bytes(preview.payload)
+                if preload.inspect_pack(path)['signature'] != preview.inputs.signature:
+                    raise ValueError('预加载包回读不一致')
+    except Exception as exc:
+        result = dict(error=str(exc))
+    finally:
+        if root:
+            root.destroy()
+    Path(report).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    if 'error' in result:
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--smoke']:
+        smoke(sys.argv[2], sys.argv[3])
+    else:
+        ui.enable_dpi_awareness()
+        root = tk.Tk()
+        Manager(root, discover_game(), standalone=True)
+        root.mainloop()

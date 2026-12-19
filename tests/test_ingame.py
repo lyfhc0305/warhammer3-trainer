@@ -4,6 +4,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from lupa.lua51 import LuaRuntime
 from tests import requires_game, ROOT, SRC, REFERENCE
+from tests.pack_sources import source_files
 from build_ingame import BUTTON_STATES, DESIGN, LABEL_STATES, PALETTE, build_ingame, mock_font_lua
 from trainer_core import GAME
 from game_compat import game_version, manifest_addons, read_manifest
@@ -25,6 +26,7 @@ class InGameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'test.pack'; p.write_bytes(cls.payload)
             cls.files=read_pack(p)
+            cls.sources = source_files(cls.files, cls.report)
             if verify_game(GAME, p) != cls.payload:
                 raise AssertionError('生成的面板包回读不一致')
 
@@ -537,6 +539,27 @@ class InGameTests(unittest.TestCase):
         self.assertIn('PlayersFaction.ExNumUnitsRecruited(unit) + merc)', rules)
         self.assertIn('ritual.CanPerformRitual && ritual.IsAvailable', rules)
 
+    def test_building_duplicate_ui_patches_cco_and_all_three_building_views(self):
+        self.assertNotIn(b'\r\r\n', self.files[r'ui\cco\buildings.cco'])
+        rules = self.files[r'ui\cco\buildings.cco'].decode()
+        self.assertIn('ExWh3ptMatchesBaseChain(', rules)
+        self.assertIn('Wh3ptIsRedundantDuplicate(CcoCampaignSettlement settlement)', rules)
+        self.assertIn('.Replace("wh3pt_x_", "").Replace("wh3pt_m_", "")', rules)
+        self.assertIn('CampaignRoot.IsMultiplayer == false', rules)
+        self.assertIn('DatabaseRecordContext(', rules)
+        self.assertIn('.IsRedundantDuplicate(target)', rules)
+        expected_counts = {
+            r'ui\campaign ui\building_construction_popup.twui.xml': 2,
+            r'ui\campaign ui\building_browser.twui.xml': 3,
+            r'ui\campaign ui\settlement_building_slot.twui.xml': 1,
+        }
+        for path, count in expected_counts.items():
+            raw = self.files[path]
+            ET.fromstring(raw)
+            txt = raw.decode('utf-8')
+            self.assertEqual(txt.count('Wh3ptIsRedundantDuplicate('), count, path)
+            self.assertEqual(txt.replace('Wh3ptIsRedundantDuplicate(', '').count('IsRedundantDuplicate('), 0, path)
+
     def test_chieftain_full_preseed_and_vanilla_stock_updates_without_elite_toggle(self):
         self.chieftain_fixture()
         units = list(self.api.strategic.units.values())
@@ -627,6 +650,9 @@ class InGameTests(unittest.TestCase):
         # no registrations run on load, and clicking multiple cross-faction units opens in one native_flush().
         self.lua.execute('registrations = {}; saved = {}')
         self.g.first_tick()
+        self.assertTrue(self.api.model.mod_scanning)
+        self.g.flush()  # Read-only campaign discovery, no native registration.
+        self.assertFalse(self.api.model.mod_scanning)
         self.assertEqual(len(self.g.queue), 0)
         self.api.native_select(i2)
         self.api.native_select(i3)
@@ -1231,6 +1257,36 @@ class InGameTests(unittest.TestCase):
                 index=next(i for i,d in self.api.strategic.resources.items() if d.id=='wh3_main_ksl_devotion')
                 self.api.click('resource_do_'+str(index));self.g.flush()
                 self.assertEqual(self.g.resource_value,123)
+
+    def test_hunt_boss_cards_preserve_models_and_cover_every_regiment(self):
+        from strategic_data import native_image_paths, _repair_boss_cards
+        table = 'unit_variants_tables'
+        rows = [r for raw in read_pack(Path(GAME)/'data/db.pack',
+                lambda n:n.startswith('db\\'+table+'\\')).values() for r in decode(table,raw)[1]]
+        original = {r['unit']:r for r in rows if not r['faction']}
+        images = native_image_paths(GAME)
+        expected = {
+            'wh_dlc08_nor_mon_frost_wyrm_boss': 'wh_dlc08_nor_frost_wyrm',
+            'wh_dlc08_grn_mon_giant_boss': 'wh_main_grn_giant',
+            'wh_dlc08_vmp_mon_terrorgheist_boss': 'wh_main_vmp_terrorgheist',
+            'wh_dlc08_wef_forest_dragon_boss': 'wh_dlc05_wef_forest_dragon',
+        }
+        fixed = decode(table,self.files[r'db\unit_variants_tables\!wh3pt_boss_cards'])[1]
+        self.assertEqual(len(fixed),len(expected))
+        self.assertEqual({r['unit']:r for r in fixed},
+                         {k:dict(original[k],unit_card=card) for k,card in expected.items()})
+        self.assertFalse(_repair_boss_cards(rows,set()))
+        restored = images | {'ui/units/icons/'+original[k]['unit_card']+'.png' for k in expected}
+        self.assertFalse(_repair_boss_cards(rows,restored))
+        effective = original | {r['unit']:r for r in fixed}
+        main = decode('main_units_tables',self.files[r'db\main_units_tables\wh3pt_native_ror'])[1]
+        icons = {u.id:u.icon for _,u in self.api.strategic.units.items()}
+        self.assertEqual(len(main),269)
+        for unit in main:
+            land = unit['land_unit']
+            icon = 'ui/units/icons/'+effective[land]['unit_card']+'.png'
+            self.assertIn(icon,images)
+            self.assertEqual(icons[unit['unit'].removeprefix('wh3pt_ror_')],icon)
 
     def test_native_records_keep_unit_art_stats_dlc_and_do_not_override_vanilla(self):
         table=lambda t:decode(t,self.files['db\\'+t+'\\wh3pt_native_ror'])[1]
@@ -2449,6 +2505,52 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(self.api.read_model(self.feature('attack')), (False, None))
         self.assertEqual(self.api.read(self.feature('attack')), (True, 50))
 
+    def test_vanguard_skips_only_player_assaults_and_keeps_the_preference(self):
+        self.api.apply('vanguard', True, '1')
+        self.api.apply('attack', True, '50')
+        self.g.flush()
+        self.lua.execute("""
+            local function character(name)
+                return {faction=function() return {name=function() return name end} end}
+            end
+            function fight(kind, siege, primary, reinforcing)
+                local pb = {}
+                function pb:siege_battle() return siege end
+                function pb:battle_type() return kind end
+                function pb:has_attacker() return primary ~= nil end
+                function pb:attacker() return character(primary) end
+                function pb:secondary_attackers()
+                    return {num_items=function() return reinforcing and 2 or 0 end,
+                        item_at=function(_,i) return character(i == 1 and reinforcing or 'ally') end}
+                end
+                function cm:model() return {pending_battle=function() return pb end} end
+                core:trigger_event('BattleBeingFought', {is_autoresolved=function() return false end})
+            end
+        """)
+        vanguard = self.feature('vanguard')
+        for kind, siege, primary, ally, expected in [
+            ('settlement_standard', True, 'player', None, False),
+            ('land_normal', False, 'player', None, True),
+            ('settlement_standard', True, 'ally', 'player', False),
+            ('settlement_standard', True, 'enemy', 'other', True),
+            ('settlement_sally', True, 'player', None, True),
+            ('settlement_unfortified', True, 'player', None, True),
+            ('settlement_standard', False, 'player', None, True),
+            ('unknown', True, 'player', None, True),
+        ]:
+            with self.subTest(kind=kind, siege=siege, primary=primary, ally=ally):
+                self.g.fight(kind, siege, primary, ally)
+                self.assertEqual(self.api.read_model(vanguard), (True, 1) if expected else (False, None))
+                self.assertEqual(self.g.svr.wh3pt_vanguard_status, 'applied' if expected else 'skipped_assault')
+                self.assertEqual(self.api.read_model(self.feature('attack')), (True, 50))
+                self.assertEqual(self.api.read(vanguard), (True, 1))
+                self.lua.execute("core:trigger_event('BattleCompleted', {})")
+                self.assertIsNone(self.g.bundles.wh3pt_vanguard)
+        self.api.apply('vanguard', False, None)
+        self.g.fight('settlement_standard', True, 'player', None)
+        self.assertEqual(self.g.svr.wh3pt_vanguard_status, 'off')
+        self.assertIsNone(self.g.bundles.wh3pt_vanguard)
+
     def test_campaign_magic_switches_publish_only_for_manual_battle(self):
         for key in ('battle_magic', 'battle_cooldown'):
             self.api.apply(key, True, '1')
@@ -2562,7 +2664,7 @@ class InGameTests(unittest.TestCase):
                                      lambda n: n.startswith('db\\') and n.split('\\')[1] in ar.SOURCE_TABLES).items():
             table = path.split('\\')[1]
             native[table].extend(decode(table, blob)[1])
-        for name, data in self.files.items():
+        for name, data in self.sources.items():
             if not name.endswith('\\wh3pt_army'):
                 continue
             table = name.split('\\')[1]
@@ -3469,6 +3571,14 @@ class InGameTests(unittest.TestCase):
         for n,b in self.files.items():
             if n.endswith('.xml'):
                 root=ET.fromstring(b)
+                if n in {
+                    r'ui\campaign ui\building_construction_popup.twui.xml',
+                    r'ui\campaign ui\building_browser.twui.xml',
+                    r'ui\campaign ui\settlement_building_slot.twui.xml',
+                }:
+                    original = read_pack(Path(GAME)/'data/ui3.pack', lambda path: path == n)[n]
+                    self.assertEqual(b, original.replace(b'IsRedundantDuplicate(', b'Wh3ptIsRedundantDuplicate('))
+                    continue
                 if n == r'ui\campaign ui\dlc25_tamurkhan_chieftains.twui.xml':
                     # Preserve every original layout attribute, including its fixed-size images.
                     original = read_pack(Path(GAME)/'data/ui3.pack', lambda path: path == n)[n]
@@ -3481,8 +3591,8 @@ class InGameTests(unittest.TestCase):
                     self.assertEqual(img.attrib.get('canresizeheight'),'true',n)
             if n.startswith('db\\unit_special_abilities_tables'):
                 rows=decode('unit_special_abilities_tables',b)[1]
-                expected = {'wh3pt_runtime': 12, 'wh3pt_army': 15, 'wh3pt_quick': 54,
-                            'wh3pt_buffs': sum(bool(d.ability) for d in self.api.strategic.buffs.values())}[n.split('\\')[-1]]
+                expected = 12 + 15 + 54 + sum(bool(d.ability) for d in self.api.strategic.buffs.values())
+                self.assertEqual(n, r'db\unit_special_abilities_tables\wh3pt_merged')
                 self.assertEqual(len(rows),expected)
                 self.assertEqual(len({r['unique_id'] for r in rows}),expected)
             if n.startswith('db\\special_ability_phases_tables'):
@@ -3516,7 +3626,14 @@ class InGameTests(unittest.TestCase):
             path = root / 'result.pack'
             path.write_bytes(payload)
             self.assertEqual(manifest_addons(read_manifest(path))['enabled'], list(ADDON_KEYS))
-            _, rows = decode(TABLE, read_pack(path)[f'db\\{TABLE}\\wh3pt_agent_ai'])
+            packed = read_pack(path)
+            original = source_files(packed, report)
+            override = r'db\campaign_building_chain_slot_unlocks_tables\!wh3pt_slots'
+            self.assertEqual(packed[override], original[override])
+            self.assertIn(r'db\building_levels_tables\wh3pt_merged', packed)
+            self.assertIn(r'db\building_levels_tables\wh3pt_town_tiers', original)
+            self.assertIn(r'db\building_levels_tables\wh3pt_slots', original)
+            _, rows = decode(TABLE, packed[f'db\\{TABLE}\\wh3pt_agent_ai'])
             self.assertEqual(rows, [dict(r, effect_value=-65) for r in refs['agent_ai'][1]])
 
     def test_optional_addons_bundle_cleanly(self):
@@ -3541,7 +3658,7 @@ class InGameTests(unittest.TestCase):
     def test_buff_catalog_only_enables_private_self_phases(self):
         from special_buffs import CATEGORIES, ATTR, STAT, PHASE, LINK, UNIT
         def rows(table):
-            return decode(table, self.files['db\\'+table+'\\wh3pt_buffs'])[1]
+            return decode(table, self.sources['db\\'+table+'\\wh3pt_buffs'])[1]
         defs = list(self.api.strategic.buffs.values())
         self.assertGreater(len(defs), 1000)
         self.assertEqual(set(CATEGORIES), {tag for d in defs for tag in d.tags.split()})
@@ -3712,7 +3829,7 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(report['buff_scan']['enabled'])
         self.assertEqual(verify_game(GAME, payload), payload)
         self.files = _unpack(payload)
-        self.assertFalse(any(n.endswith('wh3pt_buffs') for n in self.files))
+        self.assertFalse(any(n.endswith('wh3pt_buffs') for n in source_files(self.files, report)))
         self.new_campaign()
         self.g.saved.wh3pt_player_buffs_selected = 'a_unbreakable'
         self.api.start()
@@ -3850,7 +3967,7 @@ class InGameTests(unittest.TestCase):
 
     def test_restoration_variants_have_only_their_selected_mechanics_and_matching_ui(self):
         tables={}
-        for name,data in self.files.items():
+        for name,data in self.sources.items():
             if name.startswith('db\\'):
                 table=name.split('\\')[1]
                 if name.endswith('wh3pt_runtime') and table in {'special_ability_phases_tables','unit_special_abilities_tables',
@@ -4142,6 +4259,8 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(raise_state.attrib.get('interactive'), 'true')
 
     def test_pre_battle_dialog_completes_apply_synchronously_and_clear_undo_restores_native_ror_selections(self):
+        self.g.flush()  # Finish the first-tick mod scan before opening the dialog.
+        self.assertEqual(len(self.g.queue), 0)
         # 1. With popup_pre_battle visible, apply completes immediately without queueing cm:callback or stranding busy.
         self.lua.execute("root:CreateComponent('popup_pre_battle', 'ui/wh3pt/card')")
         defn = self.feature('growth')

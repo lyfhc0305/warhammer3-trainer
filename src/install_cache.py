@@ -50,7 +50,10 @@ def file_hash(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def pack_key(game, selected, reference):
+_UNSET = object()
+
+
+def pack_key(game, selected, reference, *, mixer=_UNSET):
     from slot_expansion import CAMPAIGNS
     from strategic_data import localisation_path
     data = game / 'data'
@@ -59,6 +62,10 @@ def pack_key(game, selected, reference):
     if locale:
         sources[locale.name] = locale
     if selected.get('slots'):
+        if mixer is _UNSET:
+            from mixer_slots import resolve
+            mixer = resolve(game)
+        selected = dict(selected, map_sources=mixer.identity if mixer else None)
         for campaign in CAMPAIGNS:
             sources[campaign] = data / 'campaigns' / campaign / 'startpos.esf'
     if FROZEN:
@@ -80,7 +87,7 @@ def pack_key(game, selected, reference):
 
 def save_key(manifest, capital, minor):
     return fingerprint([VERSION, capital, minor, manifest.get('game_version'), manifest.get('steam_build'),
-                        manifest.get('database_sha256'), manifest.get('startpos')])
+                        manifest.get('database_sha256'), manifest.get('startpos'), manifest.get('mixer_compat')])
 
 
 def verified_saves(path, key):
