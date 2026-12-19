@@ -2,6 +2,34 @@
 local function create_gear_scan(env)
     local api, M = {}, env.model
     local sub = string.sub_lua or string.sub
+    local snapshot_limit = 16000000
+    -- Match the desktop reader's framing. A failed write may leave a valid
+    -- header, or even a complete last row, without the final count.
+    local function complete_snapshot(data, expected)
+        if type(data)~='string' or #data>snapshot_limit or sub(data,-1)~='\n' then return false end
+        local seen,count,ended={},-1,false
+        for line in data:gmatch('([^\n]*)\n') do
+            if ended or #line>8192 then return false end
+            if sub(line,-1)=='\r' then line=sub(line,1,-2) end
+            if count<0 then
+                if line~=expected then return false end
+                count=0
+            elseif count>0 and line=='END\t'..count then
+                ended=true
+            else
+                local key,score=line:match('^([^\t]+)\t[^\t]*\t[^\t]*\t([^\t]*)\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*$')
+                if not key or #key>512 or key:match('%c') or seen[key] or count>=50000
+                    or sub(key:lower(),1,6)=='wh3pt_' then return false end
+                if score~='' then
+                    local digits=score:match('^%-?(%d+)$') or score:match('^%-?(%d+)%.0+$')
+                    if not digits or #digits>10 then return false end
+                end
+                seen[key]=true
+                count=count+1
+            end
+        end
+        return ended and seen[env.seed]
+    end
     local function loc(key)
         for _,host in ipairs({common or false,effect or false}) do
             if host and host.get_localised_string then
@@ -66,9 +94,11 @@ local function create_gear_scan(env)
             local expected='WH3PT-GEAR-1\t'..env.game..'\t'..stamp
             local ok_f,f=pcall(io.open,'wh3pt_gear_scan.txt','rb')
             if ok_f and f then
-                local ok_r,head=pcall(function() return f:read(128) end)
+                local ok_r,complete=pcall(function()
+                    return complete_snapshot(f:read(snapshot_limit+1),expected)
+                end)
                 pcall(function() f:close() end)
-                if ok_r and type(head)=='string' and (sub(head,1,#expected+1)==expected..'\n' or sub(head,1,#expected+2)==expected..'\r\n') then
+                if ok_r and complete then
                     M.gear_scan_status='本配置已扫描，可在 F9 神器页点击「重扫装备」更新'
                     return
                 end
@@ -114,7 +144,7 @@ local function create_gear_scan(env)
             assert(seen[env.seed] and source()==stamp and count>0)
             lines[#lines+1]='END\t'..count
             local data=table.concat(lines,'\n')..'\n'
-            assert(#data<=16000000)
+            assert(#data<=snapshot_limit)
             local file=assert(io.open('wh3pt_gear_scan.txt','wb'))
             local ok,written,why=pcall(function() return file:write(data) end)
             local closed,err=file:close()

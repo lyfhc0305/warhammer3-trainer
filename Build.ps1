@@ -64,6 +64,8 @@ if (Test-Path -LiteralPath $target) { $target += '-' + [guid]::NewGuid().ToStrin
 if (-not ([IO.Path]::GetFullPath($target)).StartsWith(($releases + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid release path' }
 if ((Get-Item -LiteralPath $stage).Parent.FullName -ne $run) { throw 'Invalid build stage' }
 [IO.Directory]::Move($stage, $target)
+python tools/sync_installer.py $target
+if ($LASTEXITCODE -ne 0) { throw "Installer sync failed. Verified release retained at $target" }
 Write-Host ("已验证 " + (Join-Path $target $exe.Name))
 Write-Host "SHA256 $digest"
 } finally {

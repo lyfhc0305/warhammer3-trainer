@@ -2,7 +2,7 @@
 
 适用于 Windows 单人战役和自定义单人野战。按 **F9** 即可调整战役资源、管理军队或让 AI 接管战斗。
 
-**v2.48.5 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
+**v2.48.6 · 游戏 9.0.6**　[下载安装器](https://github.com/lyfhc0305/warhammer3-trainer/releases/latest) · [订阅工坊主包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858209010) · [使用手册](docs/使用说明.txt) · [更新记录](docs/内置修改器说明.txt)
 
 ## 第一次使用
 
@@ -62,13 +62,13 @@
 <details>
 <summary>开发者指南 · 构建与测试</summary>
 
-需要 Python 3.14 和本机游戏数据。在仓库根目录执行以下命令，安装器输出到 `dist/releases/`。
+需要 Python 3.14 和本机游戏数据。在仓库根目录执行以下命令。安装器、校验值和构建信息保存在 `dist/releases/` 的版本目录中。验证通过后，构建脚本将安装器同步到 `dist/` 顶层，并把同一游戏版本的旧安装器移到 `dist/releases/previous-*/`。构建旧版时保留顶层的较新版本。
 
 ```powershell
 python -m pip install -r requirements-dev.txt
 .\Build.ps1
 ```
 
-未自动找到游戏时，用 `.\Build.ps1 -GameDir "游戏根目录"` 指定路径。单独运行回归测试用 `python -m unittest discover -s tests -t .`。已安装 pytest 时，`python -m pytest` 可同时检查 `tests/` 和 `workshop/`。缺少游戏数据时，部分集成测试会跳过。
+未自动找到游戏时，用 `.\Build.ps1 -GameDir "游戏根目录"` 指定路径。单独运行回归测试用 `python -m unittest discover -s tests -t .` 或 `python -m pytest`。两者默认只收集 `tests/`，缺少游戏数据时，部分集成测试会跳过。工坊包需要单独[构建并验证](workshop/README.md#构建及验证范围)。
 
 </details>
