@@ -192,7 +192,8 @@ local WL = (function()
         for _,d in ipairs(items or {}) do
             if d.ability and not d.mod then
                 local title=native('unit_abilities_onscreen_name_'..d.key)
-                if title then d.label=title..(d.label:match(' · %d+$') or '') end
+                if title then d.label=title..(d.label:match(' · %d+$') or '')
+                elseif d.key=='wh3_cp1_unit_passive_spotters' then d.label=text(d.label) end
                 local parts={}
                 for s in (d.hint..'、'):gmatch('(.-)、') do
                     local name,amount=s:match('^(.-)(%+[%d%.%%]+)$')
