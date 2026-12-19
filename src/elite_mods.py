@@ -32,10 +32,12 @@ class Selection:
     chosen: mod_orders.Order | None = None
     manual: Path | None = None
     fallback: str = ''
+    unreadable: tuple = ()
+    partial: tuple = ()
 
     @property
     def omitted(self):
-        return self.missing + self.ambiguous + self.blocked
+        return self.missing + self.ambiguous + self.blocked + self.unreadable
 
     def diagnostics(self):
         lines = [f'清单来源：{self.source or "未发现清单"}']
@@ -43,7 +45,8 @@ class Selection:
             lines.append(self.fallback)
         lines.extend(o.label for o in self.orders)
         for title, items in [('未找到的 Mod', self.missing), ('同名冲突，未选用', self.ambiguous),
-                             ('缺少前置，已跳过', self.blocked), ('已重新定位', self.recovered),
+                             ('无法读取，整包跳过', self.unreadable), ('缺少前置，已跳过', self.blocked),
+                             ('已保留可用内容', self.partial), ('已重新定位', self.recovered),
                              ('查找目录', self.searched if self.missing or self.ambiguous else ())]:
             if items:
                 lines.append(f'{title}（{len(items)}）')
@@ -98,7 +101,7 @@ def discover_enabled(game, ca=None, *, ignore=(), preload=False, order=None):
     requested = tuple(Path(n).name.casefold() for n in names if Path(n).name.casefold() not in excluded)
     excluded.update(ignored)
     paths, stamps = {}, []
-    missing, ambiguous, recovered = [], [], []
+    missing, ambiguous, recovered, unreadable = [], [], [], []
 
     def local(value):
         # Restrict config-supplied paths to this game's data and workshop trees.
@@ -206,7 +209,7 @@ def discover_enabled(game, ca=None, *, ignore=(), preload=False, order=None):
         except FileNotFoundError:
             missing.append(str(path or value))
         except (ValueError, OSError) as exc:
-            issues.append(f'{name}：{exc}')
+            (unreadable if preload else issues).append(f'{name}：{exc}')
     state = [source, stamps, issues]
     if preload:
         grouped = defaultdict(list)
@@ -217,7 +220,7 @@ def discover_enabled(game, ca=None, *, ignore=(), preload=False, order=None):
                 ambiguous.append(f'{name}  →  ' + '、'.join(map(str, files)))
                 for file in files:
                     del paths[file]
-        state.extend([missing, ambiguous, recovered])
+        state.extend([missing, ambiguous, recovered, unreadable])
     else:
         # Installer compatibility checks still account for auto-loaded Movies.
         for file in sorted(data.glob('*.pack')):
@@ -231,7 +234,7 @@ def discover_enabled(game, ca=None, *, ignore=(), preload=False, order=None):
     searched = tuple(map(str, dict.fromkeys([*roots, *workshops])))
     return Selection(tuple(paths), source, signature, tuple(issues), requested,
                      tuple(missing), tuple(ambiguous), tuple(recovered), searched,
-                     orders=orders, chosen=chosen, manual=order, fallback=fallback)
+                     orders=orders, chosen=chosen, manual=order, fallback=fallback, unreadable=tuple(unreadable))
 
 
 _TABLES = SOURCE_TABLES - {'pooled_resources_tables', 'pooled_resource_factor_junctions_tables',

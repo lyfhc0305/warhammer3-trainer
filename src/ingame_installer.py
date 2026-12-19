@@ -827,7 +827,8 @@ class Installer(tk.Tk):
             preview = review.preview
             source = preview.inputs.selection.source or '未发现清单'
             notes.append(f'{source}，读取 {len(preview.inputs.sources)} 个来源包。')
-            if preview.inputs.selection.omitted or preview.inputs.selection.recovered or preview.inputs.selection.fallback:
+            if (preview.inputs.selection.omitted or preview.inputs.selection.partial or
+                    preview.inputs.selection.recovered or preview.inputs.selection.fallback):
                 notes.append(preview.inputs.selection.diagnostics())
             if preview.warnings:
                 notes.append('原 Mod 仍有启动风险，请先更新或停用相关来源包后再检查。')

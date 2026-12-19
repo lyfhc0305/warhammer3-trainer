@@ -1,8 +1,6 @@
 """Offline-only WH3 Workshop build. Never install or publish."""
 import argparse
 import json
-import os
-import subprocess
 from itertools import product
 from pathlib import Path
 import sys
@@ -164,24 +162,6 @@ def verify(packs):
         raise ValueError('Missing marker fallback')
 
 
-def preload_tool(stage, label):
-    """Ship only the generator. The local user's third-party DB never enters this ZIP."""
-    src = ROOT / 'src'
-    name = f'WH3PT-Elite-Preload-{label}'
-    dest = stage / 'tools'
-    with TemporaryDirectory(dir=stage.parent) as work:
-        subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
-                        '--log-level', 'WARN', '--name', name, '--distpath', str(dest),
-                        '--specpath', work, '--workpath', str(Path(work) / 'work'),
-                        '--exclude-module', 'lupa', '--exclude-module', 'PIL', '--exclude-module', 'numpy',
-                        '--hidden-import', 'compression.zstd',
-                        '--add-data', f'{src / "schema.json"}{os.pathsep}.',
-                        '--add-data', f'{src / "SCHEMA-LICENSE.txt"}{os.pathsep}.',
-                        str(src / 'preload_ui.py')], check=True, cwd=ROOT)
-    tool = dest / (name + '.exe')
-    return dict(file=tool.relative_to(stage).as_posix(), sha256=b.sha(tool.read_bytes()))
-
-
 def build(game):
     version = b.game_version(game)
     if version != '9.0.6':
@@ -205,7 +185,6 @@ def build(game):
             metadata['packs'][key] = dict(title=TITLES[key], bytes=len(data), sha256=b.sha(data),
                                           files=sorted(content))
         verify(packs)
-        metadata['elite_tool'] = preload_tool(stage, f'v{b.VERSION}-game-{version}')
         (stage / 'README.md').write_bytes((HERE / 'README.md').read_bytes())
         (stage / 'manifest.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf8')
         archive = stage / f'WH3PT-Workshop-{label}.zip'
