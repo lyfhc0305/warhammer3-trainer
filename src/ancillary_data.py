@@ -143,7 +143,7 @@ def ancillary_catalog(game):
     return catalog_from_tables(tables, chinese_labels(game), native_image_paths(game))
 
 
-def catalog_from_tables(tables, labels, images, *, mod_groups=None, rejected=None):
+def catalog_from_tables(tables, labels, images, *, mod_groups=None, rejected=None, observed=None):
     if mod_groups is not None and not isinstance(labels, ModText):
         labels = ModText({}, labels)
     valid_effects = {r['effect'] for r in tables['effects_tables']}
@@ -192,6 +192,8 @@ def catalog_from_tables(tables, labels, images, *, mod_groups=None, rejected=Non
         if not slot:
             continue
         rarity = _rarity_of(row, groupings, mod_groups=mod_groups)
+        if observed and key in observed:
+            rarity = observed[key][0]
         if rarity not in RARITIES:
             if rejected is not None:
                 rejected[key] = f"未收录的品质 {rarity or row['uniqueness_score']}"
@@ -199,6 +201,8 @@ def catalog_from_tables(tables, labels, images, *, mod_groups=None, rejected=Non
         label = labels.get('ancillaries_onscreen_name_' + key, '').strip()
         if mod_groups is not None and ('{{' in label or '[[' in label):
             label = _clean_text(label, labels)
+        if observed and key in observed and observed[key][1]:
+            label = observed[key][1]
         if not label or '{{' in label:
             if rejected is not None:
                 rejected[key] = '缺少可用的装备名称'

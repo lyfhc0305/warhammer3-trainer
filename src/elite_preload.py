@@ -9,6 +9,7 @@ import struct
 from database import decode, fields_of
 from elite_mods import ModRegiments, Selection, discover_enabled
 import elite_safety as safety
+import gear_scan
 import mod_extras
 from game_compat import check_startup_tables, content_digest, database_digest, game_version, read_manifest
 from pack_io import read_pack, write_pack
@@ -73,6 +74,7 @@ class Inputs:
     signature: str
     legacy_signature: str = ''
     combined_signature: str = ''
+    gear_signature: str = ''
 
     @property
     def enabled(self):
@@ -125,6 +127,7 @@ class Preview:
     buffs: tuple = ()
     modules: Modules = Modules()
     notes: tuple = ()
+    scan: gear_scan.Scan | None = None
 
 
 def selection_for(game, ca=None):
@@ -194,7 +197,7 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules()):
         except OSError:
             continue
     db = database_digest(game)
-    sources, legacy, combined = [], [], []
+    sources, legacy, combined, equipment = [], [], [], []
     wanted_tables = INPUT_TABLES if modules.elites else frozenset()
     if modules.gear:
         wanted_tables = wanted_tables | mod_extras.GEAR_SOURCES | mod_extras.ABILITY_TABLES
@@ -236,6 +239,12 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules()):
             legacy.append(dict(sources[-1], sha256=content_digest(subset)))
             if models:
                 sources[-1]['model_index'] = sha(json.dumps(models, sort_keys=True).encode())
+            if modules.gear:
+                # Optional elite and Buff switches must not invalidate gear observations.
+                wanted_gear = mod_extras.GEAR_SOURCES | mod_extras.ABILITY_TABLES
+                subset = {n: b for n, b in files.items()
+                          if _database_or_text(n, wanted_gear) or safety.is_appearance(n.lower())}
+                equipment.append(dict(sources[-1], sha256=content_digest(subset)))
             if modules == Modules(True, True, True):
                 # 2.47.0 omitted equipment types and group grants. Only use
                 # its digest together with a fresh, byte-identical data check.
@@ -249,7 +258,8 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules()):
     # must not invalidate itself. Keep order and hash the effective DB/loc data.
     def signature(items):
         return sha(json.dumps([API, GAME_VERSION, db, items], sort_keys=True).encode())
-    return Inputs(sel, sources, db, signature(sources), signature(legacy), signature(combined) if combined else '')
+    return Inputs(sel, sources, db, signature(sources), signature(legacy), signature(combined) if combined else '',
+                  signature(equipment) if modules.gear else '')
 
 
 def _targets(tables):
@@ -410,7 +420,7 @@ def _payload(files, metadata):
     return write_pack(files, pack_type=3, compress=True), marker['content']
 
 
-def generate(game, ca=None, previous='', *, modules=Modules()):
+def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, replay=None):
     """Build a preview in memory only. An empty preview never removes an old pack."""
     game = game_path(game)
     index = safety.UnitSafety()
@@ -437,10 +447,18 @@ def generate(game, ca=None, previous='', *, modules=Modules()):
             _validate_rows(files, mods.sources, valid)
             files[LOC] = _catalog_loc(units)
             sources = mods.sources
-    gear, buffs, notes = [], [], []
+    gear, buffs, notes, scan = [], [], [], None
+    # Launch checks, atomic replacement and backup restore must reproduce the
+    # selected package, even if a later campaign has overwritten the snapshot.
+    if modules.gear and (replay is None or 'gear_scan' in replay):
+        scan = gear_scan.Scan(inputs.gear_signature)
+        if replay is None:
+            scan.read(game, GAME_VERSION, installed, inputs.signature)
+        elif replay['signature'] == inputs.signature:
+            scan.saved = replay['gear_scan']
     if modules.extras:
         gear, buffs, extension = mod_extras.generate(game, raw_packs, skipped, modules, index,
-                                                    notes, mods.labels if modules.elites else None)
+                                                    notes, mods.labels if modules.elites else None, scan)
         files.update(extension)
     if files:
         meta = dict(api=API, version=VERSION, game=GAME_VERSION, signature=inputs.signature,
@@ -448,11 +466,13 @@ def generate(game, ca=None, previous='', *, modules=Modules()):
         if modules.extras:
             meta['modules'] = asdict(modules)
             meta['extras'] = dict(gear=len(gear), buffs=len(buffs))
+            if scan and mod_extras.LOC in files:
+                meta['gear_scan'] = gear_scan.validate_saved(scan.used)
         payload, content = _payload(files, meta)
     if selection_for(game, ca).signature != inputs.selection.signature or database_digest(game) != inputs.database:
         raise ValueError('扫描期间清单或文件发生变化，请重新扫描')
     return Preview(game, inputs, units, skipped, payload, previous, content, tuple(index.warnings),
-                   tuple(gear), tuple(buffs), modules, tuple(notes))
+                   tuple(gear), tuple(buffs), modules, tuple(notes), scan)
 
 
 def inspect_pack(path):
@@ -476,8 +496,22 @@ def inspect_pack(path):
         catalog = mod_extras.validate(files, meta.get('extras'))
         # Derived only from the validated local directories, never user metadata.
         meta.pop('_catalog_ids', None)
+        meta.pop('_gear_token', None)
+        meta.pop('_gear_source', None)
         if catalog:
             meta['_catalog_ids'] = catalog
+        if modules.gear and mod_extras.LOC in files:
+            labels = {k: v for k, v, _ in decode_loc(files[mod_extras.LOC])}
+            meta['_gear_token'] = labels.get('wh3pt_mod_gear_manifest', '').split('|')[-1]
+            if 'gear_scan' in meta:
+                hints = gear_scan.validate_saved(meta['gear_scan'])
+                meta['_gear_source'] = labels.get(gear_scan.SOURCE, '')
+                if not re.fullmatch('[0-9a-f]{64}', meta['_gear_source']) or not set(hints) <= set(catalog['gear']):
+                    raise ValueError('装备补全与来源不符')
+            elif gear_scan.SOURCE in labels:
+                raise ValueError('装备补全记录缺失')
+        elif 'gear_scan' in meta:
+            raise ValueError('缺少装备补全目录')
         counts = meta.get('extras', {})
         if (modules.extras != ('extras' in meta) or (not modules.elites and ids)
                 or (not modules.gear and counts.get('gear')) or (not modules.buffs and counts.get('buffs'))):

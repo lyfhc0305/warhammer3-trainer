@@ -43,6 +43,13 @@ def describe(preview, search='', review=None):
     lines = []
     added = review.added if review else set()
     removed = review.removed if review else {}
+    if preview.scan:
+        scan = preview.scan
+        lines.append(('战役装备扫描    ·    ' + scan.status, 'heading'))
+        if scan.live or scan.used:
+            lines.append((f'本机 Mod 非坐骑匹配 {scan.matched} 条，目录采用战役补全 {len(scan.used)} 条。'
+                          '效果、战旗和技能依赖仍以启用的 Pack 为准。', 'row'))
+        lines.extend((line, 'warning') for line in sorted(scan.unresolved) if search.casefold() in line.casefold())
     if preview.warnings:
         lines.append(('原 Mod 有启动风险    ·    跳过副本后，原 Mod 仍可能引起崩溃', 'warning'))
         lines.append(('请先更新或停用下列来源包，再重新检查。', 'row'))
@@ -312,7 +319,10 @@ class Manager:
         source = preview.inputs.selection.source or '未发现清单'
         self.status.configure(text=f'{source}    ·    {len(preview.inputs.sources)} 个来源包    ·    {state}',
                               fg=THEME['red'] if review.at_risk or preview.warnings else THEME['muted'])
-        self.save_btn.set_text('已匹配' if review.matches else ('刷新预加载包' if self.previous else '生成预加载包'))
+        action = '刷新预加载包' if self.previous else '生成预加载包'
+        if preview.scan and preview.scan.used:
+            action = '补全并刷新预加载包'
+        self.save_btn.set_text('已匹配' if review.matches else action)
         self.render()
 
     def _finish(self, text):

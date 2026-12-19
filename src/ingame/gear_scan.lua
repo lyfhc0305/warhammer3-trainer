@@ -1,0 +1,127 @@
+-- Single-player census only. No grants, game DB writes or CCO handles across callbacks.
+local function create_gear_scan(env)
+    local api, M = {}, env.model
+    local sub = string.sub_lua or string.sub
+    local function loc(key)
+        for _,host in ipairs({common or false,effect or false}) do
+            if host and host.get_localised_string then
+                local ok,s=pcall(host.get_localised_string,key)
+                if ok and type(s)=='string' and s~=key and s~='' then return s end
+            end
+        end
+    end
+    local function source()
+        local s=loc('wh3pt_gear_source')
+        if s and #s==64 and s:match('^[0-9a-f]+$') then return s end
+        -- The previous format only has a catalog token. The desktop reader
+        -- must additionally match the installed package's source signature.
+        local tag=(loc('wh3pt_mod_gear_manifest') or ''):match('|([0-9a-f]+)$')
+        if tag and #tag==16 then return tag end
+    end
+    local function field(rec,prop)
+        local ok,v=pcall(function() return rec:Call(prop) end)
+        if ok then return v end
+        return nil
+    end
+    local function clean(v,limit)
+        if type(v)~='string' or #v>limit then return '' end
+        return (v:gsub('%c',' '))
+    end
+    local function query(which)
+        if which==1 then return cco('CcoCampaignRoot',''),'DatabaseRecords("CcoAncillaryRecord")' end
+        if which==2 then return cco('CcoAncillaryRecord',env.seed),'RecordList' end
+        return cco('CcoCampaignRoot',''),'DefaultDatabaseRecord("CcoAncillaryRecord").RecordList'
+    end
+    local function discover()
+        for _,mode in ipairs({2,1,3}) do
+            local ok,host,path=pcall(query,mode)
+            if ok and host then
+                local size=field(host,path..'.Size')
+                if type(size)=='number' and size>0 and size<=50000 then
+                    local first=field(host,path..'.At(0)')
+                    if first and field(first,'Key') then return size,mode end
+                end
+                local rows=field(host,path)
+                if type(rows)=='table' and #rows>0 and #rows<=50000 then
+                    local keys={}
+                    for i=1,#rows do keys[i]=assert(field(rows[i],'Key')) end
+                    return #keys,nil,keys
+                end
+            end
+        end
+        error('游戏未返回装备列表')
+    end
+    function api.request(manual)
+        if cm:is_multiplayer() or M.gear_scanning then return end
+        if M.gear_incompatible then
+            if manual then env.message('游戏版本已变化，请更新主包后重扫',true) end
+            return
+        end
+        local stamp=source()
+        if not stamp or not env.seed then
+            if manual then env.message('请先生成并启用勾选了装备的预加载包',true) end
+            return
+        end
+        M.gear_scanning=true
+        local size,mode,keys,pos,seen,lines,count=nil,nil,nil,0,{},{},0
+        local function finish(text,failed)
+            M.gear_scanning=false
+            M.gear_scan_status=text
+            if manual then env.message(text,failed) end
+            env.refresh()
+        end
+        local run
+        local function batch()
+            if not size then
+                size,mode,keys=discover()
+                lines[1]='WH3PT-GEAR-1\t'..env.game..'\t'..stamp
+            end
+            local host,path
+            if mode then host,path=query(mode) end
+            for i=pos,math.min(size,pos+48)-1 do
+                local rec
+                if mode then rec=field(host,path..'.At('..i..')')
+                else rec=cco('CcoAncillaryRecord',keys[i+1]) end
+                local key=field(rec,'Key')
+                assert(type(key)=='string' and key~='' and not seen[key] and not key:match('%c'))
+                seen[key]=true
+                if sub(key:lower(),1,6)~='wh3pt_' then
+                    local score=tonumber(field(rec,'UniquenessScore'))
+                    local name=clean(field(rec,'OnscreenName'),800)
+                    local tier=clean(field(rec,'RarityState'),80)
+                    local category=clean(field(rec,'CategoryContext.Category'),120)
+                    local slot=clean(field(rec,'SubcategoryContext.Subcategory'),120)
+                    local effects=clean(field(rec,'EffectList.JoinString(EffectKey,",")'),2000)
+                    local skills=clean(field(rec,'EffectList.Filter(IsContextValid(AbilityContext)).JoinString(AbilityContext.Key,",")'),1000)
+                    local set=''
+                    if field(rec,'IsContextValid(AncillarySetContext)') then
+                        set=clean(field(rec,'AncillarySetContext.Key'),240)
+                    end
+                    lines[#lines+1]=table.concat({key,name,tier,score and tostring(score) or '',category,slot,effects,skills,set},'\t')
+                    count=count+1
+                end
+                pos=pos+1
+            end
+            if pos<size then env.callback(run,0.05); return end
+            assert(seen[env.seed] and source()==stamp and count>0)
+            lines[#lines+1]='END\t'..count
+            local data=table.concat(lines,'\n')..'\n'
+            assert(#data<=16000000)
+            local file=assert(io.open('wh3pt_gear_scan.txt','w'))
+            local ok,written,why=pcall(function() return file:write(data) end)
+            local closed,err=file:close()
+            assert(ok and (written or not why) and (closed or not err))
+            finish('已扫描 '..count..' 条原始记录，退出游戏后打开「Mod 预加载」核对补全',false)
+        end
+        run=function()
+            if cm:is_multiplayer() then return end
+            local ok,err=pcall(batch)
+            if not ok then
+                (ModLog or out)('[WH3PT] gear scan: '..tostring(err))
+                finish('装备扫描未完成，请重扫或检查游戏目录写入权限',true)
+            end
+        end
+        env.callback(run,manual and 0.05 or 3)
+    end
+    return api
+end

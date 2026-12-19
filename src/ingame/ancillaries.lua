@@ -82,6 +82,9 @@ local function create_ancillaries(env)
     function api.owned(def, f)
         if not f or not f.num_ancillaries_owned then return 0 end
         local total = f:num_ancillaries_owned(def.native_key or def.id) or 0
+        if def.original and def.original.native_key then
+            total = total + (f:num_ancillaries_owned(def.original.native_key) or 0)
+        end
         if def.native_key and def.id ~= def.native_key then
             total = total + (f:num_ancillaries_owned(def.id) or 0)
         end

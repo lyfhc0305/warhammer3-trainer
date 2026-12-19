@@ -244,8 +244,26 @@ def _empty_twins(selected, items, sources, labels, grants, abilities):
     return twins
 
 
-def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes):
+def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes, scan=None):
     sources = _new_keys(stock, origins, ANC)
+    observed, overrides = {}, set()
+    if scan:
+        base = {r['key'] for r in stock[ANC]}
+        grouping = 'ancillary_uniqueness_groupings_tables'
+        candidates = scan.candidates(extra[ANC], base, safe_text,
+            lambda r: anc._rarity_of(r, stock[grouping], mod_groups=extra[grouping]))
+        for row in extra[ANC]:
+            key = row['key']
+            if key not in candidates or not KEY.fullmatch(key) or key.lower().startswith('wh3pt_'):
+                continue
+            if not anc._slot_of(row) or row['mp_exclusive'] or row['is_wife_ancillary']:
+                scan.unresolved.append(f'{key}  不支持的装备分类或专用记录')
+                continue
+            if key in base:
+                overrides.add(key)
+                sources[key] = origins[ANC][key]
+            if key in sources:
+                observed[key] = candidates[key]
     for row in extra[ANC]:
         key = row['key']
         if not KEY.fullmatch(key) and anc._slot_of(row):
@@ -272,6 +290,13 @@ def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, in
     needed = {banners.get(r['provided_banner']) for r in data[ANC] if r['provided_banner']}
     links = [r for r in data['effect_bundles_to_effects_junctions_tables'] if r['effect_bundle_key'] in needed]
     grants = data['ancillary_to_effects_tables']
+    if overrides:
+        # A Mod may override just the item, or only some of its DB effect rows.
+        fields = [f['name'] for f in fields_of('ancillary_to_effects_tables',
+                  versions['ancillary_to_effects_tables']) if f.get('is_key')]
+        existing = {tuple(r[k] for k in fields) for r in grants}
+        grants.extend(r for r in stock['ancillary_to_effects_tables']
+                      if r['ancillary'] in overrides and tuple(r[k] for k in fields) not in existing)
     set_links = data['ancillary_set_effect_junctions_tables']
     used = {r['effect'] for r in grants} | {r['effect_key'] for r in set_links + links}
     unsafe = _ability_errors(stock, extra, index, used)
@@ -321,8 +346,22 @@ def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, in
     data[ANC] = selected
     _recover_names(game, selected, stock, grants, labels, sources, notes)
     rejected = {}
-    items = anc.catalog_from_tables(data, labels, native_image_paths(game) | icons,
-                                    mod_groups=mod_groups, rejected=rejected)
+    images = native_image_paths(game) | icons
+    if observed:
+        # Retain the normal catalog if the campaign only confirms its existing rows.
+        ordinary = {r['id']: r for r in anc.catalog_from_tables(data, labels, images, mod_groups=mod_groups)}
+        observed = {k: v for k, v in observed.items() if k in overrides or k not in ordinary
+                    or v[0] != ordinary[k]['rarity']}
+        for key in observed:
+            if not observed[key][1] and key not in ordinary and not labels.get(NAME + key):
+                observed[key] = [observed[key][0], key]
+    items = anc.catalog_from_tables(data, labels, images, mod_groups=mod_groups,
+                                    rejected=rejected, observed=observed)
+    if scan:
+        scan.used = {r['id']: observed[r['id']] for r in items if r['id'] in observed}
+        for r in items:
+            if r['id'] in scan.used:
+                notes.append(f"战役补全 · {sources[r['id']]} / {r['id']}  {r['label']}  {r['rarity_label']}")
     twins = _empty_twins(selected, items, sources, labels, grants, stock[GRANT] + extra[GRANT])
     for key, reason in rejected.items():
         label = safe_text(labels.get('ancillaries_onscreen_name_' + key))
@@ -393,7 +432,7 @@ def _passives(stock, extra, versions, origins, labels, skipped, reserved, notes)
     return items, files
 
 
-def generate(game, packs, skipped, modules, index, notes, shared_labels=None):
+def generate(game, packs, skipped, modules, index, notes, shared_labels=None, scan=None):
     if not any(n.lower().startswith(('db\\ancillaries_tables\\', 'db\\unit_abilities_tables\\'))
                for files, _, _ in packs.values() for n in files):
         return [], [], {}
@@ -401,10 +440,10 @@ def generate(game, packs, skipped, modules, index, notes, shared_labels=None):
                                                                      shared_labels)
     gear, skills, files, battle = [], [], {}, {}
     if modules.gear:
-        gear, files = _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes)
+        gear, files = _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes, scan)
     if modules.buffs:
         skills, battle = _passives(stock, extra, versions, origins, labels, skipped, reserved, notes)
-    if not gear and not skills:
+    if not gear and not skills and not (scan and extra[ANC]):
         return [], [], {}
     if max(len(gear), len(skills)) > MAX_ROWS:
         raise ValueError('装备或 Buff 超过 4096 项，请缩小 Mod 清单')
@@ -431,6 +470,8 @@ def generate(game, packs, skipped, modules, index, notes, shared_labels=None):
         result[f'db\\{t}\\wh3pt_mod_extras'] = blob
     if modules.gear:
         loc.extend(_directory('gear', gear))
+        if scan:
+            loc.append(('wh3pt_gear_source', scan.signature, False))
     if modules.buffs:
         loc.extend(_directory('buff', skills))
     result[LOC] = encode_loc(loc)

@@ -844,8 +844,11 @@ local function create_views(ctx)
             draw_search(parent)
         else
             card(parent, 'strip', CX, 60, CW, 32, '', 'active')
-            label(parent, 'strip_main', CX + 14, 64, CW - 28 - 56, 24,
-                M.selected_cqi and '已选中我方角色：点按钮直接穿戴' or '未选中角色：点按钮发入派系装备库', 'muted')
+            label(parent, 'strip_main', CX + 12, 64, CW - 178, 24,
+                M.selected_cqi and '已选中角色，直接穿戴' or '未选中角色，发入宝库', 'muted')
+            local scan=button(parent,'anc_scan',CX+CW-148,62,92,28,M.gear_scanning and '扫描中' or '重扫装备','chip')
+            scan:SetDisabled(M.gear_scanning==true)
+            scan:SetTooltipText(M.gear_scan_status or '扫描本局装备，退出游戏后打开「Mod 预加载」补全。',true)
             button(parent, 'search_open', CX + CW - 50, 62, 44, 28, '搜索', 'chip')
         end
 
@@ -1568,6 +1571,8 @@ local function create_views(ctx)
         elseif substring(id, 1, 12) == 'strategy_do_' then
             V.capture()
             ctx.native_select(tonumber(substring(id, 13)))
+        elseif id == 'anc_scan' then
+            V.capture(); ctx.gear_rescan()
         elseif id == 'anc_faction' then
             V.capture(); ui.own_ancillaries = not ui.own_ancillaries
             ui.anc_slot, ui.overlay = 'all', nil
