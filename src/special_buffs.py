@@ -19,6 +19,19 @@ LINK = 'special_ability_to_special_ability_phase_junctions_tables'
 UNIT = 'unit_abilities_tables'
 SPECIAL = 'unit_special_abilities_tables'
 SOURCE_TABLES = {PHASE, STAT, ATTR, LINK, UNIT, SPECIAL, 'effects_tables'}
+# Only these stock records use the untranslated Greenskin battle cry in local_cn.
+WAAAGH_KEYS = {
+    'wh2_dlc15_army_abilities_waaagh',
+    'wh3_dlc26_unit_abilities_waaagh_in_combat',
+    'wh_main_character_abilities_waaagh',
+}
+SPOTTERS = 'wh3_cp1_unit_passive_spotters'
+RECOVERED_CN_KEYS = WAAAGH_KEYS | {SPOTTERS}
+HIDDEN_HELPERS = {
+    'wh2_dlc10_unit_passive_unbreakable_hidden',
+    'wh3_dlc20_quest_passive_daemonblade_mages',
+    *(f'wh3_main_hidden_dummy_ogre_pre_battle_meat_{i}' for i in range(1, 6)),
+}
 ATTRIBUTES = """invulnerable cannot_die unbreakable fatigue_immune immune_to_psychology
 invulnerable_to_effects_enemy ignore_imbue_contact_effects_enemy flanking_immune charge_defense
 charge_reflection can_block_missiles_360 causes_fear causes_terror devastating_flanker
@@ -188,7 +201,13 @@ def build_catalog(data, versions, loc, templates, occupied, files, skipped, filt
         phase_sources[phase].add(key)
         if item['target_self'] and key in native and native[key]['passive'] and native[key]['affect_self']:
             self_passives[phase].add(key)
-    for link in sorted(data[LINK], key=lambda r: (r['special_ability'], r['order'], r['phase'])):
+
+    def link_order(row):
+        # Append recovered skills to preserve existing catalog positions and numeric ability IDs.
+        key = row['special_ability']
+        return (mod_sources is None and use_cjk and key in RECOVERED_CN_KEYS, key, row['order'], row['phase'])
+
+    for link in sorted(data[LINK], key=link_order):
         key, phase = link['special_ability'], link['phase']
         if mod_sources is not None and key not in mod_sources:
             continue
@@ -201,15 +220,25 @@ def build_catalog(data, versions, loc, templates, occupied, files, skipped, filt
                 continue
             if key not in skills or key not in native or phase in invalid:
                 raise ValueError('无效技能或属性值')
-            title = clean('unit_abilities_onscreen_name_' + key)
-            if mod_sources is None and (not title or (use_cjk and not re.search('[一-鿿]', title))):
-                reject((key, phase), '无法识别技能名称')
-                continue
             raw = phases[phase]
             if not all(math.isfinite(raw[k]) for k in ('hp_change_frequency','heal_amount')):
                 raise ValueError('治疗数值异常')
             if raw['heal_amount'] > 0 and raw['hp_change_frequency'] <= 0:
                 raise ValueError('治疗间隔异常')
+            for rows, field in ((stats[phase], 'stat'), (attrs[phase], 'attribute')):
+                if len(rows) != len({r[field] for r in rows}):
+                    raise ValueError('同一阶段的属性重复')
+            if mod_sources is None and key in HIDDEN_HELPERS and phase == key and skills[key]['is_hidden_in_ui']:
+                filtered.add((key, phase))
+                continue
+            title = clean('unit_abilities_onscreen_name_' + key)
+            if mod_sources is None:
+                if use_cjk and key == SPOTTERS and title in ('', 'Spotters'):
+                    title = '观察员（Spotters）'
+                battle_cry = key in WAAAGH_KEYS and title in ('Waaagh！', 'Waaagh!')
+                if not title or (use_cjk and not battle_cry and not re.search('[一-鿿]', title)):
+                    reject((key, phase), '无法识别技能名称')
+                    continue
             heal = raw['heal_amount'] if raw['hp_change_frequency'] > 0 and raw['heal_amount'] > 0 else 0
             hints = []
             if heal:
@@ -278,9 +307,6 @@ def build_catalog(data, versions, loc, templates, occupied, files, skipped, filt
                 pending[table].append(row)
             pending[STAT].extend(dict(r, phase=ability) for r in stats[phase])
             pending[ATTR].extend(dict(r, phase=ability) for r in attrs[phase])
-            for table, field in ((STAT, 'stat'), (ATTR, 'attribute')):
-                if len(pending[table]) != len({r[field] for r in pending[table]}):
-                    raise ValueError('同一阶段的属性重复')
             for table, rows in pending.items():
                 if rows:
                     encode(table, versions[table], rows)

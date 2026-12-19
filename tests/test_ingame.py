@@ -3724,6 +3724,63 @@ class InGameTests(unittest.TestCase):
             self.assertFalse(row['target_friends'] or row['target_enemies'] or row['effect_range'])
         self.assertEqual(len(abilities),len({r['unique_id'] for r in rows('unit_special_abilities_tables')}))
 
+    def test_buff_stock_battle_cries_and_spotters_search_and_selection(self):
+        import special_buffs as b
+        if game_version(GAME) != '9.0.6' or b.localisation_path(GAME).name != 'local_cn.pack':
+            self.skipTest('9.0.6 简中原版数据')
+        defs = {d.key: (i, d) for i, d in self.api.strategic.buffs.items()}
+        self.assertTrue(b.HIDDEN_HELPERS.isdisjoint(defs))
+        army = defs['wh2_dlc15_army_abilities_waaagh'][1]
+        character = defs['wh_main_character_abilities_waaagh'][1]
+        self.assertEqual(army.label, 'Waaagh！')
+        self.assertEqual(character.label, 'Waaagh！ · 2')
+        self.assertIn('wh3_dlc26_unit_abilities_waaagh_in_combat', army.native_single.values())
+        self.assertIn('p_e306c5cdcb54', army.aliases.values())
+        self.assertIn('近战攻击+24', army.hint)
+        self.assertIn('移动速度+25%', character.hint)
+        index, spot = defs[b.SPOTTERS]
+        self.assertEqual(spot.label, '观察员（Spotters）')
+        self.assertEqual(spot.tags, '远程')
+        self.assertEqual(set(spot.hint.split('、')), {'基础远程杀伤+20%', '破甲远程杀伤+20%'})
+        self.api.click('open')
+        self.api.click('tab_特殊Buff')
+        for query in ('观察员', 'spotters'):
+            self.g.widgets.wh3pt_search.text = query
+            self.api.click('search_go')
+            self.assertIn(spot.label, self.g.widgets[f'wh3pt_buff_name_{index}'].text)
+        buffs = self.api.buffs()
+        buffs.apply(self.lua.table_from({army.aliases[1]: True, character.id: True, spot.id: True}))
+        self.assertEqual(buffs.count(), 3)
+        self.assertTrue(all(buffs.has(d) for d in (army, character, spot)))
+
+    def test_buff_name_exceptions_do_not_mask_invalid_rows(self):
+        import special_buffs as b
+        from unittest.mock import patch
+        original = b.build_catalog
+        hidden = 'wh2_dlc10_unit_passive_unbreakable_hidden'
+        visible = 'wh3_main_hidden_dummy_ogre_pre_battle_meat_1'
+        army = 'wh2_dlc15_army_abilities_waaagh'
+        unrelated = 'wh_main_unit_passive_regeneration'
+        def corrupt(data, versions, loc, templates, occupied, files, skipped, filtered, use_cjk):
+            next(r for r in data[b.PHASE] if r['id'] == hidden)['heal_amount'] = float('nan')
+            next(r for r in data[b.UNIT] if r['key'] == visible)['is_hidden_in_ui'] = False
+            labels = dict(loc)
+            for key, title in ((army, 'PLACEHOLDER'), (unrelated, 'Waaagh！'), (visible, ''),
+                               (b.SPOTTERS, '官方新译名')):
+                labels['unit_abilities_onscreen_name_' + key] = title
+            result = original(data, versions, labels, templates, occupied, files, skipped, filtered, True)
+            self.assertIn('治疗数值异常', skipped[hidden, hidden])
+            for key in (visible, army, unrelated):
+                self.assertIn('无法识别技能名称', skipped[key, key])
+            self.assertEqual(next(d['label'] for d in result if d['key'] == b.SPOTTERS), '官方新译名')
+            return result
+        if game_version(GAME) != '9.0.6' or b.localisation_path(GAME).name != 'local_cn.pack':
+            self.skipTest('9.0.6 简中原版数据')
+        with patch.object(b, 'build_catalog', corrupt):
+            _, report = build_ingame()
+        self.assertTrue(report['buff_scan']['enabled'])
+        self.assertGreaterEqual(report['buff_scan']['skipped'], 4)
+
     def test_buff_aliases_include_all_native_variants_and_preserve_ids(self):
         defs = list(self.api.strategic.buffs.values())
         hunger = next(r for r in defs if r.label=='饥渴')
