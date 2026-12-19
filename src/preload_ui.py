@@ -357,7 +357,7 @@ class Manager:
             else:
                 state = '清单和内容匹配' if review.matches else f'需刷新，精英新增 {len(review.added)} 个，减少 {len(review.removed)} 个'
             if not review.uncertain:
-                state += '，已勾选' if preview.inputs.enabled else '，未勾选'
+                state += '，预加载包已勾选' if preview.inputs.enabled else '，请在同一方案勾选 wh3pt_mod_elites.pack'
         elif preview.inputs.enabled:
             state = '独立包已勾选但文件缺失'
         elif preview.payload:
@@ -381,7 +381,7 @@ class Manager:
                               fg=THEME['red'] if review.at_risk or preview.warnings or selection.omitted else THEME['muted'])
         action = '刷新预加载包' if self.previous else '生成预加载包'
         if preview.scan and preview.scan.used:
-            action = '补全并刷新预加载包'
+            action = '补全并刷新预加载包' if self.previous else '补全并生成预加载包'
         self.save_btn.set_text('已匹配' if review.matches else action)
         self.render()
 

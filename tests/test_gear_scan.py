@@ -1,5 +1,6 @@
 """Exercise campaign export, source binding and deterministic save/restore without a live campaign."""
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -60,6 +61,27 @@ def campaign(stamp, fallback=False):
 
 
 class CensusTests(unittest.TestCase):
+    def test_no_preload_pack_supports_auto_and_manual_scan(self):
+        g = campaign(None)
+        self.assertTrue(g.model.gear_scanning)
+        g.flush()
+        g.flush()
+        text = g.written_files[gs.FILE]
+        self.assertTrue(text.startswith('WH3PT-GEAR-2\t9.0.6\tcampaign\n'))
+        self.assertNotIn('wh3pt_mod_', text)
+        self.assertTrue(text.endswith('END\t66\n'))
+        g.scan.request(True)
+        g.flush()
+        g.flush()
+        self.assertIn('已扫描 66', g.result)
+        g.model.gear_incompatible = True
+        g.scan.request(True)
+        self.assertEqual(len(g.queue), 0)
+        g.model.gear_incompatible = False
+        g.multiplayer = True
+        g.scan.request(True)
+        self.assertEqual(len(g.queue), 0)
+
     def test_override_replaces_one_row_and_reverts_after_unload(self):
         lua = LuaRuntime(unpack_returned_tuples=True)
         g = lua.globals()
@@ -144,6 +166,41 @@ class SupplementTests(unittest.TestCase):
             r'text\db\gear.loc':encode_loc([(mx.NAME+'ordinary','原有神器',False)])}
         (self.game/'data/gear.pack').write_bytes(write_pack(self.files,3))
         self.modules=ep.Modules(False,True,False)
+
+    def test_first_campaign_supplements_only_verified_enabled_rows(self):
+        g = campaign(None)
+        g.flush()
+        g.flush()
+        snapshot = self.game / gs.FILE
+        text = g.written_files[gs.FILE]
+        snapshot.write_bytes(text.encode())
+        review = store.review(self.game, self.ca, modules=self.modules)
+        self.assertTrue(review.can_save, review.error)
+        preview = review.preview
+        self.assertTrue(preview.scan.independent)
+        self.assertFalse(preview.previous)
+        self.assertEqual(set(preview.scan.used), {'unnamed', 'low_score', BASE})
+        self.assertNotIn('unrelated', str(preview.scan.unresolved))
+        self.assertEqual({row['id'] for row in preview.gear}, {'ordinary', 'unnamed', 'low_score', BASE})
+        for invalid in [text.replace('campaign', 'invalid'), text.replace('9.0.6', '9.0.7'),
+                        text[:-4], text.replace('seed_2\t', 'seed_1\t')]:
+            snapshot.write_bytes(invalid.encode())
+            scan = gs.Scan(preview.inputs.gear_signature)
+            scan.read(self.game, ep.GAME_VERSION, None, selection=preview.inputs.selection)
+            self.assertFalse(scan.live)
+        snapshot.write_bytes(text.encode())
+        os.utime(snapshot, (100, 100))
+        stale = store.review(self.game, self.ca, modules=self.modules).preview
+        self.assertIn('忽略', stale.scan.status)
+        self.assertFalse(stale.scan.used)
+        snapshot.write_bytes(text.encode())
+        path = store.save(self.game, preview, self.ca)
+        self.assertTrue(path.exists())
+        (self.game/'used_mods.txt').write_text(base_order := test_elite_preload.ENABLE+'mod "gear.pack";')
+        store.check_launch(self.game, self.ca)
+        self.assertTrue(store.review(self.game, self.ca).matches)
+        (self.game/'used_mods.txt').write_text(base_order.replace('gear.pack','support.pack'))
+        self.assertFalse(store.review(self.game, self.ca).preview.gear)
 
     def test_export_preview_refresh_recheck_restore_and_stale_mod(self):
         first=store.review(self.game,self.ca,modules=self.modules).preview

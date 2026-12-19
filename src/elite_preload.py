@@ -553,7 +553,7 @@ def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, r
     if modules.gear and (replay is None or 'gear_scan' in replay):
         scan = gear_scan.Scan(inputs.gear_signature)
         if replay is None:
-            scan.read(game, GAME_VERSION, installed, inputs.signature)
+            scan.read(game, GAME_VERSION, installed, inputs.signature, selection=inputs.selection)
         elif replay['signature'] == inputs.signature:
             scan.saved = replay['gear_scan']
     if modules.extras:
