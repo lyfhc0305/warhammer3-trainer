@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -12,9 +13,47 @@ from pack_io import read_pack, write_pack
 import trainer_core as core
 from tools.extract_schema import extract
 from tools import release_info
+from tools.sync_installer import sha256, sync_installer
 
 
 class ReleaseArchiveTests(unittest.TestCase):
+    def test_sync_only_verified_installers_preserves_older_and_same_version_builds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dist = Path(temp) / 'dist'
+            release = dist / 'releases' / 'v2.10.0-game-9.0.6'
+            release.mkdir(parents=True)
+            name = '战锤3内置修改器安装器 v2.10.0（游戏 9.0.6）.exe'
+            source, target = release / name, dist / name
+            old = dist / name.replace('2.10.0', '2.9.0')
+            other = dist / name.replace('9.0.6', '9.0.5')
+            tool = dist / '诊断工具.exe'
+            for p in (old, other, tool, target):
+                p.write_bytes(b'previous')
+            source.write_bytes(b'verified')
+            info = dict(version='2.10.0', game_version='9.0.6', exe_sha256=sha256(source))
+            (release / 'build-info.json').write_text(json.dumps(info), encoding='utf8')
+            source.write_bytes(b'corrupt')
+            with self.assertRaises(ValueError):
+                sync_installer(release)
+            self.assertEqual(target.read_bytes(), b'previous')
+            self.assertTrue(old.exists())
+            source.write_bytes(b'verified')
+            sync_installer(release)
+            sync_installer(release)
+            self.assertEqual(target.read_bytes(), b'verified')
+            self.assertFalse(old.exists())
+            self.assertEqual(other.read_bytes(), b'previous')
+            self.assertEqual(tool.read_bytes(), b'previous')
+            backups = list(release.parent.glob('previous-*'))
+            self.assertEqual(len(backups), 1)
+            for p in (old, target):
+                self.assertEqual((backups[0] / p.name).read_bytes(), b'previous')
+            newer = dist / name.replace('2.10.0', '2.11.0')
+            target.rename(newer)
+            sync_installer(release)
+            self.assertFalse(target.exists())
+            self.assertEqual(newer.read_bytes(), b'verified')
+
     def test_only_listed_references_ship_from_a_source_archive(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

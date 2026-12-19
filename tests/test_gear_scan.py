@@ -18,10 +18,11 @@ from shop_addon import encode_loc, decode_loc
 BASE = 'wh2_dlc09_anc_armour_armour_skull_cap_of_the_moon'
 
 
-def campaign(stamp, fallback=False):
+def campaign(stamp, fallback=False, *, snapshot=None):
     lua = LuaRuntime(unpack_returned_tuples=True)
     g = lua.globals()
     g.stamp, g.base, g.fallback = stamp, BASE, fallback
+    g.snapshot = snapshot
     lua.execute((SRC.parent / 'tests/runtime_mock.lua').read_text('utf8'))
     lua.execute((SRC / 'ingame/gear_scan.lua').read_text('utf8') + """
     common={get_localised_string=function(k) if k=='wh3pt_gear_source' then return stamp end end}
@@ -54,8 +55,15 @@ def campaign(stamp, fallback=False):
     model={}
     scan=create_gear_scan({model=model,game='9.0.6',seed='seed_1',
         callback=function(fn,d) cm:callback(fn,d) end,message=function(s) result=s end,refresh=function() end})
+    local orig_open = io.open
+    io.open = function(name, how)
+        if snapshot and name == 'wh3pt_gear_scan.txt' and how == 'rb' then
+            return {read = function(_, n) return string.sub_lua(snapshot, 1, n) end, close = function() end}
+        end
+        return orig_open(name, how)
+    end
     scan.request(false)
-    scan.request(true)
+    if not snapshot then scan.request(true) end
     """)
     return g
 
@@ -84,31 +92,41 @@ class CensusTests(unittest.TestCase):
 
     def test_auto_scan_skips_when_matching_signed_snapshot_exists(self):
         stamp = 'a' * 64
-        lua = LuaRuntime(unpack_returned_tuples=True)
-        g = lua.globals()
-        g.stamp = stamp
-        lua.execute((SRC.parent / 'tests/runtime_mock.lua').read_text('utf8'))
-        lua.execute((SRC / 'ingame/gear_scan.lua').read_text('utf8') + """
-            common = {get_localised_string = function(k) if k == 'wh3pt_gear_source' then return stamp end end}
-            local orig_open = io.open
-            io.open = function(name, how)
-                if name == 'wh3pt_gear_scan.txt' and how == 'rb' then
-                    return {read = function() return 'WH3PT-GEAR-1\\t9.0.6\\t' .. stamp .. '\\n' end, close = function() end}
-                end
-                return orig_open(name, how)
-            end
-            cco = function() error('must not query CCO on skipped auto-scan') end
-            model = {}
-            scan = create_gear_scan({model = model, game = '9.0.6', seed = 'seed_1',
-                callback = function(fn, d) cm:callback(fn, d) end, message = function(s) result = s end, refresh = function() end})
-            scan.request(false)
-        """)
-        self.assertEqual(len(g.queue), 0)
-        self.assertFalse(g.model.gear_scanning)
-        self.assertIn('已扫描', g.model.gear_scan_status)
-        g.scan.request(True)
-        self.assertEqual(len(g.queue), 1)
-        self.assertTrue(g.model.gear_scanning)
+        origin = campaign(stamp)
+        origin.flush(); origin.flush()
+        for newline in ('\n', '\r\n'):
+            payload = origin.written_files[gs.FILE].replace('\n', newline)
+            g = campaign(stamp, snapshot=payload)
+            self.assertEqual(len(g.queue), 0)
+            self.assertFalse(g.model.gear_scanning)
+            self.assertIn('已扫描', g.model.gear_scan_status)
+            g.scan.request(True)
+            self.assertEqual(len(g.queue), 1)
+            self.assertTrue(g.model.gear_scanning)
+
+    def test_auto_scan_replaces_incomplete_or_invalid_snapshot_for_desktop(self):
+        stamp = 'a' * 64
+        header = f'WH3PT-GEAR-1\t9.0.6\t{stamp}\n'
+        row = 'seed_1\t测试\tcommon\t40\tweapon\t\t\t\t\n'
+        valid = header + row + 'END\t1\n'
+        cases = {
+            'header only': header, 'missing footer': header + row, 'partial row': header + row[:10],
+            'missing newline': valid[:-1], 'wrong count': valid.replace('END\t1', 'END\t2'),
+            'empty': header + 'END\t0\n', 'trailing data': valid + row,
+            'duplicate': header + row * 2 + 'END\t2\n', 'columns': valid.replace('weapon\t', ''),
+            'invalid score': valid.replace('40', '4.1'), 'other game': valid.replace('9.0.6', '9.0.7'),
+            'other profile': valid.replace(stamp, 'b' * 64), 'reserved': valid.replace('seed_1', 'wh3pt_x'),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, snapshot in cases.items():
+                with self.subTest(name=name):
+                    g = campaign(stamp, snapshot=snapshot)
+                    self.assertTrue(g.model.gear_scanning)
+                    g.flush(); g.flush()
+                    (Path(tmp) / gs.FILE).write_bytes(g.written_files[gs.FILE].encode())
+                    scan = gs.Scan(stamp)
+                    scan.read(Path(tmp), '9.0.6', None)
+                    self.assertEqual(len(scan.live), 66)
 
     def test_override_replaces_one_row_and_reverts_after_unload(self):
         lua = LuaRuntime(unpack_returned_tuples=True)
