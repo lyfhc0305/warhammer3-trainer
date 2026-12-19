@@ -44,6 +44,8 @@ local function load_mod_catalog(kind, catalog)
                 assert(v[2]:match('^wh3pt_mod_anc_[0-9a-f]+$') and #v[2]==34 and not v[1]:match('^wh3pt_'),'装备键无效')
                 d.native_key,d.slot,d.slot_label,d.slot_order=v[2],key(v[5]),v[6],assert(tonumber(v[7]))
                 d.rarity,d.rarity_label,d.rarity_short,d.rarity_rank=key(v[8]),v[9],v[10],assert(tonumber(v[11]))
+                -- Older preload catalogs ranked crafted gear below legendary.
+                if d.rarity=='crafted' then d.rarity_label,d.rarity_short,d.rarity_rank='锻造金装','金装',4 end
                 d.icon,d.frame,d.faction_set=icon(v[12]),icon(v[13]),v[14]
                 d.details='Mod · '..d.mod..'\n'..v[15]
             else
@@ -59,7 +61,12 @@ local function load_mod_catalog(kind, catalog)
             seen[d.id],rows[i]=true,d
         end
         for _,d in ipairs(rows) do catalog[#catalog+1]=d end
+        return n
     end
-    local ok,err=pcall(parse)
-    if not ok then (ModLog or out)('[WH3PT] Mod '..kind..' 预加载失败 '..tostring(err)) end
+    local ok,result=pcall(parse)
+    if not ok then
+        (ModLog or out)('[WH3PT] Mod '..kind..' 预加载失败 '..tostring(result))
+        return false
+    end
+    return result
 end

@@ -101,6 +101,43 @@ class ExtrasTests(unittest.TestCase):
         (game / 'data/extra.pack').write_bytes(fixture())
         return game
 
+    def test_cross_pack_references_and_negative_only_phase(self):
+        game = self.mixed()
+        data = game / 'data'
+        files = read_pack_bytes(fixture())
+        loc = r'text\db\fixture.loc'
+        files[loc] = encode_loc([
+            (mx.NAME + 'fixture_sword', '{{tr:unit_abilities_onscreen_name_fixture_skill}}', False),
+            ('unit_abilities_onscreen_name_fixture_skill', '{{tr:short}}', False),
+            ('ancillaries_colour_text_fixture_sword', '来自{{tr:any_custom_key}}', False)])
+        (data / 'extra.pack').write_bytes(write_pack(files, 3))
+        support = read_pack_bytes((data / 'support.pack').read_bytes())
+        support[loc] = encode_loc([
+            ('land_units_onscreen_name_' + test_elite_preload.MODEL, '{{tr:any_custom_key}}', False),
+            ('ui_text_replacements_localised_text_short', '{{tr:any_custom_key}}之力', False),
+            ('any_custom_key', '天外', False)])
+        (data / 'support.pack').write_bytes(write_pack(support, 3))
+        all_on = ep.generate(game, self.ca, modules=ep.Modules(True, True, True))
+        self.assertTrue(any(r['label'] == '天外' for r in all_on.units))
+        self.assertEqual(all_on.gear[0]['label'], '天外之力')
+        self.assertEqual(all_on.buffs[0]['label'], '天外之力')
+        self.assertIn('来自天外', all_on.gear[0]['details'])
+        self.assertNotIn('{{', str(decode_loc(read_pack_bytes(all_on.payload)[mx.LOC])))
+        self.assertEqual(all_on.gear, ep.generate(game, self.ca, modules=ep.Modules(False, True)).gear)
+        only_buff = ep.Modules(False, False, True)
+        self.assertEqual(all_on.buffs, ep.generate(game, self.ca, modules=only_buff).buffs)
+        files.pop(loc)
+        (data / 'extra.pack').write_bytes(write_pack(files, 3))
+        missing = ep.generate(game, self.ca, modules=only_buff)
+        self.assertIn('无法识别技能名称', ' '.join(missing.skipped))
+        name = f'db\\{sb.STAT}\\fixture'
+        v, stats = decode(sb.STAT, files[name])
+        files[name] = encode(sb.STAT, v, [r for r in stats if r['value'] < 0])
+        (data / 'extra.pack').write_bytes(write_pack(files, 3))
+        negative = ep.generate(game, self.ca, modules=only_buff)
+        self.assertFalse(negative.buffs or negative.skipped or negative.payload)
+        self.assertIn('无可复制的正向增益', ' '.join(negative.notes))
+
     def test_first_preview_defaults_and_saved_choices(self):
         import json
         game = self.mixed()
@@ -257,6 +294,102 @@ class ExtrasTests(unittest.TestCase):
         files[r'db\main_units_tables\fixture'] = b'bad'
         (game / 'data/extra.pack').write_bytes(write_pack(files, 3))
         self.assertTrue(ep.generate(game, self.ca, modules=ep.Modules(False, True)).gear)
+
+    def test_preload_mod_rarity_groups_and_ui(self):
+        # Two independent packs, neither known to the generator. The first
+        # supplies intervals and labels, the second supplies equipment.
+        game = self.mixed()
+        table = 'ancillary_uniqueness_groupings_tables'
+        def group(key, lo, hi, state):
+            return dict(group_key=key, uniqueness_min=lo, uniqueness_max=hi, ui_state=state)
+        def db(t, rows):
+            return encode(t, table_version(GAME, t), rows)
+        path = f'db\\{table}\\test'
+        groups = [group('override_rare', 125, 140, 'crafted'),
+                  group('wh_main_anc_group_crafted', 205, 206, 'gold'),
+                  group('new_tier', 333, 333, 'astral'), group('special', 0, 0, 'crafted')]
+        ids = [f'foreign_{n}' for n in range(24)]
+        scores = [125, 140, 205, 206, 0, 130] * 4 + [333, 199, 200, 42, 147, 125, 125]
+        keys = ids + ['custom', 'old_range', 'purple', 'ordinary', 'rare', 'unnamed', 'no_effect']
+        loc = [('ancillaries_onscreen_name_' + k, '模拟装备' + k, False) for k in keys if k != 'unnamed']
+        loc[0] = (loc[0][0], '{{tr:test_name}}', False)
+        loc.append(('ui_text_replacements_localised_text_test_name', '天外护符', False))
+        (game / 'data/support.pack').write_bytes(write_pack({
+            path: db(table, groups), r'text\db\names.loc': encode_loc(loc)}, 3))
+        effects = 'ancillary_to_effects_tables'
+        files = {
+            path: db(table, [group('override_rare', 125, 140, 'legendary')]),
+            f'db\\{mx.ANC}\\foreign': db(mx.ANC, [
+                dict(key=k, type='wh_main_anc_weapon', category='weapon', uniqueness_score=s,
+                     faction_set='all') for k, s in zip(keys, scores)]),
+            f'db\\{effects}\\foreign': db(effects, [
+                dict(ancillary=k, effect='wh_main_effect_character_stat_magic_resistance',
+                     effect_scope='character_to_character_own', value=11)
+                for k in keys if k != 'no_effect']),
+        }
+        (game / 'data/extra.pack').write_bytes(write_pack(files, 3))
+        modules = ep.Modules(False, True, False)
+        scan = ep.generate(game, self.ca, modules=modules)
+        by_id = {r['id']: r for r in scan.gear}
+        self.assertEqual({k for k, r in by_id.items() if r['rarity']=='crafted'}, set(ids))
+        self.assertEqual(by_id[ids[0]]['label'], '天外护符')
+        self.assertEqual(by_id['custom']['rarity'], 'custom')
+        self.assertEqual(by_id['old_range']['rarity'], 'custom')
+        self.assertEqual(by_id['purple']['rarity'], 'legendary')
+        self.assertEqual(by_id['rare']['rarity'], 'rare')
+        for k in ('ordinary', 'unnamed', 'no_effect'):
+            self.assertNotIn(k, by_id)
+            self.assertIn(k, ' '.join(scan.skipped))
+        addon = game / 'data' / ep.NAME
+        addon.write_bytes(scan.payload)
+        self.assertEqual(ep.inspect_pack(addon)['extras'], dict(gear=28, buffs=0))
+        payload = read_pack_bytes(scan.payload)
+        self.assertNotIn(path, payload)
+        rows = decode(mx.ANC, payload[f'db\\{mx.ANC}\\wh3pt_mod_extras'])[1]
+        self.assertEqual({r['key']: r['uniqueness_score'] for r in rows},
+                         {r['native_key']: r['score'] for r in scan.gear})
+        (game / 'used_mods.txt').write_text('mod "extra.pack"; mod "support.pack";')
+        other = ep.generate(game, self.ca, modules=modules)
+        changed = {r['id']: r for r in other.gear}
+        self.assertEqual(changed[ids[0]]['rarity'], 'legendary')
+        self.assertEqual(changed[ids[0]]['native_key'], by_id[ids[0]]['native_key'])
+        self.assertNotEqual(scan.content, other.content)
+
+        c = test_ingame.InGameTests()
+        c.files = read_pack_bytes(build_ingame()[0])
+        c.setUp()
+        self.addCleanup(c.tearDown)
+        g, a = c.g, c.api
+        ng = len(a.strategic.ancillaries)
+        g.modloc = c.lua.table_from({k:v for k,v,_ in decode_loc(payload[mx.LOC])})
+        c.lua.execute("function common.get_localised_string(key) return modloc[key] or '' end")
+        g.first_tick()
+        a.click('open')
+        a.click('tab_神器')
+        self.assertIn('28 件', g.widgets.wh3pt_title.text, list(g.logs.values())[:5])
+        a.click('anc_faction')
+        self.assertEqual(len(c.list_rows()), ng+28)
+        self.assertEqual(a.strategic.ancillaries[ng+1].rarity, 'crafted')
+        a.click('anc_rarity_custom')
+        self.assertEqual(len(c.list_rows()), 2)
+        a.click('anc_rarity_crafted')
+        a.click('search_open')
+        g.widgets.wh3pt_search.text = 'extra.pack'
+        a.click('search_go')
+        self.assertEqual(len(c.list_rows()), 24)
+        g.widgets.wh3pt_search.text = '天外护符'
+        a.click('search_go')
+        index = ng + 1 + [r['id'] for r in scan.gear].index(ids[0])
+        self.assertEqual(c.list_rows(), {'anc_' + str(index)})
+        a.click('anc_do_' + str(index))
+        g.flush()
+        self.assertEqual(g.ancillaries_owned[by_id[ids[0]]['native_key']], 1)
+        for values, msg in [({'wh3pt_mod_gear_manifest': 'broken'}, '目录异常'), ({}, '未预加载')]:
+            g.modloc = c.lua.table_from(values)
+            g.first_tick()
+            self.assertEqual(len(a.strategic.ancillaries), ng)
+            a.click('tab_神器')
+            self.assertIn(msg, g.widgets.wh3pt_title.text)
 
     def test_campaign_battle_and_missing_catalog(self):
         files = read_pack_bytes(build_ingame()[0])

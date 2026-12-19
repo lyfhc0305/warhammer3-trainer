@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import struct
 import faction_data
+from mod_text import ModText
 from database import SCHEMA, decode, encode, table_version
 from pack_io import read_pack
 
@@ -207,7 +208,7 @@ def strategic_catalog(game, mods=None, *, core_files=None):
     units.sort(key=lambda u: u['id'])
     if mods:
         # Keep vanilla ordering, eligibility and all unrelated faction features intact.
-        extra, _, _ = _regiments(mods.catalog_tables(tables), labels | mods.labels, images | mods.icons)
+        extra, _, _ = _regiments(mods.catalog_tables(tables), ModText(labels, mods.labels), images | mods.icons)
         for unit in sorted(extra, key=lambda u: u['id']):
             unit['mod'] = mods.sources[unit['id']]
             units.append(unit)

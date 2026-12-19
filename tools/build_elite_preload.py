@@ -41,6 +41,8 @@ def report(preview):
             lines.extend(['', '## ' + title, ''])
             for item in items:
                 lines.append('- ' + ' · '.join(cell(s) for s in (item['mod'], item['label'], item.get('key', item['id']))))
+    if preview.notes:
+        lines += ['', '## 自动适配与过滤', '', *['- ' + cell(row) for row in preview.notes]]
     if preview.skipped:
         lines += ['', '## 跳过记录', '', *['- ' + cell(row) for row in preview.skipped]]
     return '\n'.join(lines) + '\n'

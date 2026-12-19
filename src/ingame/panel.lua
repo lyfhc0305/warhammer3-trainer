@@ -1782,7 +1782,7 @@ local function start()
     faction_name = cm:get_local_faction_name(true)
     faction()
     elite.load_catalog()
-    load_mod_catalog('gear',STRATEGIC.ancillaries)
+    M.gear_count = load_mod_catalog('gear',STRATEGIC.ancillaries)
     load_mod_catalog('buff',STRATEGIC.buffs)
     extra.buffs = F.buffs({catalog=STRATEGIC.buffs, faction=faction, setting=setting, message=message})
     extra.faction = F.faction({data=STRATEGIC, model=M, faction=faction, setting=setting,

@@ -50,6 +50,9 @@ def describe(preview, search='', review=None):
     if preview.skipped:
         lines.append((f'本次跳过    {len(preview.skipped)} 项', 'warning'))
         lines.extend((s, 'row') for s in preview.skipped)
+    if preview.notes:
+        lines.append(('自动适配与过滤', 'heading'))
+        lines.extend((s, 'row') for s in preview.notes)
     if review and any(review.removed_extras):
         gear, buffs = review.removed_extras
         lines.append((f'本次将移除 {gear} 件装备、{buffs} 个 Buff，旧存档可能依赖这些记录。', 'warning'))
@@ -67,6 +70,8 @@ def describe(preview, search='', review=None):
     for category, entries in [('装备', preview.gear), ('Buff', preview.buffs)]:
         for item in entries:
             info = item.get('slot_label') or item.get('hint', '')
+            if category == '装备':
+                info = item.get('rarity_label', '') + ' · ' + info
             row = f"    {category}  {item['label']}    {info}    {item.get('key', item['id'])}"
             if search.casefold() in (item['mod'] + row).casefold():
                 groups[item['mod']].append(row)
@@ -281,7 +286,7 @@ class Manager:
         self.title.configure(text=f'合格 {len(preview.units)} 个    ·    山海池 {special} 个    ·    跳过 {len(preview.skipped)} 项')
         if preview.modules.extras:
             self.title.configure(text=f'精英 {len(preview.units)} · 装备 {len(preview.gear)} · Buff {len(preview.buffs)} · 跳过 {len(preview.skipped)}')
-        state = '未生成独立包，仍可用动态扫描'
+        state = '未生成独立包，装备需生成并勾选后生效' if preview.modules.gear else '未生成独立包，仍可用精英动态扫描'
         if self.previous:
             if not preview.payload:
                 state = '旧包已保留'
@@ -430,7 +435,7 @@ def smoke(report, game):
             raise ValueError('安装后检查结果未能复用')
         ready.win.destroy()
         result = dict(version=VERSION, api=preload.API, initial=vars(initial), modules=vars(preview.modules), steps=steps,
-                      units=len(preview.units), skipped=preview.skipped,
+                      units=len(preview.units), skipped=preview.skipped, notes=preview.notes,
                       warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs),
                       shanhai=special, ui_checked=True, review_reused=True, sources=len(preview.inputs.sources),
                       signature=preview.inputs.signature, sha256=sha(preview.payload))

@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 from database import decode, encode, table_version
+from mod_text import ModText
 from pack_io import read_pack
 from shop_addon import decode_loc, encode_loc
 from strategic_data import chinese_labels, native_image_paths
@@ -39,8 +40,9 @@ SLOTS = {
 
 RARITIES = {
     'legendary': ('传奇紫装', '传奇', 3),
-    'crafted': ('特殊锻造', '锻造', 2),
+    'crafted': ('锻造金装', '金装', 4),
     'rare': ('稀有蓝装', '稀有', 1),
+    'custom': ('自定义品质', '自定义', 0),
 }
 
 RARITY_FRAMES = {
@@ -104,13 +106,24 @@ def _slot_of(row):
     return ''
 
 
-def _rarity_of(row, groupings):
+def _rarity_of(row, groupings, *, mod_groups=None):
     score = row['uniqueness_score']
+    if mod_groups is not None:
+        # A Mod can assign its own score ranges, including zero. Never infer
+        # a tier from words in the name, the filename, or the source Mod.
+        for group in mod_groups:
+            if group['uniqueness_min'] <= score <= group['uniqueness_max']:
+                state = group['ui_state'].strip().lower()
+                if state in ('gold', 'golden'):
+                    return 'crafted'
+                return state if state in RARITIES or state in ('common', 'uncommon') else 'custom'
     if score <= 0:
         return ''
     for group in groupings:
         if group['uniqueness_min'] <= score <= group['uniqueness_max']:
             return group['ui_state']
+    if mod_groups is not None and not row['legendary_item']:
+        return 'custom'
     if row['legendary_item'] or score >= 180:
         return 'legendary'
     if score >= 130:
@@ -130,7 +143,9 @@ def ancillary_catalog(game):
     return catalog_from_tables(tables, chinese_labels(game), native_image_paths(game))
 
 
-def catalog_from_tables(tables, labels, images):
+def catalog_from_tables(tables, labels, images, *, mod_groups=None, rejected=None):
+    if mod_groups is not None and not isinstance(labels, ModText):
+        labels = ModText({}, labels)
     valid_effects = {r['effect'] for r in tables['effects_tables']}
     groupings = tables['ancillary_uniqueness_groupings_tables']
 
@@ -176,14 +191,22 @@ def catalog_from_tables(tables, labels, images):
         slot = _slot_of(row)
         if not slot:
             continue
-        rarity = _rarity_of(row, groupings)
+        rarity = _rarity_of(row, groupings, mod_groups=mod_groups)
         if rarity not in RARITIES:
+            if rejected is not None:
+                rejected[key] = f"未收录的品质 {rarity or row['uniqueness_score']}"
             continue
         label = labels.get('ancillaries_onscreen_name_' + key, '').strip()
+        if mod_groups is not None and ('{{' in label or '[[' in label):
+            label = _clean_text(label, labels)
         if not label or '{{' in label:
+            if rejected is not None:
+                rejected[key] = '缺少可用的装备名称'
             continue
         eff_rows = effects_by_anc.get(key, [])
         if not eff_rows and not row['provided_banner']:
+            if rejected is not None:
+                rejected[key] = '缺少可复制的装备效果'
             continue
         eligible[key] = (row, slot, rarity, label, eff_rows)
 

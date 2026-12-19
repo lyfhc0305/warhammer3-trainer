@@ -7,6 +7,7 @@ import re
 import struct
 
 from database import decode, encode
+from mod_text import ModText
 from pack_io import read_pack
 from strategic_data import chinese_labels, localisation_path
 from trainer_core import allocate_ability_id
@@ -119,15 +120,19 @@ def generate(game, templates, occupied, files, skipped=None, filtered=None):
 
 
 def build_catalog(data, versions, loc, templates, occupied, files, skipped, filtered, use_cjk, *, mod_sources=None):
+    if mod_sources is not None and not isinstance(loc, ModText):
+        loc = ModText({}, loc)
+
     def reject(key, reason):
         name = key if isinstance(key, str) else ' / '.join(dict.fromkeys(key))
         skipped[key] = f'{name[:110]}（{str(reason)[:60]}）'
 
     def clean(key):
         text = loc.get(key, '')
-        for _ in range(3):
-            text = re.sub(r'{{tr:([^}]+)}}', lambda m: loc.get(m[1]) or loc.get(
-                'ui_text_replacements_localised_text_' + m[1], ''), text)
+        if mod_sources is None:
+            for _ in range(3):
+                text = re.sub(r'{{tr:([^}]+)}}', lambda m: loc.get(m[1]) or loc.get(
+                    'ui_text_replacements_localised_text_' + m[1], ''), text)
         return re.sub(r'\[\[.*?\]\]', '', text).strip().replace('\\n', ' ')
 
     catalog, attributes = [], {}
@@ -197,7 +202,7 @@ def build_catalog(data, versions, loc, templates, occupied, files, skipped, filt
             if key not in skills or key not in native or phase in invalid:
                 raise ValueError('无效技能或属性值')
             title = clean('unit_abilities_onscreen_name_' + key)
-            if not title or (use_cjk and not re.search('[一-鿿]', title)):
+            if mod_sources is None and (not title or (use_cjk and not re.search('[一-鿿]', title))):
                 reject((key, phase), '无法识别技能名称')
                 continue
             raw = phases[phase]
@@ -220,6 +225,9 @@ def build_catalog(data, versions, loc, templates, occupied, files, skipped, filt
             signature = title, tuple(sorted(hints))
             if not hints:
                 filtered.add((key, phase))
+                continue
+            if not title:
+                reject((key, phase), '无法识别技能名称')
                 continue
             ident = ('m_' if mod_sources is not None else 'p_') + sha1(f'{key}#{phase}'.encode()).hexdigest()[:12]
             if signature in seen:

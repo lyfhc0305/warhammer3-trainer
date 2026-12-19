@@ -17,7 +17,7 @@ local function create_views(ctx)
         group = '总览', query = '', search_text = '', search_open = false, only_favourites = false,
         visible = false, collapsed = false, sheet = false, overlay = nil,
         strategic_sort = 'recruitment_cost', strategic_category = 'all', own_regiments = true,
-        anc_rarity = 'legendary', anc_slot = 'all', anc_sort = 'rarity', own_ancillaries = true,
+        anc_rarity = 'all', anc_slot = 'all', anc_sort = 'rarity', own_ancillaries = true,
         buff_page = 1, buff_group = '全部',
         home_resource_page = 1, armed = nil, undo = nil,
     }
@@ -829,9 +829,10 @@ local function create_views(ctx)
     }
     local ANC_RARITIES = {
         {id = 'all', label = '全部品质'},
+        {id = 'crafted', label = '锻造金装'},
         {id = 'legendary', label = '传奇紫装'},
-        {id = 'crafted', label = '特殊锻造'},
         {id = 'rare', label = '稀有蓝装'},
+        {id = 'custom', label = '自定义'},
     }
 
     function D.ancillaries()
@@ -848,13 +849,15 @@ local function create_views(ctx)
             button(parent, 'search_open', CX + CW - 50, 62, 44, 28, '搜索', 'chip')
         end
 
-        local matches_, slot_counts, total = {}, {}, 0
+        local matches_, slot_counts, total, custom = {}, {}, 0, false
         for index, def in ipairs(list_src) do
+            if def.rarity == 'custom' then custom = true end
             local usable = not ui.own_ancillaries or (anc and anc.can_faction_use(def, f))
             if usable and (ui.anc_rarity == 'all' or def.rarity == ui.anc_rarity) then
                 local name = def.label or def.id
                 if ui.query == '' or literal_find(name, ui.query, 1, true)
                     or literal_find(def.id, ui.query, 1, true)
+                    or literal_find(def.rarity_label or '', ui.query, 1, true)
                     or (def.details and literal_find(def.details, ui.query, 1, true)) then
                     total = total + 1
                     local slot_key = def.slot or 'weapon'
@@ -866,18 +869,24 @@ local function create_views(ctx)
             end
         end
 
-        if ui.anc_sort == 'slot' then
+        -- Mod rows are appended after the base catalog. Sort display rows only:
+        -- the click handler must still receive the original catalog index.
+        if ui.anc_sort == 'slot' or (M.gear_count or 0) > 0 then
             table.sort(matches_, function(a, b)
                 local ao, bo = a.def.slot_order or 99, b.def.slot_order or 99
-                if ao ~= bo then return ao < bo end
+                if ui.anc_sort == 'slot' and ao ~= bo then return ao < bo end
                 local ar, br = a.def.rarity_rank or 0, b.def.rarity_rank or 0
                 if ar ~= br then return ar > br end
-                return a.def.id < b.def.id
+                if ui.anc_sort == 'slot' then return a.def.id < b.def.id end
+                if (a.def.mod ~= nil) ~= (b.def.mod ~= nil) then return a.def.mod ~= nil end
+                return a.index < b.index
             end)
         end
 
-        local rw = (CW - 3 * 6) / 4
-        for i, rar in ipairs(ANC_RARITIES) do
+        local count = custom and #ANC_RARITIES or #ANC_RARITIES - 1
+        local rw = (CW - (count - 1) * 6) / count
+        for i = 1, count do
+            local rar = ANC_RARITIES[i]
             button(parent, 'anc_rarity_' .. rar.id, CX + (i - 1) * (rw + 6), 98, rw, 26,
                 rar.label, ui.anc_rarity == rar.id and 'chip_on' or 'chip')
         end
@@ -1128,7 +1137,19 @@ local function create_views(ctx)
             if tab_btn then refit(tab_btn, item.short or item.name, (not ui.collapsed and ui.group == item.name) and 'selected' or 'ghost') end
         end
         if ui.collapsed then return end
-        if title_ui then refit(title_ui, ui.sheet and (M.full_map_pending and '生效与待重试' or '正在生效') or PAGES[ui.group].title) end
+        if title_ui then
+            local title = PAGES[ui.group].title
+            if ui.sheet then
+                title = M.full_map_pending and '生效与待重试' or '正在生效'
+            elseif ui.group == '神器' then
+                local state = M.gear_count == false and '目录异常' or
+                    (M.gear_count == nil and '未预加载' or (tostring(M.gear_count) .. ' 件'))
+                title = '神器 · Mod 装备 ' .. state
+            end
+            refit(title_ui, title)
+            K.tooltip(title_ui, ui.group == '神器' and not ui.sheet and
+                'Mod 件数为本局加载总数，不受筛选影响。缺少装备时请退出游戏，勾选装备并刷新预加载包，在启动器启用独立包和原 Mod。' or '')
+        end
         if status_ui then
             local w = ui.undo and (CW - 16 - 70) or (CW - 16)
             K.set_size(status_ui, px(w), px(30))
@@ -1721,7 +1742,7 @@ local function create_views(ctx)
         ui.buff_page, ui.buff_group = 1, '全部'
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
-        ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'legendary', 'all', 'rarity'
+        ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'all', 'all', 'rarity'
         ui.strategic_category, ui.overlay, ui.sheet, ui.armed, ui.undo = 'all', nil, false, nil, nil
         strategic_inputs, strategic_draft, current_rows, search = {}, {}, {}, nil
         for index, def in ipairs(STRATEGIC.resources) do

@@ -9,6 +9,7 @@ import re
 import struct
 
 from database import decode, fields_of
+from mod_text import merge_labels
 from pack_io import read_pack
 from strategic_data import ROR_JUNCTION_FIELDS, SOURCE_TABLES, read_labels
 from trainer_core import PACK_NAME
@@ -242,9 +243,7 @@ class ModRegiments:
         for name, blob in files.items():
             try:
                 if name.lower().startswith('text\\'):
-                    for key, value in read_labels([blob], _TEXT).items():
-                        if value:
-                            self.labels.setdefault(key, re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', value))
+                    merge_labels(self.labels, read_labels([blob], None if cached is not None else _TEXT))
                     continue
                 table = name.lower().split('\\')[1]
                 version, rows = decode(table, blob)

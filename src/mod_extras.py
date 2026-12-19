@@ -1,12 +1,15 @@
 """Optional, data-only equipment and positive passives for the local preloader."""
 from collections import defaultdict
+from functools import lru_cache
 from math import isfinite
 import re
+import struct
 
 import ancillary_data as anc
 import elite_safety as safety
 import special_buffs as buffs
 from database import decode, fields_of
+from mod_text import ModText, merge_labels
 from pack_io import read_pack
 from shop_addon import decode_loc, encode_loc
 from strategic_data import chinese_labels, native_image_paths, read_labels
@@ -48,8 +51,7 @@ LOC = r'text\db\wh3pt_mod_extras.loc'
 ALLOWED = {f'db\\{t}\\wh3pt_mod_extras' for t in OUTPUT} | {LOC}
 MAX_ROWS = 4096
 KEY = re.compile(r'[A-Za-z0-9_.-]{1,220}')
-PREFIXES = ('ancillaries_', 'ancillary_sets_', 'effects_description_', 'unit_abilities_onscreen_name_',
-            'ui_text_replacements_localised_text_', 'unit_stat_localisations_onscreen_name_')
+NAME = 'ancillaries_onscreen_name_'
 
 
 def safe_text(value, limit=200):
@@ -66,7 +68,9 @@ def _record(row, equipment):
         fields = [row['id'], row['key'], row['label'], row['mod'], row['group'], row['tags'], row['hint']]
         for k in ('native_phases', 'native_single', 'native_multi', 'native_self', 'aliases'):
             fields.append(','.join(row.get(k, [])))
-    line = '|'.join(safe_text(field, 8192) for field in fields) + '|'
+    # A custom tier can have rank zero. Serializing 0 as an empty field
+    # invalidates the entire gear directory in the campaign reader.
+    line = '|'.join(safe_text(str(field) if field is not None else '', 8192) for field in fields) + '|'
     if len(line.encode()) > 16384:
         raise ValueError('装备或 Buff 目录行过长 ' + row['id'])
     return line
@@ -80,7 +84,7 @@ def _directory(kind, rows):
         (f'{prefix}_{token}_{i}', v, False) for i, v in enumerate(values, 1)]
 
 
-def _inputs(game, packs, modules, warnings):
+def _inputs(game, packs, modules, warnings, shared_labels=None):
     wanted = set()
     if modules.gear:
         wanted.update(GEAR_SOURCES)
@@ -103,9 +107,8 @@ def _inputs(game, packs, modules, warnings):
         for name, blob in files.items():
             parts = name.lower().split('\\')
             if parts[0] == 'text' and parts[-1].endswith('.loc'):
-                for k, v in read_labels([blob], PREFIXES).items():
-                    if v:
-                        labels.setdefault(k, v)
+                if shared_labels is None:
+                    merge_labels(labels, read_labels([blob]))
             elif len(parts) == 3 and parts[0] == 'db' and parts[1] in wanted:
                 table = parts[1]
                 version, rows = decode(table, blob)
@@ -127,7 +130,8 @@ def _inputs(game, packs, modules, warnings):
                     extra[table].append(row)
                     if len(keys) == 1:
                         origins[table][ident[0]] = path.name
-    return stock, extra, versions, origins, {**chinese_labels(game), **labels}, icons, reserved
+    text = ModText(chinese_labels(game), labels if shared_labels is None else shared_labels)
+    return stock, extra, versions, origins, text, icons, reserved
 
 
 def _new_keys(stock, origins, table, field='key'):
@@ -165,14 +169,99 @@ def _ability_errors(stock, extra, index, used):
     return errors
 
 
-def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index):
+@lru_cache(maxsize=1)
+def _english_names(path, mtime_ns, size):
+    return read_labels(read_pack(path, lambda n: n.endswith('.loc')).values(), (NAME,))
+
+
+def _recover_names(game, selected, stock, grants, labels, sources, notes):
+    """Borrow only a title from an unambiguous, mechanically identical stock item."""
+    missing = [r for r in selected if not labels.raw(NAME + r['key']).strip()]
+    if not missing:
+        return
+    originals = {r['key']: r for r in stock[ANC]}
+    def signatures(rows):
+        result = defaultdict(set)
+        for r in rows:
+            result[r['ancillary']].add((r['effect'], r['effect_scope'], r['value']))
+        return result
+    base = signatures(stock['ancillary_to_effects_tables'])
+    mod = signatures(grants)
+    english = None
+    for row in missing:
+        key = row['key']
+        if not mod[key] or row['provided_banner']:
+            continue
+        candidates = [key[i+1:] for i, ch in enumerate(key) if ch in '_.-']
+        matches = [k for k in candidates if k in originals and base[k] == mod[key]
+                   and all(row[f] == originals[k][f] for f in ('type', 'category', 'provided_banner'))]
+        if len(matches) != 1:
+            continue
+        original = matches[0]
+        title = labels.get(NAME + original)
+        if not title:
+            if english is None:
+                path = game / 'data/local_en.pack'
+                try:
+                    st = path.stat()
+                    english = _english_names(path, st.st_mtime_ns, st.st_size)
+                except (OSError, ValueError, struct.error):
+                    english = {}
+            title = english.get(NAME + original, '')
+        if title.strip() and '{{' not in title and title.strip().upper() != '[PH]':
+            labels.fallback[NAME + key] = title
+            notes.append(f'{sources[key]} / {key}  按同类型、同效果原版装备 {original} 补全名称「{safe_text(title)}」')
+
+
+def _empty_twins(selected, items, sources, labels, grants, abilities):
+    # Never copy effects between lookalikes. Only classify an empty row if its
+    # title references the very ability granted by a single accepted sibling.
+    enabled = defaultdict(set)
+    for row in abilities:
+        if row['bonus_value_id'] == 'enable':
+            enabled[row['effect']].add(row['unit_ability'])
+    by_id = {r['key']: r for r in selected}
+    def signature(key):
+        row = by_id[key]
+        return (sources[key], row['category'], row['type'], row['uniqueness_score'],
+                labels.raw('ancillaries_colour_text_' + key))
+    accepted = {item['id'] for item in items}
+    linked = defaultdict(set)
+    for row in grants:
+        key = row['ancillary']
+        if key in accepted and row['value'] > 0:
+            for skill in enabled.get(row['effect'], ()):
+                linked[signature(key), skill].add(key)
+    twins = {}
+    for key in by_id.keys() - accepted:
+        ref = re.fullmatch(r'\{\{tr:unit_abilities_onscreen_name_([^{}]+)\}\}', labels.raw(NAME + key))
+        if ref and labels.raw('ancillaries_colour_text_' + key):
+            matches = linked.get((signature(key), ref[1]), ())
+            if len(matches) == 1:
+                other = next(iter(matches))
+                if labels.get(NAME + key) == labels.get(NAME + other):
+                    twins[key] = other
+    return twins
+
+
+def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes):
     sources = _new_keys(stock, origins, ANC)
+    for row in extra[ANC]:
+        key = row['key']
+        if not KEY.fullmatch(key) and anc._slot_of(row):
+            label = safe_text(labels.get('ancillaries_onscreen_name_' + key))
+            skipped.append(f'{origins[ANC].get(key, "")} / {safe_text(key)}  {label}  装备编号格式不支持')
     if not sources:
         return [], {}
     data = {t: list(extra[t]) for t in anc.CATALOG_TABLES}
     for t in (EFFECT, 'banners_tables', 'effect_bundles_to_effects_junctions_tables'):
         data[t].extend(stock[t])
-    data['ancillary_uniqueness_groupings_tables'] = stock['ancillary_uniqueness_groupings_tables']
+    # _inputs already resolved duplicate Mod rows in launch order. An overridden
+    # group replaces its entire interval, including the part it no longer covers.
+    grouping = 'ancillary_uniqueness_groupings_tables'
+    mod_groups = data[grouping]
+    replaced = {r['group_key'] for r in mod_groups}
+    data[grouping] = [r for r in stock[grouping] if r['group_key'] not in replaced]
     effects = {r['effect'] for r in data[EFFECT]}
     types = {r['type'] for r in extra[TYPES] + stock[TYPES]}
     bundles = {r['key'] for r in stock[BUNDLES] + extra[BUNDLES]}
@@ -225,11 +314,22 @@ def _equipment(game, stock, extra, versions, origins, labels, icons, skipped, in
         if any(row.get(k) for k in ('avatar_skill', 'avatar_special_ability', 'provided_bodyguard_unit')):
             reason = '附属技能或卫队不支持独立发放'
         if reason:
-            skipped.append(f'{sources[key]} / {key}  {reason}')
+            label = safe_text(labels.get('ancillaries_onscreen_name_' + key))
+            skipped.append(f'{sources[key]} / {key}  {label}  {reason}')
             continue
         selected.append(row)
     data[ANC] = selected
-    items = anc.catalog_from_tables(data, labels, native_image_paths(game) | icons)
+    _recover_names(game, selected, stock, grants, labels, sources, notes)
+    rejected = {}
+    items = anc.catalog_from_tables(data, labels, native_image_paths(game) | icons,
+                                    mod_groups=mod_groups, rejected=rejected)
+    twins = _empty_twins(selected, items, sources, labels, grants, stock[GRANT] + extra[GRANT])
+    for key, reason in rejected.items():
+        label = safe_text(labels.get('ancillaries_onscreen_name_' + key))
+        if reason == '缺少可复制的装备效果' and key in twins:
+            notes.append(f'{sources[key]} / {key}  {label}  无独立效果，已收录同名且带对应技能的 {twins[key]}')
+            continue
+        skipped.append(f'{sources[key]} / {key}  {label}  {reason}')
     for item in items:
         item['native_key'] = 'wh3pt_mod_anc_' + sha(item['id'].encode())[:20]
         item['mod'] = sources[item['id']]
@@ -259,7 +359,7 @@ def _templates(versions):
     return {(t, versions[t]): [r] for t, r in rows.items()}
 
 
-def _passives(stock, extra, versions, origins, labels, skipped, reserved):
+def _passives(stock, extra, versions, origins, labels, skipped, reserved, notes):
     sources = _new_keys(stock, origins, buffs.UNIT)
     if not sources:
         return [], {}
@@ -283,23 +383,27 @@ def _passives(stock, extra, versions, origins, labels, skipped, reserved):
             skipped.append(row['id'] + '  Buff 数值超出范围')
     # Existing stages are known but not candidates for a second copy.
     data[buffs.PHASE].extend(dict(id=r['id'], effect_type='vanilla') for r in stock[buffs.PHASE])
-    files, rejected = {}, {}
+    files, rejected, filtered = {}, {}, set()
     items = buffs.build_catalog(data, versions, labels, _templates(versions), occupied, files,
-                                rejected, set(), False, mod_sources=sources)
+                                rejected, filtered, False, mod_sources=sources)
+    for key, phase in sorted(filtered):
+        if not labels.get('unit_abilities_onscreen_name_' + key):
+            notes.append(f'{sources[key]} / {key}  阶段 {phase} 无可复制的正向增益，已过滤')
     skipped.extend('Buff / ' + s for s in rejected.values())
     return items, files
 
 
-def generate(game, packs, skipped, modules, index):
+def generate(game, packs, skipped, modules, index, notes, shared_labels=None):
     if not any(n.lower().startswith(('db\\ancillaries_tables\\', 'db\\unit_abilities_tables\\'))
                for files, _, _ in packs.values() for n in files):
         return [], [], {}
-    stock, extra, versions, origins, labels, icons, reserved = _inputs(game, packs, modules, index.warnings)
+    stock, extra, versions, origins, labels, icons, reserved = _inputs(game, packs, modules, index.warnings,
+                                                                     shared_labels)
     gear, skills, files, battle = [], [], {}, {}
     if modules.gear:
-        gear, files = _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index)
+        gear, files = _equipment(game, stock, extra, versions, origins, labels, icons, skipped, index, notes)
     if modules.buffs:
-        skills, battle = _passives(stock, extra, versions, origins, labels, skipped, reserved)
+        skills, battle = _passives(stock, extra, versions, origins, labels, skipped, reserved, notes)
     if not gear and not skills:
         return [], [], {}
     if max(len(gear), len(skills)) > MAX_ROWS:

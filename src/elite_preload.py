@@ -124,6 +124,7 @@ class Preview:
     gear: tuple = ()
     buffs: tuple = ()
     modules: Modules = Modules()
+    notes: tuple = ()
 
 
 def selection_for(game, ca=None):
@@ -436,9 +437,10 @@ def generate(game, ca=None, previous='', *, modules=Modules()):
             _validate_rows(files, mods.sources, valid)
             files[LOC] = _catalog_loc(units)
             sources = mods.sources
-    gear, buffs = [], []
+    gear, buffs, notes = [], [], []
     if modules.extras:
-        gear, buffs, extension = mod_extras.generate(game, raw_packs, skipped, modules, index)
+        gear, buffs, extension = mod_extras.generate(game, raw_packs, skipped, modules, index,
+                                                    notes, mods.labels if modules.elites else None)
         files.update(extension)
     if files:
         meta = dict(api=API, version=VERSION, game=GAME_VERSION, signature=inputs.signature,
@@ -450,7 +452,7 @@ def generate(game, ca=None, previous='', *, modules=Modules()):
     if selection_for(game, ca).signature != inputs.selection.signature or database_digest(game) != inputs.database:
         raise ValueError('扫描期间清单或文件发生变化，请重新扫描')
     return Preview(game, inputs, units, skipped, payload, previous, content, tuple(index.warnings),
-                   tuple(gear), tuple(buffs), modules)
+                   tuple(gear), tuple(buffs), modules, tuple(notes))
 
 
 def inspect_pack(path):
