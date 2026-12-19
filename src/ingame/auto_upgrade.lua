@@ -277,7 +277,12 @@ local function create_auto_upgrade(env)
             and saved_reserve % 1 == 0) and saved_reserve or 0
     end
     core:remove_listener('wh3pt_auto_upgrade_turn')
-    core:add_listener('wh3pt_auto_upgrade_turn', 'FactionTurnStart', true, function(c)
+    core:add_listener('wh3pt_auto_upgrade_turn', 'FactionTurnStart', function(c)
+        if not enabled then return false end
+        local f = c:faction()
+        return f and (not f.is_null_interface or not f:is_null_interface())
+            and (not f.is_human or f:is_human())
+    end, function(c)
         env.guard(function()
             local f = c:faction()
             if enabled and f and (not f.is_human or f:is_human()) and f:name() == env.faction():name() then

@@ -62,12 +62,42 @@ local function create_manual_battle(env)
         end
         return false
     end
+    local function battle_involves_player()
+        if not cm or not cm.model or not cm.get_local_faction_name then return true end
+        local ok, involved = pcall(function()
+            local pb = cm:model():pending_battle()
+            if not pb or (pb.is_null_interface and pb:is_null_interface()) then return true end
+            local has_a = pb.has_attacker and pb:has_attacker()
+            local has_d = pb.has_defender and pb:has_defender()
+            if not has_a and not has_d then return true end
+            local local_name = cm:get_local_faction_name(true)
+            if has_a and pb:attacker():faction():name() == local_name then return true end
+            if has_d and pb:defender():faction():name() == local_name then return true end
+            if pb.secondary_attackers then
+                local list = pb:secondary_attackers()
+                for i = 0, list:num_items() - 1 do
+                    if list:item_at(i):faction():name() == local_name then return true end
+                end
+            end
+            if pb.secondary_defenders then
+                local list = pb:secondary_defenders()
+                for i = 0, list:num_items() - 1 do
+                    if list:item_at(i):faction():name() == local_name then return true end
+                end
+            end
+            return false
+        end)
+        return not ok or involved
+    end
     function api.begin(context)
         api.cleanup()
         -- Missing or unknown decision is a failure, never a manual-battle fallback.
         local autoresolved = context:is_autoresolved()
         assert(type(autoresolved) == 'boolean', '无法确认是否手动战斗')
-        if autoresolved then log('autoresolve: no combat modifiers'); return end
+        if autoresolved then
+            if battle_involves_player() then log('autoresolve: no combat modifiers') end
+            return
+        end
         dirty = true
         local ok, result = pcall(function()
             local f, count = env.faction(), 0
@@ -129,7 +159,7 @@ local function create_manual_battle(env)
         for _, event in ipairs({'BattleCompleted', 'BattleConflictFinished', 'PendingBattle'}) do
             local key = 'wh3pt_manual_' .. event
             core:remove_listener(key)
-            core:add_listener(key, event, true, function()
+            core:add_listener(key, event, function() return dirty end, function()
                 env.guard(function() if api.cleanup() then log(event .. ': cleared combat modifiers') end end)
             end, true)
         end

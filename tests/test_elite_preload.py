@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from lupa.lua51 import LuaError
-from tests import GAME, requires_game, test_elite_mods
+from tests import GAME, default_ingame_files, link_stock_db, requires_game, test_elite_mods
 from database import decode, encode
 import elite_preload as preload
 from pack_io import read_pack, write_pack
@@ -40,7 +40,7 @@ def setup(game):
     data = game / 'data'
     data.mkdir(parents=True)
     (game / 'Warhammer3.exe').touch()
-    shutil.copyfile(Path(GAME) / 'data/db.pack', data / 'db.pack')
+    link_stock_db(data / 'db.pack')
     (game / 'used_mods.txt').write_text(ORDER)
     (data / 'units.pack').write_bytes(write_pack({
         **db('main_units', 7, unit('storm-tank'), unit('sea-monster', is_renown=False),
@@ -484,8 +484,7 @@ class ElitePreloadTests(unittest.TestCase):
 class PreloadedCampaignTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from build_ingame import build_ingame, _unpack
-        cls.files = _unpack(build_ingame(GAME)[0])
+        cls.files = default_ingame_files()
         cls.prepare_catalog()
 
     @classmethod

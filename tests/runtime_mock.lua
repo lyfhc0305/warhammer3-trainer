@@ -12,8 +12,8 @@ end
 -- Files the scripts write land in memory, never in the working directory.
 written_files = {}
 io = {open = function(name, how)
-    if how == 'r' then return nil end
-    if how == 'w' or not written_files[name] then written_files[name] = '' end
+    if not how or how == 'r' or how == 'rb' then return nil end
+    if how == 'w' or how == 'wb' or not written_files[name] then written_files[name] = '' end
     return {write = function(_, text) written_files[name] = written_files[name] .. text end, close = function() end}
 end}
 widgets, queue, saved, bundles, logs, stale_ui_calls = {}, {}, {}, {}, {}, {}

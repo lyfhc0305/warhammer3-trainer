@@ -4,6 +4,124 @@ from pathlib import Path
 import struct
 
 
+_LZ4_BLOCK_LIMITS = {4: 65536, 5: 262144, 6: 1048576, 7: 4194304}
+
+
+def _decompress_lz4_frame(frame, expected):
+    n = len(frame)
+    if n < 11 or frame[:4] != b'\x04\x22\x4d\x18':
+        raise ValueError('LZ4 压缩条目损坏')
+    flg, bd = frame[4], frame[5]
+    if (flg >> 6) != 1 or (flg & 0x02) or (bd & 0x8F):
+        raise ValueError('LZ4 压缩条目损坏')
+    block_max = _LZ4_BLOCK_LIMITS.get((bd >> 4) & 0x07)
+    if block_max is None:
+        raise ValueError('LZ4 压缩条目损坏')
+    b_indep = bool(flg & 0x20)
+    b_checksum = bool(flg & 0x10)
+    c_size = bool(flg & 0x08)
+    c_checksum = bool(flg & 0x04)
+    if flg & 0x01:
+        raise ValueError('LZ4 压缩条目不支持外部字典')
+    pos = 6
+    if c_size:
+        if pos + 8 > n:
+            raise ValueError('LZ4 压缩条目损坏')
+        content_size = struct.unpack_from('<Q', frame, pos)[0]
+        pos += 8
+        if content_size != expected:
+            raise ValueError('解压长度不匹配')
+    if pos + 1 > n:
+        raise ValueError('LZ4 压缩条目损坏')
+    pos += 1  # header checksum
+    out = bytearray()
+    mv = memoryview(frame)
+    while True:
+        if pos + 4 > n:
+            raise ValueError('LZ4 压缩条目损坏')
+        header = struct.unpack_from('<I', frame, pos)[0]
+        pos += 4
+        if header == 0:
+            break
+        uncompressed = bool(header & 0x80000000)
+        size = header & 0x7FFFFFFF
+        if size > block_max or pos + size > n:
+            raise ValueError('LZ4 压缩条目损坏')
+        block_start = len(out)
+        if uncompressed:
+            if len(out) + size > expected:
+                raise ValueError('解压大小超出限制')
+            out.extend(mv[pos:pos + size])
+            pos += size
+        else:
+            end = pos + size
+            min_origin = block_start if b_indep else 0
+            while pos < end:
+                token = frame[pos]
+                pos += 1
+                lit_len = token >> 4
+                if lit_len == 15:
+                    while True:
+                        if pos >= end:
+                            raise ValueError('LZ4 压缩条目损坏')
+                        extra = frame[pos]
+                        pos += 1
+                        lit_len += extra
+                        if extra != 255:
+                            break
+                if pos + lit_len > end:
+                    raise ValueError('LZ4 压缩条目损坏')
+                if len(out) + lit_len > expected:
+                    raise ValueError('解压大小超出限制')
+                if lit_len:
+                    out.extend(mv[pos:pos + lit_len])
+                    pos += lit_len
+                if pos == end:
+                    break
+                if pos + 2 > end:
+                    raise ValueError('LZ4 压缩条目损坏')
+                offset = frame[pos] | (frame[pos + 1] << 8)
+                pos += 2
+                if offset == 0:
+                    raise ValueError('LZ4 压缩条目损坏')
+                match_len = (token & 0x0F) + 4
+                if (token & 0x0F) == 15:
+                    while True:
+                        if pos >= end:
+                            raise ValueError('LZ4 压缩条目损坏')
+                        extra = frame[pos]
+                        pos += 1
+                        match_len += extra
+                        if extra != 255:
+                            break
+                if len(out) + match_len > expected:
+                    raise ValueError('解压大小超出限制')
+                start = len(out) - offset
+                if start < min_origin:
+                    raise ValueError('LZ4 压缩条目损坏')
+                if offset >= match_len:
+                    out.extend(out[start:start + match_len])
+                else:
+                    chunk = bytes(out[start:])
+                    reps, rem = divmod(match_len, len(chunk))
+                    out.extend(chunk * reps)
+                    if rem:
+                        out.extend(chunk[:rem])
+            if len(out) - block_start > block_max:
+                raise ValueError('LZ4 压缩条目损坏')
+        if b_checksum:
+            if pos + 4 > n:
+                raise ValueError('LZ4 压缩条目损坏')
+            pos += 4
+    if c_checksum:
+        if pos + 4 > n:
+            raise ValueError('LZ4 压缩条目损坏')
+        pos += 4
+    if pos != n or len(out) != expected:
+        raise ValueError('解压长度不匹配')
+    return bytes(out)
+
+
 def _decompress(data, mod_scan, remaining):
     from compression import zstd
     if len(data) < 4:
@@ -11,7 +129,10 @@ def _decompress(data, mod_scan, remaining):
     expected = struct.unpack_from('<I', data)[0]
     if expected > 128000000 or (mod_scan and expected > remaining):
         raise ValueError('解压大小超出限制')
-    if mod_scan and data[4:8] != b'\x28\xb5\x2f\xfd':
+    magic = data[4:8]
+    if magic == b'\x04\x22\x4d\x18':
+        return _decompress_lz4_frame(data[4:], expected)
+    if mod_scan and magic != b'\x28\xb5\x2f\xfd':
         import lzma
         # CA stores the LZMA properties after the 32-bit size.
         # Some encoders emit an end marker, others require an explicit length.
@@ -155,12 +276,13 @@ def read_pack(path, select=lambda name: True, *, mod_scan=False, index_entry=Non
     # Cache parsed entries for large vanilla packs (e.g. db.pack) to avoid
     # 30+ redundant index parses and Zstd decompressions during a single build.
     if not mod_scan and index_entry is None and st.st_size >= 1_000_000 and p.name.casefold() == 'db.pack':
-        key = (str(p.resolve()).casefold(), st.st_size, st.st_mtime_ns)
+        identity = (st.st_dev, st.st_ino) if st.st_ino else str(p.resolve()).casefold()
+        key = (identity, st.st_size, st.st_mtime_ns)
         cached = _PACK_CACHE.get(key)
         if cached is None:
             with p.open('rb') as f:
                 cached = _read_pack_stream(f, st.st_size, path, lambda _: True, mod_scan=False)
-            if len(_PACK_CACHE) >= 2:
+            if len(_PACK_CACHE) >= 8:
                 _PACK_CACHE.clear()
             _PACK_CACHE[key] = cached
         return {name: data for name, data in cached.items() if select(name)}

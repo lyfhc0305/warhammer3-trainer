@@ -10,14 +10,14 @@ local function create_views(ctx)
     local literal_find = string.find_lua or string.find
     local CX, CW, ROW_W, RAIL_W, DESIGN_W, FRAME_INSET = K.CX, K.CW, K.ROW_W, K.RAIL_W, K.DESIGN_W, K.FRAME_INSET
     local PAGE_Y, LIST_Y, ROW_H, ROW_GAP, SECTION_H, CHIP_H = 62, 102, 52, 4, 30, 28
-    local ELITE_LIST_Y, ELITE_ROW_H = 154, 64
+    local ELITE_LIST_Y, ELITE_ROW_H, LIST_PAGE_SIZE = 154, 64, 50
     local V = {}
     -- UI state. Model state (busy, selection, native pool) lives in M.
     local ui = {
         group = '总览', query = '', search_text = '', search_open = false, only_favourites = false,
         visible = false, collapsed = false, sheet = false, overlay = nil,
-        strategic_sort = 'recruitment_cost', strategic_category = 'all', own_regiments = true,
-        anc_rarity = 'all', anc_slot = 'all', anc_sort = 'rarity', own_ancillaries = true,
+        strategic_sort = 'recruitment_cost', strategic_category = 'all', strategic_page = 1, own_regiments = true,
+        anc_rarity = 'all', anc_slot = 'all', anc_sort = 'rarity', anc_page = 1, own_ancillaries = true,
         buff_page = 1, buff_group = '全部',
         home_resource_page = 1, armed = nil, undo = nil,
     }
@@ -172,7 +172,7 @@ local function create_views(ctx)
         content_h = math.max(1, content_h)
         local x0, y0 = px(CX), px(top)
         local row_w = px(CX + ROW_W) - x0
-        if list_ui and list_ui.key == key then
+        if list_ui and list_ui.key == key and list_ui.bottom == bottom then
             if list_ui.content_h ~= content_h then
                 fit_part(list_ui.box, row_w, px(content_h))
                 list_ui.content:Resize(row_w, px(content_h))
@@ -200,7 +200,7 @@ local function create_views(ctx)
         local content = K.make(box, 'list_content', 'ui/wh3pt/label', nil, ox + x0, oy + y0, row_w, px(content_h), '', 'active')
         if box.Layout then pcall(function() box:Layout() end) end
         view:PropagatePriority(200)
-        list_ui = {key = key, view = view, box = box, content = content, content_h = content_h, top = top, rows = {}}
+        list_ui = {key = key, view = view, box = box, content = content, content_h = content_h, top = top, bottom = bottom, rows = {}}
     end
 
     -- Places one list row at design position y: an unchanged row only moves there.
@@ -738,11 +738,19 @@ local function create_views(ctx)
             close_list()
             label(parent, 'strategy_empty', CX, ELITE_LIST_Y + 40, CW, 40, '无匹配项目；可清除搜索或切换类别/阵营', 'quiet_center')
         else
+            local pages = math.max(1, math.ceil(#matches_ / LIST_PAGE_SIZE))
+            ui.strategic_page = math.max(1, math.min(ui.strategic_page, pages))
+            local first_idx = (ui.strategic_page - 1) * LIST_PAGE_SIZE + 1
+            local last_idx = math.min(#matches_, first_idx + LIST_PAGE_SIZE - 1)
+            local shown_count = last_idx - first_idx + 1
+            local list_bottom = pages > 1 and (K.CONTENT_BOTTOM - 34) or K.CONTENT_BOTTOM
             local ids = {}
-            for i, item in ipairs(matches_) do ids[i] = tostring(item.index) end
-            open_list('elite:' .. table.concat(ids, ','), #matches_ * ELITE_ROW_H - ROW_GAP, ELITE_LIST_Y, nil, ELITE_ROW_H)
+            for i = first_idx, last_idx do ids[#ids + 1] = tostring(matches_[i].index) end
+            open_list('elite:' .. ui.strategic_page .. ':' .. table.concat(ids, ','), shown_count * ELITE_ROW_H - ROW_GAP, ELITE_LIST_Y, list_bottom, ELITE_ROW_H)
             in_list(function()
-                for slot, item in ipairs(matches_) do
+                for i = first_idx, last_idx do
+                    local slot = i - first_idx + 1
+                    local item = matches_[i]
                     local y = ELITE_LIST_Y + (slot - 1) * ELITE_ROW_H
                     local excluded = item.own and M.native_excluded and M.native_excluded[item.def.id] or false
                     local selected = M.native_enabled and (item.own and not excluded or (not item.own and M.native_selected[item.def.id] == true))
@@ -794,6 +802,12 @@ local function create_views(ctx)
                     end)
                 end
             end)
+            if pages > 1 then
+                local py = K.CONTENT_BOTTOM - 30
+                button(parent, 'strategy_prev', CX, py, 64, 26, '上页', 'chip'):SetDisabled(ui.strategic_page == 1)
+                label(parent, 'strategy_page_info', CX + 68, py, CW - 136, 26, ui.strategic_page .. ' / ' .. pages, 'quiet_center')
+                button(parent, 'strategy_next', CX + CW - 64, py, 64, 26, '下页', 'chip'):SetDisabled(ui.strategic_page == pages)
+            end
         end
         if ui.overlay == 'category' then
             local options = {}
@@ -907,15 +921,24 @@ local function create_views(ctx)
             close_list()
             label(parent, 'anc_empty', CX, ELITE_LIST_Y + 40, CW, 40, '无匹配神器；可切换全部派系、品质或部位', 'quiet_center')
         else
+            local pages = math.max(1, math.ceil(#matches_ / LIST_PAGE_SIZE))
+            ui.anc_page = math.max(1, math.min(ui.anc_page, pages))
+            local first_idx = (ui.anc_page - 1) * LIST_PAGE_SIZE + 1
+            local last_idx = math.min(#matches_, first_idx + LIST_PAGE_SIZE - 1)
+            local shown_count = last_idx - first_idx + 1
+            local list_bottom = pages > 1 and (K.CONTENT_BOTTOM - 34) or K.CONTENT_BOTTOM
             local ids = {}
-            for i, item in ipairs(matches_) do ids[i] = tostring(item.index) end
-            open_list('anc:' .. table.concat(ids, ','), #matches_ * ELITE_ROW_H - ROW_GAP, ELITE_LIST_Y, nil, ELITE_ROW_H)
+            for i = first_idx, last_idx do ids[#ids + 1] = tostring(matches_[i].index) end
+            open_list('anc:' .. ui.anc_page .. ':' .. table.concat(ids, ','), shown_count * ELITE_ROW_H - ROW_GAP, ELITE_LIST_Y, list_bottom, ELITE_ROW_H)
             in_list(function()
-                for slot, item in ipairs(matches_) do
+                for i = first_idx, last_idx do
+                    local slot = i - first_idx + 1
+                    local item = matches_[i]
                     local y = ELITE_LIST_Y + (slot - 1) * ELITE_ROW_H
                     local owned = anc and anc.owned(item.def, f) or 0
-                    local signature = table.concat({tostring(M.selected_cqi ~= nil), tostring(owned), tostring(M.busy)}, '|')
-                    list_row('anc_' .. item.index, y, 60, signature, function(holder)
+                    local btn_label = M.selected_cqi and '赐予角色' or '发入宝库'
+                    local signature = tostring(owned)
+                    local row = list_row('anc_' .. item.index, y, 60, signature, function(holder)
                         card(holder, 'anc_card_' .. item.index, CX, y, ROW_W, 60, '', owned > 0 and 'enabled' or 'active')
                         if item.def.frame and item.def.frame ~= '' then
                             local frame_ui = K.icon(holder, 'anc_frame_' .. item.index, CX + 6, y + 10, 40, 40)
@@ -933,11 +956,29 @@ local function create_views(ctx)
                             .. (item.def.mod and ' · Mod' or '')
                             .. (owned > 0 and (' · 已有' .. tostring(owned)) or '')
                         label(holder, 'anc_info_' .. item.index, CX + 52, y + 31, ROW_W - 160, 26, meta_str, 'quiet')
-                        button(holder, 'anc_do_' .. item.index, CX + ROW_W - 104, y + 31, 96, 26,
-                            M.selected_cqi and '赐予角色' or '发入宝库', 'accent'):SetDisabled(M.busy)
+                        local do_btn = button(holder, 'anc_do_' .. item.index, CX + ROW_W - 104, y + 31, 96, 26,
+                            btn_label, 'accent')
+                        do_btn:SetDisabled(M.busy)
+                        return {btn = do_btn, label = btn_label, busy = M.busy}
                     end)
+                    if row and row.btn then
+                        if row.label ~= btn_label then
+                            refit(row.btn, btn_label, 'accent')
+                            row.label = btn_label
+                        end
+                        if row.busy ~= M.busy then
+                            row.btn:SetDisabled(M.busy)
+                            row.busy = M.busy
+                        end
+                    end
                 end
             end)
+            if pages > 1 then
+                local py = K.CONTENT_BOTTOM - 30
+                button(parent, 'anc_prev', CX, py, 64, 26, '上页', 'chip'):SetDisabled(ui.anc_page == 1)
+                label(parent, 'anc_page_info', CX + 68, py, CW - 136, 26, ui.anc_page .. ' / ' .. pages, 'quiet_center')
+                button(parent, 'anc_next', CX + CW - 64, py, 64, 26, '下页', 'chip'):SetDisabled(ui.anc_page == pages)
+            end
         end
 
         if ui.overlay == 'anc_slot' then
@@ -1145,13 +1186,32 @@ local function create_views(ctx)
             if ui.sheet then
                 title = M.full_map_pending and '生效与待重试' or '正在生效'
             elseif ui.group == '神器' then
-                local state = M.gear_count == false and '目录异常' or
-                    (M.gear_count == nil and '未预加载' or (tostring(M.gear_count) .. ' 件'))
+                local state
+                if M.gear_count == false then
+                    state = '目录异常'
+                elseif M.gear_count == nil then
+                    if M.gear_missing_reason == 'pack_not_enabled' then
+                        state = '未预加载（未勾选）'
+                    elseif M.gear_missing_reason == 'no_gear_option' then
+                        state = '未预加载（未选装备）'
+                    else
+                        state = '未预加载'
+                    end
+                else
+                    state = tostring(M.gear_count) .. ' 件'
+                end
                 title = '神器 · Mod 装备 ' .. state
             end
             refit(title_ui, title)
-            K.tooltip(title_ui, ui.group == '神器' and not ui.sheet and
-                'Mod 件数为本局加载总数，不受筛选影响。缺少装备时请退出游戏，勾选装备并刷新预加载包，在启动器启用独立包和原 Mod。' or '')
+            local gear_tip = 'Mod 件数为本局加载总数，不受筛选影响。缺少装备时请退出游戏，勾选装备并刷新预加载包，在启动器启用独立包和原 Mod。'
+            if M.gear_count == nil then
+                if M.gear_missing_reason == 'pack_not_enabled' then
+                    gear_tip = '检测到 data/wh3pt_mod_elites.pack 已生成，但本局未加载。请退出游戏并在当前启动器/TWMM 中勾选启用 wh3pt_mod_elites.pack。'
+                elseif M.gear_missing_reason == 'no_gear_option' then
+                    gear_tip = '预加载包已启用，但未包含装备目录。请退出游戏，打开「Mod 预加载」勾选「装备（试用）」并刷新。'
+                end
+            end
+            K.tooltip(title_ui, ui.group == '神器' and not ui.sheet and gear_tip or '')
         end
         if status_ui then
             local w = ui.undo and (CW - 16 - 70) or (CW - 16)
@@ -1395,6 +1455,7 @@ local function create_views(ctx)
 
     local function go_page(name)
         ui.buff_page, ui.buff_group = 1, '全部'
+        ui.strategic_page, ui.anc_page = 1, 1
         ui.group, ui.sheet, ui.overlay, ui.armed = name, false, nil, nil
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         if search then search:SetStateText('') end
@@ -1478,12 +1539,12 @@ local function create_views(ctx)
                 end
             end
         elseif id == 'search_go' then
-            ui.buff_page = 1
+            ui.buff_page, ui.strategic_page, ui.anc_page = 1, 1, 1
             ui.overlay = nil
             if search then ui.search_text = search:GetStateText(); ui.query = ui.search_text end
             ui.sheet = false
         elseif id == 'search_clear' or id == 'empty_clear' then
-            ui.buff_page = 1
+            ui.buff_page, ui.strategic_page, ui.anc_page = 1, 1, 1
             ui.overlay = nil
             if ui.query == '' and ui.search_text == '' then ui.search_open = false end
             ui.query, ui.search_text = '', ''
@@ -1554,39 +1615,45 @@ local function create_views(ctx)
             local def = STRATEGIC.resources[index]
             if def then cm:clear_saved_value(ctx.setting('resource_' .. def.id, 'target')) end
             ctx.set_resource(index, raw); return
+        elseif id == 'strategy_prev' or id == 'strategy_next' then
+            V.capture(); ui.overlay = nil
+            ui.strategic_page = math.max(1, ui.strategic_page + (id == 'strategy_next' and 1 or -1))
         elseif id == 'strategy_filter' then
             V.capture(); ui.own_regiments = not ui.own_regiments
-            ui.strategic_category, ui.overlay = 'all', nil
+            ui.strategic_category, ui.strategic_page, ui.overlay = 'all', 1, nil
         elseif id == 'strategy_sort' then
             V.capture(); ui.strategic_sort = ui.strategic_sort == 'recruitment_cost' and 'upkeep_cost' or ui.strategic_sort == 'upkeep_cost' and 'category' or 'recruitment_cost'
-            ui.overlay = nil
+            ui.strategic_page, ui.overlay = 1, nil
         elseif id == 'strategy_categories' then
             V.capture(); ui.overlay = ui.overlay ~= 'category' and 'category' or nil
         elseif substring(id, 1, 12) == 'strategycat_' then
             V.capture(); ui.strategic_category = substring(id, 13)
-            ui.overlay = nil
+            ui.strategic_page, ui.overlay = 1, nil
         elseif substring(id, 1, 10) == 'mod_stock_' then
             V.capture()
             ctx.mod_stock(substring(id, 11))
         elseif substring(id, 1, 12) == 'strategy_do_' then
             V.capture()
             ctx.native_select(tonumber(substring(id, 13)))
+        elseif id == 'anc_prev' or id == 'anc_next' then
+            V.capture(); ui.overlay = nil
+            ui.anc_page = math.max(1, ui.anc_page + (id == 'anc_next' and 1 or -1))
         elseif id == 'anc_scan' then
             V.capture(); ctx.gear_rescan()
         elseif id == 'anc_faction' then
             V.capture(); ui.own_ancillaries = not ui.own_ancillaries
-            ui.anc_slot, ui.overlay = 'all', nil
+            ui.anc_slot, ui.anc_page, ui.overlay = 'all', 1, nil
         elseif id == 'anc_sort' then
             V.capture(); ui.anc_sort = ui.anc_sort == 'slot' and 'rarity' or 'slot'
-            ui.overlay = nil
+            ui.anc_page, ui.overlay = 1, nil
         elseif id == 'anc_slots' then
             V.capture(); ui.overlay = ui.overlay ~= 'anc_slot' and 'anc_slot' or nil
         elseif substring(id, 1, 11) == 'anc_rarity_' then
             V.capture(); ui.anc_rarity = substring(id, 12)
-            ui.overlay = nil
+            ui.anc_page, ui.overlay = 1, nil
         elseif substring(id, 1, 8) == 'ancslot_' then
             V.capture(); ui.anc_slot = substring(id, 9)
-            ui.overlay = nil
+            ui.anc_page, ui.overlay = 1, nil
         elseif substring(id, 1, 7) == 'anc_do_' then
             V.capture()
             if ctx.ancillaries and ctx.ancillaries() then
@@ -1745,6 +1812,7 @@ local function create_views(ctx)
         cached_items, row_states = nil, nil
         skill_editor = nil
         ui.buff_page, ui.buff_group = 1, '全部'
+        ui.strategic_page, ui.anc_page = 1, 1
         ui.query, ui.search_text, ui.search_open, ui.only_favourites = '', '', false, false
         ui.home_resource_page, ui.own_regiments, ui.own_ancillaries = 1, true, true
         ui.anc_rarity, ui.anc_slot, ui.anc_sort = 'all', 'all', 'rarity'

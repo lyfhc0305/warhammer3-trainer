@@ -106,7 +106,8 @@ class OwnershipTests(unittest.TestCase):
         local normal, extra = slot('native'), slot('wh3pt_x_extra')
         local region={is_null_interface=exists, name=function() return 'city' end,
             owning_faction=function() return owner end, slot_list=function() return list({normal,extra}) end}
-        function ai:region_list() return list({region}) end
+        local region_list_calls = 0
+        function ai:region_list() region_list_calls = region_list_calls + 1; return list({region}) end
         local locked, callbacks, removed = {}, {}, 0
         cm, core = {}, {}
         function cm:is_multiplayer() return false end
@@ -127,7 +128,13 @@ class OwnershipTests(unittest.TestCase):
         local api=create_town_tiers({data={installed=true,locks={same={'wh3pt_x_extra'}}},
             expansion=true,guard=function(f) f() end})
         api.reset()
-        assert(locked.ai and not locked.player)
+        assert(not locked.ai and not locked.player)
+        -- AI factions are locked lazily on their first turn without scanning region_list().
+        callbacks.FactionTurnStart({faction=function() return ai end})
+        assert(locked.ai and region_list_calls == 0)
+        -- Subsequent turns hit the cached applied entry with zero extra work.
+        callbacks.FactionTurnStart({faction=function() return ai end})
+        assert(locked.ai and region_list_calls == 0)
         local function transfer(f)
             owner=f
             callbacks.RegionFactionChangeEvent({region=function() return region end})
@@ -140,7 +147,7 @@ class OwnershipTests(unittest.TestCase):
         assert(removed==1)
         owner=ai
         callbacks.FactionTurnStart({faction=function() return ai end})
-        assert(removed==2 and locked.ai)
+        assert(removed==2 and locked.ai and region_list_calls == 0)
         """)
 
     def test_invalid_save_and_running_game_never_publish(self):

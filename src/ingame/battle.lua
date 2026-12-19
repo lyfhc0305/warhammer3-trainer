@@ -1337,8 +1337,10 @@ local function new_battle_trainer(manager)
         end, 1000, 'wh3pt_battle_revival')
         manager:repeat_callback(function()
             guard(api.magic_tick)
-            if allowed() then guard(buffs.fast_tick) end
         end, 100, 'wh3pt_battle_magic')
+        manager:repeat_callback(function()
+            if allowed() then guard(buffs.fast_tick) end
+        end, 500, 'wh3pt_battle_buffs')
         manager:repeat_callback(function() guard(api.general_tick) end, GENERAL_TUNE.tick, 'wh3pt_battle_general')
         for _, command_name in ipairs({'Move', 'Move Orientation Width', 'Move Rotation Angle', 'Attack Unit',
                 'Attack Building', 'Climb/Dock Building', 'Special Ability', 'Halt', 'Withdraw'}) do
@@ -1358,7 +1360,7 @@ local function new_battle_trainer(manager)
             if next(shield.changed) then guard(shield.sync) end
             stopped = true
             capturing = false
-            for _, proc in ipairs({'wh3pt_battle_revival', 'wh3pt_battle_magic', 'wh3pt_battle_general',
+            for _, proc in ipairs({'wh3pt_battle_revival', 'wh3pt_battle_magic', 'wh3pt_battle_buffs', 'wh3pt_battle_general',
                                    'wh3pt_battle_ui', 'wh3pt_battle_dock', 'wh3pt_battle_watch',
                                    'wh3pt_battle_capture', 'wh3pt_battle_flash', 'wh3pt_battle_keep_camera',
                                    'wh3pt_battle_readback'}) do

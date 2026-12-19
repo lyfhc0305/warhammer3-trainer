@@ -4,6 +4,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 import json
+import os
 import tempfile
 import time
 import tkinter as tk
@@ -14,6 +15,15 @@ import preload_store as store
 from trainer_core import VERSION, sha
 import ui_kit as ui
 from ui_kit import THEME, px
+
+
+def _profile_dir(ca=None):
+    root = Path(ca) if ca else Path(os.environ.get('APPDATA') or (Path.home() / 'AppData/Roaming')) / 'The Creative Assembly'
+    for rel in ('Warhammer3/modprofiles', 'TWMM/modprofiles', 'TWMM'):
+        folder = root / rel
+        if folder.is_dir():
+            return str(folder)
+    return None
 
 
 def summary(review):
@@ -51,6 +61,9 @@ def describe(preview, search='', review=None):
     removed = review.removed if review else {}
     selection = preview.inputs.selection
     if not search:
+        if review and review.installed and not preview.inputs.enabled and not review.uncertain:
+            lines.append(('未在当前清单中启用 wh3pt_mod_elites.pack', 'warning'))
+            lines.append(('预加载包已生成在游戏 data/ 目录，但当前所选清单未勾选它。请在启动器或 TWMM 的同一方案中勾选 wh3pt_mod_elites.pack 后再进游戏，否则游戏内会一直显示「未预加载」。', 'row'))
         if selection.fallback:
             lines.append((selection.fallback, 'heading'))
         if selection.manual:
@@ -238,8 +251,12 @@ class Manager:
         self.refresh()
 
     def open_profile(self):
-        path = filedialog.askopenfilename(parent=self.win, title='选择抢先体验版中保存的启用方案',
-                                          filetypes=[('TWMM 方案', '*.twmods')])
+        opts = dict(parent=self.win, title='选择抢先体验版中保存的启用方案',
+                    filetypes=[('TWMM 方案', '*.twmods')])
+        folder = _profile_dir()
+        if folder:
+            opts['initialdir'] = folder
+        path = filedialog.askopenfilename(**opts)
         if path:
             self.select_order(Path(path))
 
@@ -377,12 +394,15 @@ class Manager:
         source = selection.chosen.label if selection.chosen else selection.source or '未发现清单'
         if selection.omitted or selection.partial:
             state = f'整包跳过 {len(selection.omitted)} · 部分读取 {len(selection.partial)}。' + state
+        unchecked = bool(self.previous and review.matches and not preview.inputs.enabled and not review.uncertain)
+        status_fg = THEME['red'] if review.at_risk or preview.warnings or selection.omitted else (
+            THEME['gold'] if unchecked else THEME['muted'])
         self.status.configure(text=f'{source}    ·    {len(preview.inputs.sources)} 个来源包    ·    {state}',
-                              fg=THEME['red'] if review.at_risk or preview.warnings or selection.omitted else THEME['muted'])
+                              fg=status_fg)
         action = '刷新预加载包' if self.previous else '生成预加载包'
         if preview.scan and preview.scan.used:
             action = '补全并刷新预加载包' if self.previous else '补全并生成预加载包'
-        self.save_btn.set_text('已匹配' if review.matches else action)
+        self.save_btn.set_text(('已生成（去启动器勾选）' if unchecked else '已匹配') if review.matches else action)
         self.render()
 
     def _finish(self, text):

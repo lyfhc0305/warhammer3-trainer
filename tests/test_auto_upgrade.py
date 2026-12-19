@@ -110,10 +110,13 @@ function cm:is_local_players_turn(force) assert(force==true); return players_tur
 core={}
 function core:remove_listener(k) listeners[k]=nil end
 function core:add_listener(k,event,cond,fn,persistent)
-    assert(event=='FactionTurnStart' and cond==true and persistent==true); listeners[k]=fn
+    assert(event=='FactionTurnStart' and (cond==true or type(cond)=='function') and persistent==true)
+    listeners[k]={cond=cond,fn=fn}
 end
 function turn_start(name)
-    listeners.wh3pt_auto_upgrade_turn({faction=function() return {name=function() return name end} end})
+    local ctx={faction=function() return {name=function() return name end} end}
+    local l=listeners.wh3pt_auto_upgrade_turn
+    if l and (l.cond==true or l.cond(ctx)) then l.fn(ctx) end
 end
 env={faction=function() return f end,
     setting=function(id,field) return 'wh3pt_'..player..'_'..id..'_'..field end,

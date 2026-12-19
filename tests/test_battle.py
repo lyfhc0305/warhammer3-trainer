@@ -388,7 +388,8 @@ class BattleTests(BattleCase):
         self.assertEqual(self.g.own.men, 55)
         self.lua.execute("core:trigger_event('LoadingScreenDismissed', {}); core:trigger_event('ScriptEventAllModsLoaded', true)")
         self.assertEqual(sum('Started: revival timer' in line for line in self.g.logs.values()),1)
-        self.assertEqual(len(list(self.g.timers.keys())),5)  # ui, revival, magic, general, dock
+        self.assertIsNotNone(self.g.timers.wh3pt_battle_buffs)
+        self.assertEqual(len(list(self.g.timers.keys())),6)  # ui, revival, magic, buffs, general, dock
 
     def test_all_battle_panel_actions_after_native_boot_event(self):
         self.publish_campaign_magic()
@@ -1370,7 +1371,7 @@ class GeneralPanelTests(BattleCase):
         self.assertIsNone(self.g.ordinary.disabled.wh3pt_buff_c)
         self.assertIsNone(self.g.ally.disabled.wh3pt_buff_c)
         self.assertIsNone(self.g.enemy.disabled.wh3pt_buff_c)
-        fast = self.g.timers.wh3pt_battle_magic
+        fast = self.g.timers.wh3pt_battle_buffs
         fast()
         self.assertEqual(len(self.g.writes),1)
         self.g.applied['1']=''

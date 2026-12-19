@@ -114,8 +114,8 @@ local WL = (function()
             if value then
                 out[#out+1]=sub(s,start,i-1)
                 if lang=='en' and group then
-                    if i>1 and sub(s,i-1,i-1):match('[%d%%]') then value=' '..value end
-                    if sub(s,i+size,i+size):match('%d') then value=value..' ' end
+                    if i>1 and sub(s,i-1,i-1):match('[%d%%]') and not value:match('^%s') then value=' '..value end
+                    if sub(s,i+size,i+size):match('%d') and not value:match('%s$') then value=value..' ' end
                 end
                 out[#out+1]=value
                 start=i+size

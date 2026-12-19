@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from lupa.lua51 import LuaRuntime
-from tests import requires_game, ROOT, SRC, REFERENCE
+from tests import default_ingame, requires_game, ROOT, SRC, REFERENCE
 from tests.pack_sources import source_files
 from build_ingame import BUTTON_STATES, DESIGN, LABEL_STATES, PALETTE, build_ingame, mock_font_lua
 from trainer_core import GAME
@@ -22,7 +22,7 @@ VIEWS = ['总览', '阵营专属', '内政', '军队', '战斗', '精英', '神�
 class InGameTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.payload,cls.report=build_ingame()
+        cls.payload, cls.report = default_ingame()
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'test.pack'; p.write_bytes(cls.payload)
             cls.files=read_pack(p)
@@ -669,6 +669,11 @@ class InGameTests(unittest.TestCase):
         for _, u in cross:
             self.g.missing_groups[u.native_key] = True
         self.g.first_tick()
+        def show_unit(u):
+            self.api.click('search_open')
+            self.g.widgets['wh3pt_search'].SetStateText(self.g.widgets['wh3pt_search'], u.id)
+            self.api.click('search_go')
+
         self.api.click('open')
         self.api.click('tab_精英')
         self.api.click('strategy_filter')
@@ -678,7 +683,9 @@ class InGameTests(unittest.TestCase):
         self.assertFalse(self.api.model.busy)
         self.assertTrue(self.api.model.native_syncing)
         self.assertEqual(self.g.widgets['wh3pt_status_dot'].state, 'busy_dot')
+        show_unit(u3)
         self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i3)].text, '登记中…')
+        show_unit(u4)
         self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i4)].text, '登记中…')
         # First registration step announces live countdown and prioritizes u3/u4 ahead of background u2:
         self.g.flush()
@@ -689,7 +696,9 @@ class InGameTests(unittest.TestCase):
             self.g.flush()
         self.assertFalse(self.api.model.native_syncing)
         self.assertEqual(self.g.widgets['wh3pt_status_dot'].state, 'ok_dot')
+        show_unit(u3)
         self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i3)].text, '移出招募池')
+        show_unit(u4)
         self.assertEqual(self.g.widgets['wh3pt_strategy_do_' + str(i4)].text, '移出招募池')
         self.assertIn('精英招募池已更新', self.api.model.status)
         for u in (u3, u4):
@@ -1311,10 +1320,15 @@ class InGameTests(unittest.TestCase):
         self.assertIsNone(self.g.widgets['wh3pt_tab_资源'])
         self.assertGreater(self.g.widgets['wh3pt_home_resource_card'].y,self.g.widgets['wh3pt_gold_val'].y)
         self.api.click('tab_精英'); self.api.click('strategy_filter')
-        self.assertIn(str(len(self.api.strategic.units))+' 项',self.g.widgets['wh3pt_strategy_pages'].text)
+        total_units = len(self.api.strategic.units)
+        self.assertIn(str(total_units)+' 项',self.g.widgets['wh3pt_strategy_pages'].text)
         cards=[w for w in self.live() if w.id.startswith('wh3pt_strategy_do_')]
-        self.assertEqual(len(cards),len(self.api.strategic.units))  # one scrolling list, no paging
+        self.assertEqual(len(cards),min(50,total_units))
         self.assertTrue(all(self.in_list(w) for w in cards))
+        if total_units > 50:
+            self.assertIsNotNone(self.g.widgets['wh3pt_strategy_next'])
+            self.api.click('strategy_next')
+            self.assertIn('2 / ', self.g.widgets['wh3pt_strategy_page_info'].text)
         panel=self.g.widgets['wh3pt_panel']
         for w in self.live():
             if w.id.startswith('wh3pt_strategy_') and not self.in_list(w):
@@ -1359,19 +1373,30 @@ class InGameTests(unittest.TestCase):
     def test_regiment_cost_sort_descending_and_upkeep_sort_keep_native_indices(self):
         self.strategic_fixture();self.api.click('open');self.api.click('tab_精英');self.api.click('strategy_filter')
         for field in ('recruitment_cost','upkeep_cost'):
+            expected=sorted((u[field] for u in self.api.strategic.units.values()),reverse=True)
             cards=sorted((w for w in self.live() if w.id.startswith('wh3pt_strategy_do_')),key=lambda w:w.y)
             actual=[self.api.strategic.units[int(w.id.rsplit('_',1)[1])][field] for w in cards]
-            expected=sorted((u[field] for u in self.api.strategic.units.values()),reverse=True)
-            self.assertEqual(actual,expected)
+            self.assertEqual(actual,expected[:50])
             self.assertIn('招募',self.g.widgets['wh3pt_strategy_info_1'].text)
             self.assertIn('维护',self.g.widgets['wh3pt_strategy_info_1'].text)
+            if len(expected) > 50:
+                self.api.click('strategy_next')
+                cards2=sorted((w for w in self.live() if w.id.startswith('wh3pt_strategy_do_')),key=lambda w:w.y)
+                actual2=[self.api.strategic.units[int(w.id.rsplit('_',1)[1])][field] for w in cards2]
+                self.assertEqual(actual2,expected[50:50+len(actual2)])
             self.api.click('strategy_sort')
 
     def test_regiment_all_groups_cover_every_unit_once_and_menu_fits(self):
         self.strategic_fixture();self.api.click('open');self.api.click('tab_精英');self.api.click('strategy_filter')
         self.api.click('strategy_sort');self.api.click('strategy_sort')
-        cards=sorted((w for w in self.live() if w.id.startswith('wh3pt_strategy_do_')),key=lambda w:w.y)
-        found=[int(w.id.rsplit('_',1)[1]) for w in cards]
+        found=[]
+        while True:
+            cards=sorted((w for w in self.live() if w.id.startswith('wh3pt_strategy_do_')),key=lambda w:w.y)
+            found.extend(int(w.id.rsplit('_',1)[1]) for w in cards)
+            nxt=self.g.widgets['wh3pt_strategy_next']
+            if not nxt or nxt.dead or nxt.disabled:
+                break
+            self.api.click('strategy_next')
         self.assertEqual(len(found),len(self.api.strategic.units))
         self.assertEqual(set(found),set(self.api.strategic.units.keys()))
         order=[self.api.strategic.units[i].category_order for i in found]
@@ -2261,6 +2286,13 @@ class InGameTests(unittest.TestCase):
         locks = self.g.building_locks
         for key in (primary, side):
             self.assertTrue(locks.player[key])
+            self.assertIsNone(locks.same[key])
+        self.assertIsNone(locks.other)
+        self.lua.execute("""
+            core:trigger_event('FactionTurnStart',{faction=function() return world_factions[2] end})
+            core:trigger_event('FactionTurnStart',{faction=function() return world_factions[3] end})
+        """)
+        for key in (primary, side):
             self.assertTrue(locks.same[key])
         self.assertTrue(locks.other[wood])
         self.assertIsNone(self.g.widgets.wh3pt_cmd_town_tiers)
@@ -2315,6 +2347,8 @@ class InGameTests(unittest.TestCase):
         self.assertTrue(self.api.snapshot().town_tiers)
         k = 'wh3pt_m_wh_main_emp_wizards_1'
         self.assertIsNone(self.g.building_locks.player[k])
+        self.assertIsNone(self.g.building_locks.other)
+        self.lua.execute("core:trigger_event('FactionTurnStart',{faction=function() return world_factions[2] end})")
         self.assertTrue(self.g.building_locks.other[k])
         self.g.active_human = 'other'
         self.api.click('tab_内政')
@@ -2365,6 +2399,10 @@ class InGameTests(unittest.TestCase):
         for group in (groups['*'], groups.wh_main_emp_empire):
             for key in group.values():
                 self.assertTrue(self.g.building_locks.player[key])
+        self.assertIsNone(self.g.building_locks.ai)
+        self.lua.execute("core:trigger_event('FactionTurnStart',{faction=function() return world_factions[2] end})")
+        for group in (groups['*'], groups.wh_main_emp_empire):
+            for key in group.values():
                 self.assertTrue(self.g.building_locks.ai[key])
         self.assertEqual(self.g.unlocks, 0)
 
@@ -2372,8 +2410,9 @@ class InGameTests(unittest.TestCase):
         self.g.saved.wh3pt_town_tiers_enabled = True
         self.town_lock_fixture('player')
         key = 'wh3pt_m_wh_main_emp_wizards_1'
-        self.assertTrue(self.g.building_locks.ai[key])
         self.assertIsNone(self.g.building_locks.player[key])
+        self.lua.execute("core:trigger_event('FactionTurnStart',{faction=function() return world_factions[2] end})")
+        self.assertTrue(self.g.building_locks.ai[key])
         self.api.click('tab_内政')
         self.assertIsNone(self.g.widgets.wh3pt_cmd_town_tiers)
         self.api.apply('attack', True, '43')
@@ -2394,12 +2433,14 @@ class InGameTests(unittest.TestCase):
         self.api.strategic.town_tiers.installed = True
         self.town_lock_fixture('ai')
         key = 'wh3pt_m_wh_main_emp_wizards_1'
-        self.assertTrue(self.g.building_locks.player[key])
+        self.assertIsNone(self.g.building_locks.player[key])
+        self.lua.execute("core:trigger_event('FactionTurnStart',{faction=function() return world_factions[2] end})")
         self.assertFalse(self.api.snapshot().town_tiers)
+        unlocks_before = self.g.unlocks
         self.api.clear()
         self.drain_income()
         self.assertTrue(self.api.model.status_error)
-        self.assertEqual(self.g.unlocks, 0)
+        self.assertEqual(self.g.unlocks, unlocks_before)
         self.g.town_failure = None
         self.api.clear()
         self.drain_income()
@@ -3739,12 +3780,12 @@ class InGameTests(unittest.TestCase):
             self.assertFalse(list(g.ordinary.disabled.keys()))
             self.assertFalse(list(g.ally.disabled.keys()))
             g.own.active = native[2]
-            g.timers.wh3pt_battle_magic()
+            g.timers.wh3pt_battle_buffs()
             self.assertFalse(g.own.disabled[hunger])
             self.assertFalse(g.own.disabled[frenzy])
             self.assertTrue(g.own.disabled[regen])
             g.own.active = 'wh3_dlc23_hero_passive_the_hunger,'+native[2]
-            g.timers.wh3pt_battle_magic()
+            g.timers.wh3pt_battle_buffs()
             self.assertTrue(g.own.disabled[hunger])
             battle.action('buff_tab')
             g.widgets.wh3pt_battle_buff_query.text='wh_main_unit_passive_frenzy'
@@ -4104,8 +4145,13 @@ class InGameTests(unittest.TestCase):
 
     def test_ancillary_dispenser_page_filters_and_grants(self):
         self.api.click('open'); self.api.click('tab_神器')
-        self.assertGreater(len(self.list_rows()), 50)
+        self.assertEqual(len(self.list_rows()), 50)
+        self.assertGreater(int(self.g.widgets['wh3pt_anc_pages'].text.split()[0]), 50)
         self.assertIn('发入宝库', next(w.text for w in self.live() if w.id.startswith('wh3pt_anc_do_')))
+        self.api.click('anc_next')
+        self.assertIn('2 / ', self.g.widgets['wh3pt_anc_page_info'].text)
+        self.api.click('anc_prev')
+        self.assertIn('1 / ', self.g.widgets['wh3pt_anc_page_info'].text)
 
         self.api.click('anc_slots')
         self.assertIsNotNone(self.g.widgets['wh3pt_ancslot_weapon'])
@@ -4113,17 +4159,21 @@ class InGameTests(unittest.TestCase):
         self.assertGreater(len(self.list_rows()), 5)
 
         self.api.click('anc_faction')
-        all_weapons = len(self.list_rows())
+        all_weapons = int(self.g.widgets['wh3pt_anc_pages'].text.split()[0])
         self.assertGreater(all_weapons, 100)
+        self.assertEqual(len(self.list_rows()), 50)
 
         self.api.click('search_open')
         self.g.widgets['wh3pt_search'].text = '武器威力'
         self.api.click('search_go')
         self.assertGreater(len(self.list_rows()), 0)
 
+        btn_before = next(w for w in self.live() if w.id.startswith('wh3pt_anc_do_'))
+        idx = btn_before.id[len('wh3pt_anc_do_'):]
+        row_seq_before = self.g.widgets['wh3pt_row_anc_' + idx].seq
         self.lua.execute("core:trigger_event('CharacterSelected', {character=function() return characters[2] end})")
-        btn = next(w for w in self.live() if w.id.startswith('wh3pt_anc_do_'))
-        idx = btn.id[len('wh3pt_anc_do_'):]
+        btn = self.g.widgets['wh3pt_anc_do_' + idx]
+        self.assertEqual(self.g.widgets['wh3pt_row_anc_' + idx].seq, row_seq_before)
         self.assertEqual(btn.text, '赐予角色')
         self.api.click('anc_do_' + idx); self.g.flush()
         self.assertIn('已赐予', self.g.widgets['wh3pt_status'].text)
@@ -4291,6 +4341,174 @@ class InGameTests(unittest.TestCase):
         self.assertTrue(self.g.saved['wh3pt_player_native_ror_enabled'])
         self.assertEqual(self.g.native_pool[own_unit.native_key].count, 0)
         self.assertEqual(self.g.native_pool[cross_unit.native_key].count, 20)
+
+    def test_open_list_rebuilds_viewport_when_pagination_appears_or_disappears(self):
+        # Start with exactly 50 matching units (1 page), then add a 51st while keeping the first 50 identical.
+        units = self.api.strategic.units
+        target = self.lua.table()
+        for i in range(1, 51):
+            target[i] = units[i]
+        extra = units[51]
+        self.api.strategic.units = target
+        self.api.click('open')
+        self.api.click('tab_精英')
+        self.api.click('strategy_filter')  # all factions
+        single_view = self.g.widgets['wh3pt_list']
+        single_h = single_view.h
+        self.assertIsNone(self.g.widgets['wh3pt_strategy_prev'])
+        target[51] = extra
+        self.api.views.refresh()
+        paged_view = self.g.widgets['wh3pt_list']
+        self.assertNotEqual(paged_view.seq, single_view.seq)
+        self.assertLess(paged_view.h, single_h)
+        self.assertIsNotNone(self.g.widgets['wh3pt_strategy_prev'])
+        self.assertLessEqual(paged_view.y + paged_view.h, self.g.widgets['wh3pt_strategy_prev'].y)
+        # Shrinking back to 50 restores full viewport height and hides pager.
+        target[51] = None
+        self.api.views.refresh()
+        restored_view = self.g.widgets['wh3pt_list']
+        self.assertNotEqual(restored_view.seq, paged_view.seq)
+        self.assertEqual(restored_view.h, single_h)
+        self.assertTrue(self.g.widgets['wh3pt_strategy_prev'].dead)
+
+    def test_selection_listeners_scope_refresh_and_include_faction_page(self):
+        self.lua.globals()._test_api = self.api
+        self.lua.execute("""
+            _refresh_count = 0
+            local _orig_refresh = _test_api.views.refresh
+            _test_api.views.refresh = function(...) _refresh_count = _refresh_count + 1; return _orig_refresh(...) end
+            function _fire(event, ctx)
+                core:trigger_event(event, ctx)
+            end
+            function _char_ctx(cqi, fname)
+                return {character = function()
+                    return {
+                        is_null_interface = function() return false end,
+                        cqi = function() return cqi end,
+                        faction = function()
+                            return {is_null_interface = function() return false end, name = function() return fname end}
+                        end,
+                    }
+                end}
+            end
+            function _settle_ctx(rname, fname)
+                return {garrison_residence = function()
+                    return {region = function()
+                        return {
+                            is_null_interface = function() return false end,
+                            name = function() return rname end,
+                            is_abandoned = function() return false end,
+                            owning_faction = function()
+                                return {is_null_interface = function() return false end, name = function() return fname end}
+                            end,
+                        }
+                    end}
+                end}
+            end
+        """)
+        self.api.click('open')
+        # On 精英, selection changes must not trigger panel refresh.
+        self.api.click('tab_精英')
+        self.lua.execute("_refresh_count = 0")
+        self.lua.execute("_fire('CharacterSelected', _char_ctx(101, 'player'))")
+        self.lua.execute("_fire('SettlementSelected', _settle_ctx('r1', 'player'))")
+        self.lua.execute("_fire('SettlementDeselected', {})")
+        self.assertEqual(self.lua.globals()._refresh_count, 0)
+        # On 阵营专属, CharacterSelected -> CharacterDeselected must refresh once each.
+        self.api.click('tab_阵营专属')
+        self.lua.execute("_refresh_count = 0")
+        self.lua.execute("_fire('CharacterSelected', _char_ctx(202, 'player'))")
+        self.assertEqual(self.lua.globals()._refresh_count, 1)
+        self.lua.execute("_fire('CharacterSelected', _char_ctx(202, 'player'))")
+        self.assertEqual(self.lua.globals()._refresh_count, 1)
+        self.lua.execute("_fire('CharacterDeselected', {})")
+        self.assertEqual(self.lua.globals()._refresh_count, 2)
+        # Switching from army to settlement on 阵营专属 refreshes once (no double refresh).
+        self.lua.execute("_fire('CharacterSelected', _char_ctx(203, 'player'))")
+        self.lua.execute("_refresh_count = 0")
+        self.lua.execute("_fire('SettlementSelected', _settle_ctx('r2', 'player'))")
+        self.assertEqual(self.lua.globals()._refresh_count, 1)
+        # On 内政, selecting a settlement refreshes once (not twice).
+        self.api.click('tab_内政')
+        self.lua.execute("_refresh_count = 0")
+        self.lua.execute("_fire('SettlementSelected', _settle_ctx('r3', 'player'))")
+        self.assertEqual(self.lua.globals()._refresh_count, 1)
+        self.lua.execute("_fire('SettlementSelected', _settle_ctx('r3', 'player'))")
+        self.assertEqual(self.lua.globals()._refresh_count, 1)
+
+    def test_ancillary_row_button_updates_in_place_without_redundant_refit(self):
+        self.api.click('open')
+        self.api.click('tab_神器')
+        self.api.click('anc_faction')
+        first_idx = next(
+            int(k.split('_')[-1]) for k in self.g.widgets.keys()
+            if k.startswith('wh3pt_anc_do_') and not self.g.widgets[k].dead
+        )
+        btn = self.g.widgets[f'wh3pt_anc_do_{first_idx}']
+        seq = btn.seq
+        self.assertEqual(btn.text, '发入宝库')
+        # Count SetStateText calls on that button widget during unchanged vs changed refresh.
+        self.lua.execute(f"""
+            _btn_sets = 0
+            local w = widgets['wh3pt_anc_do_{first_idx}']
+            local orig = w.SetStateText
+            w.SetStateText = function(self, s) _btn_sets = _btn_sets + 1; return orig(self, s) end
+        """)
+        self.api.views.refresh()
+        self.assertEqual(self.lua.globals()._btn_sets, 0)
+        self.api.model.selected_cqi = 777
+        self.api.views.refresh()
+        self.assertEqual(btn.seq, seq)
+        self.assertEqual(btn.text, '赐予角色')
+        self.assertGreater(self.lua.globals()._btn_sets, 0)
+        # Subsequent unchanged refresh skips refit again.
+        self.lua.execute("_btn_sets = 0")
+        self.api.views.refresh()
+        self.assertEqual(self.lua.globals()._btn_sets, 0)
+
+    def test_ai_end_turn_skips_autoresolve_log_and_ai_skill_events(self):
+        self.lua.execute("""
+            local function empty_list() return {num_items = function() return 0 end} end
+            local function party(fname)
+                return {faction = function() return {name = function() return fname end} end}
+            end
+            _pb_att, _pb_def = 'ai_a', 'ai_b'
+            local orig_model = cm.model
+            function cm:model()
+                local m = orig_model and orig_model(self) or {}
+                return setmetatable({pending_battle = function()
+                    return {
+                        is_null_interface = function() return false end,
+                        has_attacker = function() return true end,
+                        has_defender = function() return true end,
+                        attacker = function() return party(_pb_att) end,
+                        defender = function() return party(_pb_def) end,
+                        secondary_attackers = empty_list,
+                        secondary_defenders = empty_list,
+                    }
+                end}, {__index = m})
+            end
+        """)
+        before = len(self.g.logs)
+        self.lua.execute("core:trigger_event('BattleBeingFought', {is_autoresolved=function() return true end})")
+        self.assertEqual(len(self.g.logs), before)
+        self.lua.execute("_pb_att = 'player'")
+        self.lua.execute("core:trigger_event('BattleBeingFought', {is_autoresolved=function() return true end})")
+        self.assertTrue(any('autoresolve: no combat' in msg for msg in list(self.g.logs.values())[before:]))
+        # AI CharacterRankUp / CharacterSkillPointAllocated must be rejected by listener condition.
+        self.lua.execute("""
+            _ai_rank_checked = 0
+            _ai_ch = {
+                is_null_interface = function() return false end,
+                faction = function() return {is_null_interface = function() return false end, is_human = function() return false end, name = function() return 'ai_a' end} end,
+                rank = function() _ai_rank_checked = _ai_rank_checked + 1; return 5 end,
+                cqi = function() _ai_rank_checked = _ai_rank_checked + 1; return 999 end,
+                has_military_force = function() return false end,
+            }
+            core:trigger_event('CharacterRankUp', {character = function() return _ai_ch end, ranks_gained = function() return 1 end})
+            core:trigger_event('CharacterSkillPointAllocated', {character = function() return _ai_ch end})
+        """)
+        self.assertEqual(self.lua.globals()._ai_rank_checked, 0)
 
 
 if __name__ == '__main__': unittest.main()

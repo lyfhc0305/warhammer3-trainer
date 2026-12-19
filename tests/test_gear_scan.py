@@ -82,6 +82,34 @@ class CensusTests(unittest.TestCase):
         g.scan.request(True)
         self.assertEqual(len(g.queue), 0)
 
+    def test_auto_scan_skips_when_matching_signed_snapshot_exists(self):
+        stamp = 'a' * 64
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        g = lua.globals()
+        g.stamp = stamp
+        lua.execute((SRC.parent / 'tests/runtime_mock.lua').read_text('utf8'))
+        lua.execute((SRC / 'ingame/gear_scan.lua').read_text('utf8') + """
+            common = {get_localised_string = function(k) if k == 'wh3pt_gear_source' then return stamp end end}
+            local orig_open = io.open
+            io.open = function(name, how)
+                if name == 'wh3pt_gear_scan.txt' and how == 'rb' then
+                    return {read = function() return 'WH3PT-GEAR-1\\t9.0.6\\t' .. stamp .. '\\n' end, close = function() end}
+                end
+                return orig_open(name, how)
+            end
+            cco = function() error('must not query CCO on skipped auto-scan') end
+            model = {}
+            scan = create_gear_scan({model = model, game = '9.0.6', seed = 'seed_1',
+                callback = function(fn, d) cm:callback(fn, d) end, message = function(s) result = s end, refresh = function() end})
+            scan.request(false)
+        """)
+        self.assertEqual(len(g.queue), 0)
+        self.assertFalse(g.model.gear_scanning)
+        self.assertIn('已扫描', g.model.gear_scan_status)
+        g.scan.request(True)
+        self.assertEqual(len(g.queue), 1)
+        self.assertTrue(g.model.gear_scanning)
+
     def test_override_replaces_one_row_and_reverts_after_unload(self):
         lua = LuaRuntime(unpack_returned_tuples=True)
         g = lua.globals()
@@ -201,6 +229,63 @@ class SupplementTests(unittest.TestCase):
         self.assertTrue(store.review(self.game, self.ca).matches)
         (self.game/'used_mods.txt').write_text(base_order.replace('gear.pack','support.pack'))
         self.assertFalse(store.review(self.game, self.ca).preview.gear)
+
+    def test_twmm_session_saved_after_scan_still_accepts_same_order_and_reuses_saved_status(self):
+        import os
+        import time
+        import mod_orders
+        now = time.time()
+        launch = self.ca / mod_orders.TWMM_LAUNCH
+        session = self.ca / mod_orders.TWMM_SESSION
+        launch.parent.mkdir(parents=True, exist_ok=True)
+        session.parent.mkdir(parents=True, exist_ok=True)
+        (self.game / 'used_mods.txt').unlink(missing_ok=True)
+        # db.pack and gear.pack were written before t1.
+        t1 = now + 10
+        t2 = now + 20
+        t3 = now + 30
+        launch.write_text('mod "data/gear.pack";\n', encoding='utf-8')
+        os.utime(launch, (t1, t1))
+        g = campaign(None)
+        g.flush()
+        g.flush()
+        snapshot = self.game / gs.FILE
+        snapshot.write_bytes(g.written_files[gs.FILE].encode())
+        os.utime(snapshot, (t2, t2))
+        # TWMM saves wh3.twmods on exit (t3 > t2) with identical enabled mods.
+        session.write_text('# TW Mod Profile\nmod_lookup_key://no_checksum_available@game_dir:data/gear.pack\n',
+                           encoding='utf-8')
+        os.utime(session, (t3, t3))
+        review = store.review(self.game, self.ca, modules=self.modules)
+        self.assertTrue(review.can_save, review.error)
+        self.assertTrue(review.preview.scan.independent)
+        self.assertEqual(set(review.preview.scan.used), {'unnamed', 'low_score', BASE})
+        # Changing the newer session to a different mod list must still reject the scan.
+        session.write_text('# TW Mod Profile\nmod_lookup_key://no_checksum_available@game_dir:data/gear.pack\n'
+                           'mod_lookup_key://no_checksum_available@game_dir:data/other.pack\n', encoding='utf-8')
+        os.utime(session, (t3, t3))
+        self.game.joinpath('data/other.pack').write_bytes(write_pack({}, 3))
+        os.utime(self.game / 'data/other.pack', (t1 - 5, t1 - 5))
+        rejected = store.review(self.game, self.ca, modules=self.modules)
+        self.assertFalse(rejected.preview.scan.used)
+        self.assertIn('忽略', rejected.preview.scan.status)
+        # Revert session to match the saved pack, then tick wh3pt_mod_elites.pack at t4 > t2.
+        session.write_text('# TW Mod Profile\nmod_lookup_key://no_checksum_available@game_dir:data/gear.pack\n',
+                           encoding='utf-8')
+        os.utime(session, (t3, t3))
+        saved_preview = store.review(self.game, self.ca, modules=self.modules).preview
+        store.save(self.game, saved_preview, self.ca)
+        t4 = now + 40
+        launch.write_text(test_elite_preload.ENABLE + 'mod "data/gear.pack";\n', encoding='utf-8')
+        os.utime(launch, (t4, t4))
+        session.write_text('# TW Mod Profile\n'
+                           'mod_lookup_key://no_checksum_available@game_dir:data/wh3pt_mod_elites.pack\n'
+                           'mod_lookup_key://no_checksum_available@game_dir:data/gear.pack\n', encoding='utf-8')
+        os.utime(session, (t4, t4))
+        rechecked = store.review(self.game, self.ca)
+        self.assertTrue(rechecked.matches)
+        self.assertIn('已沿用', rechecked.preview.scan.status)
+        self.assertNotIn('忽略', rechecked.preview.scan.status)
 
     def test_export_preview_refresh_recheck_restore_and_stale_mod(self):
         first=store.review(self.game,self.ca,modules=self.modules).preview

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests import GAME, requires_game, test_battle, test_elite_preload, test_ingame
+from tests import GAME, default_ingame_files, requires_game, test_battle, test_elite_preload, test_ingame
 from build_ingame import build_ingame
 from database import decode, encode, table_version
 import elite_preload as ep
@@ -356,7 +356,7 @@ class ExtrasTests(unittest.TestCase):
         self.assertNotEqual(scan.content, other.content)
 
         c = test_ingame.InGameTests()
-        c.files = read_pack_bytes(build_ingame()[0])
+        c.files = default_ingame_files()
         c.setUp()
         self.addCleanup(c.tearDown)
         g, a = c.g, c.api
@@ -368,7 +368,8 @@ class ExtrasTests(unittest.TestCase):
         a.click('tab_神器')
         self.assertIn('28 件', g.widgets.wh3pt_title.text, list(g.logs.values())[:5])
         a.click('anc_faction')
-        self.assertEqual(len(c.list_rows()), ng+28)
+        self.assertEqual(g.widgets.wh3pt_anc_pages.text, f'{ng+28} 项')
+        self.assertEqual(len(c.list_rows()), 50)
         self.assertEqual(a.strategic.ancillaries[ng+1].rarity, 'crafted')
         a.click('anc_rarity_custom')
         self.assertEqual(len(c.list_rows()), 2)
@@ -392,7 +393,7 @@ class ExtrasTests(unittest.TestCase):
             self.assertIn(msg, g.widgets.wh3pt_title.text)
 
     def test_campaign_battle_and_missing_catalog(self):
-        files = read_pack_bytes(build_ingame()[0])
+        files = default_ingame_files()
         c = test_ingame.InGameTests()
         c.files = files
         c.setUp()
@@ -453,14 +454,14 @@ class ExtrasTests(unittest.TestCase):
         # equipment skills as well as the unit's own passive list.
         sim.lua.execute("function common.get_context_value() return nil end")
         bg.ordinary.spells = sim.lua.table_from([buff.key])
-        bg.timers.wh3pt_battle_magic()
+        bg.timers.wh3pt_battle_buffs()
         self.assertTrue(bg.own.disabled[buff.ability])
         self.assertTrue(bg.ordinary.disabled[buff.ability])
         self.assertIsNone(bg.ordinary.disabled[buff.key])
         sim.lua.execute('''function common.get_context_value(kind,id,expr)
             if expr=='ActiveEffectList.IsEmpty' then return true end
         end''')
-        bg.timers.wh3pt_battle_magic()
+        bg.timers.wh3pt_battle_buffs()
         self.assertFalse(bg.own.disabled[buff.ability])
         self.assertFalse(bg.ordinary.disabled[buff.ability])
         battle.action('buff_tab')
@@ -472,3 +473,106 @@ class ExtrasTests(unittest.TestCase):
         g.svr = c.lua.table_from(dict(bg.svr.items()))
         a.manual.cleanup()
         self.assertFalse(a.buffs().has(buff))
+
+    def test_item_label_and_overridden_rune_grant_key(self):
+        from lupa.lua51 import LuaRuntime
+        from pathlib import Path
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        g = lua.globals()
+        lua.execute((Path(__file__).resolve().parents[1] / 'tests/runtime_mock.lua').read_text('utf8'))
+        lua.execute((Path(__file__).resolve().parents[1] / 'src/ingame/ancillaries.lua').read_text('utf8') + """
+            local labels = {
+                ancillaries_onscreen_name_wh_dwf_rune_test = '{{tr:broken_key}}',
+                ancillaries_onscreen_name_wh3pt_mod_anc_11111111111111111111 = '强化矮人符文',
+            }
+            common = {get_localised_string = function(k) return labels[k] or '' end}
+            local item = {
+                id = 'wh_dwf_rune_test',
+                native_key = 'wh3pt_mod_anc_11111111111111111111',
+                label = '备选名称',
+                mod_token = '0123456789abcdef',
+                original = {subcategory = 'character_rune'},
+            }
+            local fresh = {
+                id = 'mod_only_rune',
+                native_key = 'wh3pt_mod_anc_22222222222222222222',
+                label = '新符文',
+                mod_token = '0123456789abcdef',
+            }
+            local owned = {}
+            local f = {
+                is_null_interface = function() return false end,
+                name = function() return 'wh_main_dwf_dwarfs' end,
+                num_ancillaries_owned = function(_, k) return owned[k] or 0 end,
+            }
+            local api = create_ancillaries({
+                items = {item},
+                faction = function() return f end,
+                callback = function(fn) cm:callback(fn, 0.1) end,
+                guard = function(fn) return fn() end,
+                message = function(m) last_msg = m end,
+                render = function() end,
+            })
+            cm = {
+                is_local_players_turn = function() return true end,
+                add_ancillary_to_faction = function(_, _, k) owned[k] = (owned[k] or 0) + 1 end,
+                callback = function(_, fn) fn() end,
+            }
+            api.grant(1)
+            overridden_key = api.grant_key(item, 'wh_main_dwf_dwarfs')
+            fresh_key = api.grant_key(fresh, 'wh_main_dwf_dwarfs')
+        """)
+        self.assertEqual(g.overridden_key, 'wh_dwf_rune_test')
+        self.assertEqual(g.fresh_key, 'wh3pt_mod_anc_22222222222222222222')
+        self.assertIn('强化矮人符文', g.last_msg)
+        self.assertNotIn('{{tr:', g.last_msg)
+
+    def test_missing_gear_reason_diagnostics_in_panel_and_views(self):
+        files = default_ingame_files()
+        c = test_ingame.InGameTests()
+        c.files = files
+        c.setUp()
+        self.addCleanup(c.tearDown)
+        g, a = c.g, c.api
+        # Case 1: preload pack exists on disk with PFH5 header, but no manifest loaded.
+        c.lua.execute("""
+            modloc = {}
+            function common.get_localised_string(key) return modloc[key] or '' end
+            local orig_open = io.open
+            io.open = function(name, how)
+                if name == 'data/wh3pt_mod_elites.pack' and how == 'rb' then
+                    return {read = function() return 'PFH5' end, close = function() end}
+                end
+                return orig_open(name, how)
+            end
+        """)
+        g.first_tick()
+        a.click('open')
+        a.click('tab_神器')
+        self.assertIn('未预加载（未勾选）', g.widgets.wh3pt_title.text)
+        # Case 2: elites manifest loaded without gear manifest.
+        c.lua.execute("modloc = {wh3pt_mod_elites_manifest = '1|9.0.6|0|0000000000000000'}")
+        g.first_tick()
+        a.click('tab_神器')
+        self.assertIn('未预加载（未选装备）', g.widgets.wh3pt_title.text)
+
+    def test_mod_list_accepts_relative_data_pack(self):
+        from lupa.lua51 import LuaRuntime
+        from pathlib import Path
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute((Path(__file__).resolve().parents[1] / 'tests/runtime_mock.lua').read_text('utf8'))
+        lua.execute((Path(__file__).resolve().parents[1] / 'src/ingame/mod_list.lua').read_text('utf8') + """
+            local orig_open = io.open
+            io.open = function(name, how)
+                if name == 'used_mods.txt' and how == 'rb' then
+                    return {read = function() return 'mod "data/local_mod.pack";\\n' end, close = function() end}
+                end
+                return orig_open(name, how)
+            end
+            plans = read_mod_lists(function() end)
+        """)
+        plans = lua.globals().plans
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[1].names[1], 'local_mod.pack')
+        self.assertEqual(plans[1].fixed['local_mod.pack'], 'data/')
+        self.assertFalse(plans[1].partial)

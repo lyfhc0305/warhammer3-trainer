@@ -143,6 +143,19 @@ class OfficialOrders(unittest.TestCase):
         save(self.twmm, '', 600)
         self.assertEqual(self.scan().paths, (self.a,))
 
+    def test_newer_nonempty_third_party_list_wins_over_stale_official_pair(self):
+        self.legacy(100)
+        self.early(200)
+        save(self.game / 'used_mods.txt', f'mod "{self.c.name}";\n', 500)
+        sel = self.scan()
+        self.assertEqual(sel.source, 'used_mods.txt')
+        self.assertEqual(sel.paths, (self.c,))
+        self.assertFalse(sel.fallback)
+
+    def test_order_label_handles_invalid_timestamp(self):
+        order = mod_orders.Order(self.old, mod_orders.LEGACY, -10_000_000_000, count=1)
+        self.assertIn('启用 1 个', order.label)
+
     def test_session_order_is_bound_to_workshop_ids_and_never_combined(self):
         self.pack(self.workshop / '456/@active.pack')
         save(self.session, '# TW Mod Profile\n' + key(123, self.b.name)
@@ -166,8 +179,24 @@ class OfficialOrders(unittest.TestCase):
             self.assertTrue(sel.issues)
             self.assertFalse(sel.paths)
         save(self.export, 'mod_lookup_key://no_checksum_missing@local:missing/old.pack')
-        self.assertTrue(self.scan(self.export).missing)
+        missing = self.scan(self.export).missing
+        self.assertTrue(missing)
+        self.assertIn('TWMM 方案中标记为本地缺失', missing[0])
         self.assertFalse(self.scan(self.export).paths)
+
+    def test_profile_dir_prefers_warhammer3_modprofiles_then_twmm(self):
+        empty = self.root / 'empty_ca'
+        empty.mkdir()
+        self.assertIsNone(ui._profile_dir(empty))
+        twmm = empty / 'TWMM'
+        twmm.mkdir()
+        self.assertEqual(ui._profile_dir(empty), str(twmm))
+        twmm_profiles = twmm / 'modprofiles'
+        twmm_profiles.mkdir()
+        self.assertEqual(ui._profile_dir(empty), str(twmm_profiles))
+        wh3_profiles = empty / 'Warhammer3/modprofiles'
+        wh3_profiles.mkdir(parents=True)
+        self.assertEqual(ui._profile_dir(empty), str(wh3_profiles))
 
     def test_window_switching_export_and_back_to_auto(self):
         root = tk.Tk()
@@ -195,8 +224,10 @@ class OfficialOrders(unittest.TestCase):
             self.assertIn('旧版启动器', window.source_menu.entrycget(2, 'label'))
             window.source_menu.invoke(2)
             self.assertFalse(wait().paths)
-            with patch.object(ui.filedialog, 'askopenfilename', return_value=str(self.export)):
+            with (patch.object(ui, '_profile_dir', return_value=str(self.export.parent)),
+                  patch.object(ui.filedialog, 'askopenfilename', return_value=str(self.export)) as ask):
                 window.source_menu.invoke('end')
+            self.assertEqual(ask.call_args.kwargs.get('initialdir'), str(self.export.parent))
             self.assertEqual(wait().paths, (self.c,))
             window.scan_btn.invoke()
             self.assertEqual(wait().manual, self.export)

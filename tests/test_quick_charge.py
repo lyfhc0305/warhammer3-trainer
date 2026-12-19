@@ -2,7 +2,7 @@
 import unittest
 from collections import Counter
 
-from tests import requires_game, test_battle
+from tests import default_ingame, default_ingame_files, requires_game, test_battle
 from tests.pack_sources import source_files
 from build_ingame import build_ingame
 from ingame_preview import unpack
@@ -17,8 +17,8 @@ import army_refresh as ar
 class QuickTests(test_battle.BattleCase):
     @classmethod
     def setUpClass(cls):
-        payload, report = build_ingame()
-        cls.files = unpack(payload)
+        _, report = default_ingame()
+        cls.files = default_ingame_files()
         cls.sources = source_files(cls.files, report)
 
     def setUp(self):

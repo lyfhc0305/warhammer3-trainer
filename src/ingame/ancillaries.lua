@@ -53,8 +53,14 @@ local function create_ancillaries(env)
 
     local function item_label(def)
         if common and common.get_localised_string then
-            local loc = common.get_localised_string('ancillaries_onscreen_name_' .. def.id)
-            if type(loc) == 'string' and loc ~= '' then return loc end
+            local key = (def.mod_token and def.native_key) and ('ancillaries_onscreen_name_' .. def.native_key)
+                or ('ancillaries_onscreen_name_' .. def.id)
+            local ok, loc = pcall(common.get_localised_string, key)
+            if ok and type(loc) == 'string' and loc ~= '' and loc ~= key
+                and not literal_find(loc, '{{', 1, true)
+                and not literal_find(loc, '[INVALID', 1, true) then
+                return loc
+            end
         end
         return def.label or def.id
     end
@@ -66,9 +72,9 @@ local function create_ancillaries(env)
     end
 
     function api.grant_key(def, faction_name)
-        if def.mod_token then return def.native_key end
+        if def.mod_token and not def.original then return def.native_key end
         local fname = faction_name or ''
-        local sub = def.subcategory or ''
+        local sub = def.subcategory or (def.original and def.original.subcategory) or ''
         if (sub == 'character_rune' or sub == 'banner_rune' or sub == 'engineering_rune')
             and literal_find(fname, '_dwf_', 1, true) then
             return def.id

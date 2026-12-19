@@ -60,7 +60,8 @@ local function read_mod_lists(trace)
                     if not dir then partial=true; return end
                     value=norm:match('([^/]+)$') or value
                     fixed[value:lower()]=dir
-                elseif norm:lower():match('/common/total war warhammer iii/data/[^/]+%.pack$') then
+                elseif norm:lower():match('/common/total war warhammer iii/data/[^/]+%.pack$')
+                    or norm:lower():match('^data/[^/]+%.pack$') then
                     value=norm:match('([^/]+)$')
                     fixed[value:lower()]='data/'
                 end

@@ -193,7 +193,10 @@ def discover_enabled(game, ca=None, *, ignore=(), preload=False, order=None):
                         hint.endswith(f'/common/{game.name.casefold()}/data/{name.casefold()}')):
                     if not preload:
                         raise ValueError('不在当前游戏目录或创意工坊内')
-                    missing.append(f'{value}  （不在已识别的游戏或工坊目录）')
+                    if value.startswith('missing/'):
+                        missing.append(f'{name}  （TWMM 方案中标记为本地缺失）')
+                    else:
+                        missing.append(f'{value}  （不在已识别的游戏或工坊目录）')
                     continue
                 matches = alternatives(name, original)
                 if not matches:
