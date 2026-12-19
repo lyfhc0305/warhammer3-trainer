@@ -24,6 +24,11 @@ def summary(review):
     result = f'Mod 预加载检查完成，合格 {len(preview.units)} 个，跳过 {len(preview.skipped)} 项。'
     if preview.modules.extras:
         result = f'预加载检查完成，精英 {len(preview.units)}、装备 {len(preview.gear)}、Buff {len(preview.buffs)}，跳过 {len(preview.skipped)} 项。'
+    selection = preview.inputs.selection
+    if selection.fallback:
+        result += selection.fallback
+    if selection.omitted:
+        result += f'另有 {len(selection.omitted)} 个 Mod 未参与预加载，详见清单。'
     if preview.warnings:
         result += f'原 Mod 有 {len(preview.warnings)} 项启动风险，请查看详情。'
     if review.uncertain:
@@ -43,6 +48,28 @@ def describe(preview, search='', review=None):
     lines = []
     added = review.added if review else set()
     removed = review.removed if review else {}
+    selection = preview.inputs.selection
+    if not search:
+        if selection.fallback:
+            lines.append((selection.fallback, 'heading'))
+        if selection.manual:
+            lines.append((f'手动选择，仅本窗口有效    {selection.manual}', 'heading'))
+            lines.append(('请在启动游戏时使用同一方案。切换回自动可重新比较清单。', 'row'))
+        if not selection.paths and not selection.omitted:
+            lines.append(('没有已启用的第三方 Mod。请在管理器中启用并保存，或从「清单来源」打开 .twmods 方案。', 'warning'))
+    for title, items, style in (
+            ('未找到的 Mod', selection.missing, 'warning'),
+            ('同名冲突，未选用', selection.ambiguous, 'warning'),
+            ('缺少前置，已跳过', selection.blocked, 'warning'),
+            ('已重新定位', selection.recovered, 'heading')):
+        matches = [item for item in items if search.casefold() in item.casefold()]
+        if matches:
+            lines.append((f'{title}    {len(matches)} 个', style))
+            lines.extend((item, 'row') for item in matches)
+    selection_match = bool(lines)
+    if not search and (selection.missing or selection.ambiguous):
+        lines.append((f'查找目录    ·    清单来源 {selection.source}', 'heading'))
+        lines.extend((str(folder), 'row') for folder in selection.searched)
     if preview.scan:
         scan = preview.scan
         lines.append(('战役装备扫描    ·    ' + scan.status, 'heading'))
@@ -85,11 +112,15 @@ def describe(preview, search='', review=None):
     for name, rows in sorted(groups.items()):
         lines.append((f'{name}    {len(rows)} 个', 'heading'))
         lines.extend((s, 'row') for s in rows)
-    if not groups:
+    if not groups and not (search and selection_match):
         lines.append(('无匹配项目' if search else '未识别到符合条件的项目，现有文件会保留。', 'row'))
     if not search and preview.inputs.sources:
         lines.append(('本次读取顺序    ·    请与实际启动方案核对', 'heading'))
         lines.extend((f"    {i}.  {source['name']}", 'row') for i, source in enumerate(preview.inputs.sources, 1))
+    if not search and selection.orders:
+        lines.append(('启用清单    ·    每次仅读取一个来源', 'heading'))
+        for item in selection.orders:
+            lines.append((('当前    ' if item == selection.chosen else '            ') + item.label, 'row'))
     return lines
 
 
@@ -98,6 +129,7 @@ class Manager:
         self.win, self.game = win, str(game or '')
         self.preview, self.previous, self.busy = None, '', False
         self.review = None
+        self.order = None
         self.modified = False
         ui.setup(win)
         win.title(f'战锤 3 · Mod 预加载  v{VERSION}')
@@ -117,7 +149,15 @@ class Manager:
                                            fg=THEME['muted'], bg=THEME['bg'])
         self.path_label.pack(fill='x', pady=(px(4), 0))
         toggles = tk.Frame(head, bg=THEME['bg'])
-        toggles.pack(anchor='w', pady=(px(6), 0))
+        toggles.pack(fill='x', pady=(px(6), 0))
+        self.source_btn = tk.Menubutton(toggles, text='清单来源  ·  自动  ▾', font=ui.font(win, 'sm'),
+                                        bg=THEME['card'], fg=THEME['gold'], activebackground=THEME['input_bg'],
+                                        activeforeground=THEME['gold'], padx=px(10), pady=px(4), bd=0)
+        self.source_btn.pack(side='right')
+        self.source_menu = tk.Menu(self.source_btn, tearoff=False, font=ui.font(win, 'sm'),
+                                   bg=THEME['card'], fg=THEME['ink'], activebackground=THEME['input_bg'],
+                                   activeforeground=THEME['gold'])
+        self.source_btn.configure(menu=self.source_menu)
         self.options, self.buttons = {}, {}
         defaults = preload.Modules.for_preview()
         for key, label in (('elites', '精英'), ('gear', '装备（试用）'), ('buffs', '特殊 Buff（试用）')):
@@ -142,8 +182,8 @@ class Manager:
         warning = ui.card(win, padx=14, pady=10)
         warning.pack(side='bottom', fill='x', padx=pad, pady=px(12))
         ui.label(warning, '仅用于单人战役   ·   安装器版与工坊版主包二选一', 'body_b', fg=THEME['gold']).pack(anchor='w')
-        ui.label(warning, '生成后在启动器勾选 wh3pt_mod_elites.pack。增删、更新 Mod 或调整顺序后请重新检查。'
-                 '\n直接从 Steam 启动时不会检查。请为旧档保留对应的独立包和原 Mod。', 'sm',
+        ui.label(warning, '仅扫描所选清单中已启用的 Mod。生成后请在同一方案勾选 wh3pt_mod_elites.pack。'
+                 '\n更改 Mod 或顺序后请重新检查。Steam 直接启动时不会检查，请为旧档保留原包。', 'sm',
                  justify='left', fg=THEME['muted'], wraplength=px(590)).pack(anchor='w', pady=(px(3), 0))
 
         panel = ui.card(win, padx=14, pady=12)
@@ -198,8 +238,34 @@ class Manager:
             if p.name.lower() == 'data' and (p.parent / 'Warhammer3.exe').is_file():
                 folder = str(p.parent)
             self.game = folder
+            self.order = None
             self.path_label.set_text(folder)
             self.refresh(detect=True)
+
+    def select_order(self, path):
+        if self.busy:
+            return
+        self.order = path
+        self.refresh()
+
+    def open_profile(self):
+        path = filedialog.askopenfilename(parent=self.win, title='选择抢先体验版中保存的启用方案',
+                                          filetypes=[('TWMM 方案', '*.twmods')])
+        if path:
+            self.select_order(Path(path))
+
+    def update_orders(self, orders):
+        menu = self.source_menu
+        menu.delete(0, 'end')
+        mode = '手动' if self.order else '自动'
+        self.source_btn.configure(text=f'清单来源  ·  {mode}  ▾')
+        menu.add_command(label='自动选择   ·   优先较新，空清单用另一版', command=lambda: self.select_order(None))
+        menu.add_separator()
+        for item in orders:
+            menu.add_command(label=item.label, command=lambda path=item.path: self.select_order(path))
+        if orders:
+            menu.add_separator()
+        menu.add_command(label='打开抢先体验版方案 (.twmods)…', command=self.open_profile)
 
     def render(self):
         if self.preview:
@@ -213,6 +279,7 @@ class Manager:
         self.text.configure(state='disabled')
 
     def controls(self):
+        self.source_btn.configure(state='disabled' if self.busy else 'normal')
         for button in self.buttons.values():
             button.configure(state='disabled' if self.busy else 'normal')
         self.browse_btn.set_enabled(not self.busy)
@@ -271,12 +338,14 @@ class Manager:
         self.show([])
         game = self.game
         modules = None if detect else self.modules()
-        self.run('正在检查 Mod…', lambda: store.review(game, modules=modules), self.ready)
+        order = self.order
+        self.run('正在检查 Mod…', lambda: store.review(game, modules=modules, order=order), self.ready)
 
     def ready(self, review):
         self.review = review
         self.preview, self.previous = review.preview, review.previous
         preview = review.preview
+        self.update_orders(preview.inputs.selection.orders if preview else review.orders)
         self.close_btn.set_text('关闭')
         if review.error:
             self.title.configure(text='检查未完成')
@@ -316,9 +385,12 @@ class Manager:
             self.title.configure(text='未选择预加载内容')
             state = ('原包仍保留。要全部关闭，请在启动器取消勾选独立包。' if self.previous
                      else '请选择需要预加载的内容。精英动态扫描仍可用。')
-        source = preview.inputs.selection.source or '未发现清单'
+        selection = preview.inputs.selection
+        source = selection.chosen.label if selection.chosen else selection.source or '未发现清单'
+        if selection.omitted:
+            state = f'未找到 {len(selection.missing)} · 同名冲突 {len(selection.ambiguous)} · 缺前置 {len(selection.blocked)}。' + state
         self.status.configure(text=f'{source}    ·    {len(preview.inputs.sources)} 个来源包    ·    {state}',
-                              fg=THEME['red'] if review.at_risk or preview.warnings else THEME['muted'])
+                              fg=THEME['red'] if review.at_risk or preview.warnings or selection.omitted else THEME['muted'])
         action = '刷新预加载包' if self.previous else '生成预加载包'
         if preview.scan and preview.scan.used:
             action = '补全并刷新预加载包'
@@ -340,6 +412,13 @@ class Manager:
         if preview.modules.extras:
             prompt = (f'将 {len(preview.units)} 个精英、{len(preview.gear)} 件装备、{len(preview.buffs)} 个特殊 Buff'
                       f'写入 data/{preload.NAME}。跳过 {len(preview.skipped)} 项。请先用新档测试。\n')
+        selection = preview.inputs.selection
+        if selection.manual or selection.fallback:
+            prompt += selection.fallback + f'本次使用 {selection.source}，请确认与实际启动方案一致。\n'
+        if selection.omitted:
+            prompt += (f'未找到 {len(selection.missing)} 个 Mod，同名冲突 {len(selection.ambiguous)} 个，'
+                       f'缺少前置 {len(selection.blocked)} 个。本次只使用其余 {len(preview.inputs.sources)} 个来源包。'
+                       '请核对清单，确认继续。此操作不会在启动器中停用这些 Mod。\n')
         if (self.review.installed or {}).get('extras'):
             gear, buffs = self.review.removed_extras
             if gear or buffs:
@@ -387,7 +466,7 @@ class Manager:
             messagebox.showerror('恢复备份', str(exc), parent=self.win)
             return
         if messagebox.askokcancel('恢复预加载包', prompt, parent=self.win):
-            self.run('正在验证备份…', lambda: store.restore(game, filename, previous),
+            self.run('正在验证备份…', lambda: store.restore(game, filename, previous, order=self.order),
                      self._finish('已恢复备份。请核对启动器中的勾选状态。'), keep_preview=True)
 
 
@@ -414,6 +493,8 @@ def smoke(report, game):
         preview = manager.preview
         if not preview or manager.busy:
             raise ValueError(manager.text.get('1.0', 'end').strip() or '扫描超时')
+        if not manager.source_menu.index('end') or manager.order is not None:
+            raise ValueError('启用清单菜单初始化失败')
         initial = manager.modules()
         if initial != preview.modules or initial != preload.Modules.for_preview(manager.review.installed):
             raise ValueError('预加载初始勾选与预览或已有包不一致')
@@ -434,6 +515,9 @@ def smoke(report, game):
                         or (not opts.gear and preview.gear) or (not opts.buffs and preview.buffs)):
                     raise ValueError('开关和预览结果不一致')
                 steps.append([len(preview.units), len(preview.gear), len(preview.buffs)])
+        selection = preview.inputs.selection
+        if selection.missing and '未找到的 Mod' not in manager.text.get('1.0', 'end'):
+            raise ValueError('预加载窗口未列出缺失的 Mod')
         manager.query.set('山海池')
         special = sum(u['shanhai'] for u in preview.units)
         can_write = manager.review.can_save
@@ -445,9 +529,11 @@ def smoke(report, game):
             raise ValueError('安装后检查结果未能复用')
         ready.win.destroy()
         result = dict(version=VERSION, api=preload.API, initial=vars(initial), modules=vars(preview.modules), steps=steps,
+                      source=selection.source, fallback=selection.fallback, order_count=len(selection.orders),
                       units=len(preview.units), skipped=preview.skipped, notes=preview.notes,
                       warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs),
                       shanhai=special, ui_checked=True, review_reused=True, sources=len(preview.inputs.sources),
+                      missing=len(selection.missing), ambiguous=len(selection.ambiguous), blocked=len(selection.blocked),
                       signature=preview.inputs.signature, sha256=sha(preview.payload))
         if preview.payload:
             with tempfile.TemporaryDirectory() as tmp:

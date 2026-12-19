@@ -827,6 +827,8 @@ class Installer(tk.Tk):
             preview = review.preview
             source = preview.inputs.selection.source or '未发现清单'
             notes.append(f'{source}，读取 {len(preview.inputs.sources)} 个来源包。')
+            if preview.inputs.selection.omitted or preview.inputs.selection.recovered or preview.inputs.selection.fallback:
+                notes.append(preview.inputs.selection.diagnostics())
             if preview.warnings:
                 notes.append('原 Mod 仍有启动风险，请先更新或停用相关来源包后再检查。')
                 notes.extend(preview.warnings[:6])
@@ -1111,10 +1113,10 @@ class Installer(tk.Tk):
 
     def _launch_steam(self, steam_dir, source):
         try:
-            if source == 'TWMM/used_mods.txt':
+            if source.startswith('TWMM/'):
                 messagebox.showinfo('请从 TWMM 启动游戏',
-                                    '检测到当前启用清单来自 TWMM（TWMM/used_mods.txt）。\n'
-                                    '直接通过 Steam 会打开官方启动器并加载另一套清单，请在 TWMM 中启动游戏。')
+                                    f'检测到当前启用清单来自抢先体验版（{source}）。\n'
+                                    '请在 Steam 中选择「MOD 管理器（抢先体验）」，核对勾选后启动游戏。')
                 return
             if source == '20190104-moddata.dat':
                 os.startfile('steam://rungameid/1142710')

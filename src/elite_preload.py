@@ -1,6 +1,6 @@
 """Data-only, local WH3 Mod pack. No core rewrites and no executable content."""
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 import re
@@ -11,6 +11,7 @@ from elite_mods import ModRegiments, Selection, discover_enabled
 import elite_safety as safety
 import gear_scan
 import mod_extras
+from mod_orders import TRAINER_PACKS as OWN
 from game_compat import check_startup_tables, content_digest, database_digest, game_version, read_manifest
 from pack_io import read_pack, write_pack
 from shop_addon import decode_loc, encode_loc
@@ -26,7 +27,6 @@ API = 1
 GAME_VERSION = '9.0.6'
 MAX_UNITS = 2048
 SPECIAL = 'deer_shanhai'
-OWN = {NAME, 'wh3pt_local_elites.pack', *(f'wh3pt_ws_{k}.pack' for k in ('core','army','agents','slots','towns'))}
 TABLES = set(ROR_JUNCTION_FIELDS) | {
     'effect_bonus_value_missile_weapon_junctions_tables', 'campaign_mercenary_unit_character_level_restrictions_tables',
     'mercenary_pools_tables', 'mercenary_unit_groups_tables', 'mercenary_pool_to_groups_junctions_tables',
@@ -130,8 +130,8 @@ class Preview:
     scan: gear_scan.Scan | None = None
 
 
-def selection_for(game, ca=None):
-    return discover_enabled(game, ca, ignore=OWN)
+def selection_for(game, ca=None, *, order=None):
+    return discover_enabled(game, ca, ignore=OWN, preload=True, order=order)
 
 
 def _dependencies(path):
@@ -150,6 +150,63 @@ def _dependencies(path):
     if len(parts) != count + 1 or parts[-1]:
         raise ValueError('依赖清单损坏')
     return [v.decode('utf-8').casefold() for v in parts[:-1]]
+
+
+def _stock_dependencies(data, required):
+    """Check only dependencies named in the game's stock manifest."""
+    if not required:
+        return set()
+    stock = {'db.pack'}
+    try:
+        manifest = (data / 'manifest.txt').read_text(encoding='utf-8-sig')
+        stock.update(line.split('\t', 1)[0].casefold() for line in manifest.splitlines())
+    except (OSError, UnicodeError):
+        pass
+    present = set()
+    for name in required & stock:
+        if Path(name).name != name or not name.endswith('.pack') or ':' in name:
+            continue
+        try:
+            path = data / name
+            if path.resolve().parent != data:
+                continue
+            with path.open('rb') as stream:
+                head = stream.read(8)
+            if len(head) == 8 and head[:4] == b'PFH5' and (head[4] & 7) in (0, 1, 2):
+                present.add(name)
+        except OSError:
+            continue
+    return present
+
+
+def _usable_sources(sel, data):
+    """Resolve the full dependency chain before any DB, text or model enters a shared index."""
+    dependencies = {}
+    for path in sel.paths:
+        try:
+            dependencies[path] = _dependencies(path)
+        except (OSError, ValueError, struct.error) as exc:
+            raise ValueError(f'{path.name} 读取依赖失败。{exc}') from exc
+    available = {path.name.casefold() for path in sel.paths}
+    required = {name for deps in dependencies.values() for name in deps}
+    available.update(_stock_dependencies(data, required - available))
+    while True:
+        drop = {path.name.casefold() for path, deps in dependencies.items()
+                if path.name.casefold() in available and not available.issuperset(deps)}
+        if not drop:
+            break
+        available.difference_update(drop)
+    keep, blocked = [], []
+    for path, deps in dependencies.items():
+        missing = sorted(set(deps) - available)
+        if missing:
+            blocked.append(f'{path.name}  缺少已启用的前置包 ' + '、'.join(missing))
+        else:
+            keep.append(path)
+    filtered = replace(sel, paths=tuple(keep), blocked=tuple(blocked))
+    if not keep and filtered.omitted:
+        raise ValueError('没有可读取的来源包，原预加载包已保留。\n' + filtered.diagnostics())
+    return filtered, dependencies
 
 
 def _database_or_text(name, wanted):
@@ -173,29 +230,19 @@ def _extract(files, index, source=''):
                     index.add(table, version, rows, source)
 
 
-def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules()):
+def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules(), order=None):
     game = game_path(game)
     if game_version(game) != GAME_VERSION:
         raise ValueError(f'本工具仅支持游戏 {GAME_VERSION}，请核对游戏目录和版本')
-    sel = selection_for(game, ca)
+    sel = selection_for(game, ca, order=order)
     if sel.issues:
-        raise ValueError('启用清单不完整，请先处理\n' + '\n'.join(sel.issues[:8]))
+        raise ValueError('清单或文件异常，请先处理\n' + '\n'.join(sel.issues) + '\n' + sel.diagnostics())
     if 'wh3pt_local_elites.pack' in sel.requested:
         raise ValueError('请先停用旧版 wh3pt_local_elites.pack')
     core = game / 'data' / PACK_NAME
     if core.is_file() and (read_manifest(core) or {}).get('elite_mods'):
         raise ValueError('旧版主包已包含第三方精英副本，请先备份旧档并更新主包')
-    available = {p.name.casefold() for p in sel.paths}
-    if len(available) != len(sel.paths):
-        raise ValueError('清单含多个同名包，无法确定加载顺序')
-    for stock in (game / 'data').glob('*.pack'):
-        try:
-            with stock.open('rb') as f:
-                head = f.read(8)
-            if len(head) == 8 and head[:4] == b'PFH5' and (head[4] & 7) in (0, 1, 2):
-                available.add(stock.name.casefold())
-        except OSError:
-            continue
+    sel, dependencies = _usable_sources(sel, game / 'data')
     db = database_digest(game)
     sources, legacy, combined, equipment = [], [], [], []
     wanted_tables = INPUT_TABLES if modules.elites else frozenset()
@@ -206,10 +253,7 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules()):
     appearance = modules.elites or modules.gear
     for path in sel.paths:
         try:
-            deps = _dependencies(path)
-            missing = set(deps) - available
-            if missing:
-                raise ValueError('缺少已启用的前置包 ' + '、'.join(sorted(missing)))
+            deps = dependencies[path]
             models, icons, maps = {}, set(), []
             def collect(name, size):
                 # Only index model filenames. Geometry may be multiple GiB.
@@ -420,12 +464,12 @@ def _payload(files, metadata):
     return write_pack(files, pack_type=3, compress=True), marker['content']
 
 
-def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, replay=None):
+def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, replay=None, order=None):
     """Build a preview in memory only. An empty preview never removes an old pack."""
     game = game_path(game)
     index = safety.UnitSafety()
     raw_packs = {}
-    inputs = capture(game, ca, tables=index, raw_packs=raw_packs, modules=modules)
+    inputs = capture(game, ca, tables=index, raw_packs=raw_packs, modules=modules, order=order)
     if not inputs.sources or not (modules.elites or modules.extras):
         return Preview(game, inputs, [], [], b'', previous, modules=modules)
     if modules.elites or modules.gear:
@@ -469,7 +513,7 @@ def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, r
             if scan and mod_extras.LOC in files:
                 meta['gear_scan'] = gear_scan.validate_saved(scan.used)
         payload, content = _payload(files, meta)
-    if selection_for(game, ca).signature != inputs.selection.signature or database_digest(game) != inputs.database:
+    if selection_for(game, ca, order=order).signature != inputs.selection.signature or database_digest(game) != inputs.database:
         raise ValueError('扫描期间清单或文件发生变化，请重新扫描')
     return Preview(game, inputs, units, skipped, payload, previous, content, tuple(index.warnings),
                    tuple(gear), tuple(buffs), modules, tuple(notes), scan)

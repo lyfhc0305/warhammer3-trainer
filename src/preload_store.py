@@ -60,6 +60,7 @@ class Review:
     installed: dict | None = None
     error: str = ''
     uncertain: bool = False
+    orders: tuple = ()
 
     @property
     def matches(self):
@@ -80,7 +81,7 @@ class Review:
     def show_after_install(self):
         if self.at_risk or self.error:
             return self.at_risk or bool(self.previous)
-        return bool(self.preview.warnings) or (
+        return bool(self.preview.warnings or self.preview.inputs.selection.omitted or self.preview.inputs.selection.fallback) or (
             not self.matches and bool(self.previous or self.preview.payload or self.preview.skipped))
 
     @property
@@ -105,7 +106,7 @@ class Review:
         return {key: source for key, source in self.installed['units'].items() if key not in ids}
 
 
-def review(game, ca=None, *, modules=None):
+def review(game, ca=None, *, modules=None, order=None):
     """A broken optional add-on must not invalidate a successfully installed clean core."""
     try:
         game = game_path(game)
@@ -116,10 +117,10 @@ def review(game, ca=None, *, modules=None):
         previous, installed = current(game)
         if modules is None:
             modules = preload.Modules.for_preview(installed)
+        options = {'order': order} if order else {}
         if installed and modules.gear:
-            preview = preload.generate(game, ca, previous, modules=modules, installed=installed)
-        else:
-            preview = preload.generate(game, ca, previous, modules=modules)
+            options['installed'] = installed
+        preview = preload.generate(game, ca, previous, modules=modules, **options)
         if current(game)[0] != previous:
             raise ValueError('原扩展包在检查期间发生变化，请重新扫描')
         return Review(preview, previous, installed, uncertain=bool(previous and not preview.inputs.selection.source))
@@ -127,11 +128,13 @@ def review(game, ca=None, *, modules=None):
         # Even if no preview can be built, offer backup/removal for a recognised
         # old pack and warn when the launcher may still be loading it.
         try:
-            sel = selection_for(game, ca)
+            sel = selection_for(game, ca, order=order)
             uncertain = NAME in sel.requested or (target_path(game).exists() and not sel.source)
+            orders = sel.orders
         except (OSError, ValueError):
             uncertain = True
-        return Review(None, previous, installed, str(exc) or type(exc).__name__, uncertain)
+            orders = ()
+        return Review(None, previous, installed, str(exc) or type(exc).__name__, uncertain, orders)
 
 
 def check_launch(game, ca=None):
@@ -176,7 +179,7 @@ def _backup(game, target, previous):
     return dest
 
 
-def _replace(game, payload, previous, ca):
+def _replace(game, payload, previous, ca, reviewed=None, order=None):
     path = _check_target(game, previous)
     with tempfile.TemporaryDirectory() as folder:
         probe = Path(folder) / NAME
@@ -184,7 +187,14 @@ def _replace(game, payload, previous, ca):
         info = inspect_pack(probe)
     # Rebuild from the active sources. An old backup may contain previously
     # accepted unsafe units even when the enabled packs have never changed.
-    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info), replay=info)
+    live = preload.generate(game, ca, modules=preload.Modules.from_pack(info), replay=info,
+                            order=reviewed.manual if reviewed else order)
+    current_list = live.inputs.selection
+    if reviewed and reviewed.source != current_list.source:
+        raise ValueError('启用清单来源已切换，请重新扫描。原包未动。')
+    if reviewed and (reviewed.omitted != current_list.omitted or reviewed.recovered != current_list.recovered):
+        raise ValueError('未找到或重新定位的 Mod 已变化，请重新扫描。原包未动。\n' +
+                         current_list.diagnostics())
     if not _same_sources(info, live.inputs):
         raise ValueError('游戏或 Mod 清单已变化，请恢复对应组合或重新扫描。原包未动。')
     if not _same_result(info, live):
@@ -214,7 +224,7 @@ def _replace(game, payload, previous, ca):
 def save(game, preview: Preview, ca=None):
     if not preview.payload or preview.game != game_path(game):
         raise ValueError('目录已改变或未找到可用内容，不写入空包')
-    return _replace(game, preview.payload, preview.previous, ca)
+    return _replace(game, preview.payload, preview.previous, ca, preview.inputs.selection)
 
 
 @exclusive_pack_operation
@@ -229,7 +239,7 @@ def remove(game, previous):
 
 
 @exclusive_pack_operation
-def restore(game, filename, previous, ca=None):
+def restore(game, filename, previous, ca=None, *, order=None):
     path = Path(filename)
     if (path.is_symlink() or path.is_junction() or not path.is_file()
             or path.resolve().parent != backups(game).resolve()):
@@ -238,4 +248,4 @@ def restore(game, filename, previous, ca=None):
     payload = path.read_bytes()
     if path.name != sha(payload) + '.pack':
         raise ValueError('精英包备份已损坏')
-    return _replace(game, payload, previous, ca)
+    return _replace(game, payload, previous, ca, order=order)
