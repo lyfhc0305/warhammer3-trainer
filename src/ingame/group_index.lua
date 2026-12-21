@@ -1,9 +1,9 @@
--- Only recruitment tables and the two columns needed for each UI category join.
+-- Recruitment and character scans use separate table lists and read budgets.
 -- No scripts from packs, no dependency paths and no arbitrary working directories.
 -- Keep only IDs, not file handles or engine objects, between campaign updates.
-local function create_group_index(trace,categories,base_pools)
+local function create_group_index(trace,categories,base_pools,characters)
     local sub,find,byte=string.sub_lua or string.sub,string.find_lua or string.find,string.byte_lua or string.byte
-    local layouts=categories and categories.layouts or {}
+    local layouts=characters and characters.layouts or categories and categories.layouts or {}
     local renown_source='wh3_main_regiments_of_renown_pool'
     base_pools=base_pools or {}
     local function num(s,p,n)
@@ -40,6 +40,44 @@ local function create_group_index(trace,categories,base_pools)
         local count=get(4)
         assert(count<=4096)
         local out={}
+        if characters then
+            local plan=assert(layouts[table_name][v],'unknown character table version')
+            for i=1,count do
+                local row={}
+                for _,op in ipairs(plan) do
+                    local value
+                    if op[1]=='b' then
+                        local flag=get(1)
+                        assert(flag==0 or flag==1)
+                        value=flag==1
+                    elseif op[1]=='i' then value=get(4)
+                    elseif op[1]=='f' then pos=pos+4
+                    elseif op[1]=='q' then pos=pos+8
+                    elseif op[1]=='s' then
+                        if op[2]=='' then
+                            local n=get(2)
+                            assert(pos+n<=#s+1)
+                            pos=pos+n
+                        else value=key() end
+                    elseif op[1]=='o' then
+                        if op[2]=='' then
+                            local p=get(1)
+                            assert(p==0 or p==1)
+                            if p==1 then
+                                local n=get(2)
+                                assert(pos+n<=#s+1)
+                                pos=pos+n
+                            end
+                        else value=optional() end
+                    else error('unknown character field') end
+                    assert(pos<=#s+1)
+                    if op[2]~='' then row[op[2]]=value end
+                end
+                out[i]=row
+            end
+            assert(pos==#s+1)
+            return out
+        end
         if layouts[table_name] then
             local plan=assert(layouts[table_name][v],'unknown category table version')
             for i=1,count do
@@ -110,7 +148,11 @@ local function create_group_index(trace,categories,base_pools)
         local idx=f:read(size)
         assert(#idx==size)
         local idx_low=idx:lower()
-        if not find(idx_low,'mercenary_',1,true) and not find(idx_low,'main_units_tables',1,true)
+        if characters then
+            if not find(idx_low,'agent_subtypes_tables',1,true)
+                and not find(idx_low,'character_skill_node_sets_tables',1,true)
+                and not find(idx_low,'main_units_tables',1,true) then return {},{} end
+        elseif not find(idx_low,'mercenary_',1,true) and not find(idx_low,'main_units_tables',1,true)
             and not find(idx_low,'ui_unit_groupings_tables',1,true) then return {},{} end
         -- Keep both words exact even when Lua numbers have a 24-bit mantissa.
         -- Large skipped textures can themselves be bigger than 16 MiB.
@@ -124,7 +166,7 @@ local function create_group_index(trace,categories,base_pools)
             local stop=find(idx,'\0',pos+1,true)
             assert(stop and stop-pos<2048)
             local tab=sub(idx_low,pos+1,stop-1):match('^db[/\\]([%w_]+)[/\\]')
-            if accepted[tab] then
+            if not characters and accepted[tab] then
                 local bytes=blocks*65536+n
                 if bytes>0 and bytes<=131072 and #items<128 and compressed<=1 then
                     items[#items+1]={high=high,low=low,size=bytes,z=compressed==1,tab=tab}
@@ -163,6 +205,7 @@ local function create_group_index(trace,categories,base_pools)
     local function index_plan(plan,later,done)
         local names,dirs=plan.names,plan.dirs
         local db,seen_links=empty(),{}
+        if characters then db.characters={types={},subtypes={},castes={}} end
         db.complete=not plan.partial
         local index,total,opened,checked=0,0,0,0
         local ui_total,ui_checked,ui_skipped,ui_attempts=0,0,0,0
@@ -191,7 +234,10 @@ local function create_group_index(trace,categories,base_pools)
             local raw=f:read(item.size+skip)
             assert(raw and #raw==item.size+skip,'short DB read')
             if skip>0 then raw=sub(raw,skip+1) end
-            if item.z then raw=decode_group_frame(raw,131072) end
+            if item.z then
+                local limit=characters and is_ui and math.min(1048576,8388608-ui_total) or 131072
+                raw=decode_group_frame(raw,limit)
+            end
             return raw
         end
         local function read_one(f,item)
@@ -205,6 +251,11 @@ local function create_group_index(trace,categories,base_pools)
             local raw=read_table(f,item,true)
             ui_total=ui_total+#raw
             assert(ui_total<=8388608)
+            if characters then
+                characters.add(db.characters,item.tab,rows(item.tab,raw),names[index])
+                ui_checked=ui_checked+1
+                return
+            end
             local dest=item.tab=='main_units_tables' and db.unit_groups or db.parents
             for k,v in pairs(rows(item.tab,raw)) do
                 -- The first enabled pack wins, as in the installer catalog.
@@ -245,6 +296,7 @@ local function create_group_index(trace,categories,base_pools)
             local name=names[index]
             if not name then
                 db.warning=not db.complete or ui_skipped>0
+                if characters then return done(db) end
                 trace('mod groups indexed',opened,checked,db.complete,plan.source)
                 trace('mod category tables',ui_checked,ui_skipped)
                 return done(db)
@@ -292,8 +344,12 @@ local function create_group_index(trace,categories,base_pools)
         -- the live roster without ever merging records between profiles.
         local function next_plan()
             n=n+1
-            if not plans[n] or (best and score==needed and best.complete) then
+            if not plans[n] or (not characters and best and score==needed and best.complete) then
                 data=best or empty()
+                if characters then
+                    trace('mod characters',data.source or 'none',data.matches and #data.matches or 0,data.warning or not best)
+                    return done(data.matches or {},data.warning or not best)
+                end
                 if not best and needed>0 then data.warning=true end
                 data.loaded=true
                 trace('mod list selected',data.source or 'none',score,needed)
@@ -301,6 +357,14 @@ local function create_group_index(trace,categories,base_pools)
             end
             index_plan(plans[n],later,function(db)
                 db.source=plans[n].source
+                if characters then
+                    db.matches=characters.resolve(db.characters)
+                    db.characters=nil
+                    if #db.matches>score or (#db.matches==score and best.warning and not db.warning) then
+                        best,score=db,#db.matches
+                    end
+                    return next_plan()
+                end
                 local hits,count={},0
                 for _,id in pairs(db.groups) do hits[id]=true end
                 for id in pairs(live or {}) do

@@ -493,12 +493,12 @@ PANEL_LUA_FILES = (
     'mod_catalog.lua', 'buff_link.lua', 'buffs.lua', 'manual_battle.lua', 'target_actions.lua', 'mortarchs.lua',
     'town_tiers.lua', 'auto_upgrade.lua', 'auto_skills.lua', 'teleport.lua', 'ancillaries.lua',
     'campaign_ops.lua', 'income.lua', 'profile.lua', 'preload.lua', 'group_frame.lua',
-    'mod_list.lua', 'group_index.lua', 'runtime_elites.lua', 'gear_scan.lua', 'elite_tabs.lua', 'kit.lua',
+    'mod_list.lua', 'group_index.lua', 'character_spawn.lua', 'runtime_elites.lua', 'gear_scan.lua', 'elite_tabs.lua', 'kit.lua',
     'faction_mechanics.lua', 'faction_actions.lua', 'faction_view.lua', 'views.lua', 'panel.lua',
 )
 
 BATTLE_LUA_FILES = (
-    'quick_charge.lua', 'mod_catalog.lua', 'buff_link.lua', 'battle_buffs.lua', 'general.lua', 'general_tactics.lua', 'battle.lua',
+    'mod_catalog.lua', 'quick_charge.lua', 'buff_link.lua', 'battle_buffs.lua', 'general.lua', 'general_tactics.lua', 'battle.lua',
 )
 
 
@@ -871,6 +871,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
         for f in catalog if not f.get('income') and not f.get('battle_setting')
     ]
     bundles.append(dict(bundles[0], key='wh3pt_faction', localised_title='阵营专属'))
+    bundles.append(dict(bundles[0], key='wh3pt_army_standby', localised_title='军队技能准备'))
     bundles.append(dict(bundles[0], key='wh3pt_special', localised_title='特殊 Buff'))
     bundles.append(dict(key='wh3pt_native_ror', localised_title='精英无限招募',
         localised_description='', bundle_target='faction', priority=0, ui_icon='',
@@ -937,6 +938,8 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     # Movie packs load before campaign scripts. Never depend on a third-party
     # main/land unit or on the launcher's potentially stale selection here.
     strategic = strategic_catalog(game, core_files=files)
+    from character_data import SOURCE_TABLES as CHARACTER_TABLES, character_catalog
+    strategic['characters'] = character_catalog(game)
     files.update(faction_files(game, strategic))
     strategic['buffs'], buff_scan = special_buffs.scan(game, ability_tables, occupied_ids, files)
     if not buff_scan['enabled']:
@@ -987,6 +990,7 @@ def build_ingame(game=GAME, addons=None, local_dir=None, workshop=None):
     check_startup_tables(files)
     merged = merge_generated_tables(files)
     shipped = {n.split('\\')[1] for n in files if n.startswith('db\\')}
+    shipped.update(CHARACTER_TABLES)
     if buff_scan["enabled"]:
         shipped.update(special_buffs.SOURCE_TABLES)
     files[MANIFEST] = make_manifest(
@@ -1021,6 +1025,8 @@ def rebuild_ui_only(pack_path):
     if not current.startswith(head):
         raise ValueError('现有 Pack 中找不到功能目录')
     catalog_line = current[:current.index('\n')]
+    if '["characters"]' not in catalog_line or '["castes"]' not in catalog_line:
+        raise ValueError('旧包缺少角色目录，请重新生成完整主包')
     if '["chieftain_units"]' not in catalog_line:
         raise ValueError('旧包没有酋长库存目录，请完整重建 Pack')
     if '["faction_perks"]' not in catalog_line:
@@ -1040,7 +1046,8 @@ def rebuild_ui_only(pack_path):
     battle_path = 'script\\battle\\mod\\wh3pt_battle.lua'
     quick_prefix = b'local QUICK_DATA = '
     quick_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(quick_prefix)), None)
-    if not quick_line or b'["casts"]' not in quick_line or '["early_passives"]' not in catalog_line:
+    if (not quick_line or b'["casts"]' not in quick_line or b'["ordinary"]' not in quick_line
+            or '["early_passives"]' not in catalog_line or '["standby"]' not in catalog_line):
         raise ValueError('旧包没有特殊充能数据，请完整重建 Pack')
     prefix = b'local BUFF_DATA = '
     buff_line = next((line for line in files.get(battle_path, b'').splitlines() if line.startswith(prefix)), None)

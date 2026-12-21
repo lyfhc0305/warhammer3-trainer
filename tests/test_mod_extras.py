@@ -142,7 +142,7 @@ class ExtrasTests(unittest.TestCase):
         import json
         game = self.mixed()
         addon = game / 'data' / ep.NAME
-        all_on = ep.Modules(True, True, True)
+        all_on = ep.Modules(True, True, True, True)
         first = store.review(game, self.ca)
         self.assertEqual(first.preview.modules, all_on)
         self.assertEqual((len(first.preview.units), len(first.preview.gear), len(first.preview.buffs)), (2, 1, 1))
@@ -153,8 +153,10 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(preview.modules, elites)
         files = read_pack_bytes(preview.payload)
         meta = json.loads(files[ep.MARKER])
+        meta.pop('modules', None)
         # Identical elite-only data, but only 2.47 and newer offered a choice.
-        for version, expected in [('2.46.2', all_on), ('2.47.0', elites), ('2.47.1', elites)]:
+        upgraded = ep.Modules(True, False, False, True)
+        for version, expected in [('2.46.2', all_on), ('2.47.0', upgraded), ('2.47.1', upgraded)]:
             with self.subTest(version=version):
                 marker = json.dumps(dict(meta, version=version)).encode()
                 old = write_pack({**files, ep.MARKER: marker}, 3)
@@ -162,7 +164,7 @@ class ExtrasTests(unittest.TestCase):
                 check = store.review(game, self.ca)
                 self.assertEqual(ep.Modules.from_pack(check.installed), elites)
                 self.assertEqual(check.preview.modules, expected)
-                self.assertEqual(check.matches, expected == elites)
+                self.assertEqual(check.matches, expected == upgraded)
                 self.assertEqual(addon.read_bytes(), old)
 
     def test_modules_independent_and_legacy_combined(self):

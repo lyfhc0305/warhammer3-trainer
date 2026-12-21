@@ -1673,6 +1673,7 @@ local K = create_kit({prefix = PREFIX, fonts = UI_FONTS, controls = controls, pa
 elite_tabs = create_elite_tabs({units = STRATEGIC.units, prefix = PREFIX, px = K.px, make = K.make, chars=K.utf8_chars, model=M,
     dynamic=function() return extra.runtime.dynamic_list() end})
 views = create_views({
+    spawn = function() return extra.spawn end,
     buffs = function() return extra.buffs end, faction_actions = function() return extra.faction end,
     prefix = PREFIX, kit = K, model = M, pages = PAGES, commands = COMMANDS, strategic = STRATEGIC,
     presets = {campaign = CAMPAIGN_PRESET, battle = BATTLE_PRESET},
@@ -1723,6 +1724,7 @@ reset_player_context = function(starting)
     -- start() constructs a fresh worker. Only resume a saved adjustment once.
     if auto_skills and not starting then auto_skills.reset() end
     if extra.teleport then extra.teleport.reset() end
+    if extra.spawn then extra.spawn.reset() end
     if extra.ancillaries then extra.ancillaries.reset() end
     if extra.ops then extra.ops.reset() end
     M.selected_cqi, M.busy, M.native_syncing, M.native_ready = nil, false, false, {}
@@ -1774,6 +1776,7 @@ reset_player_context = function(starting)
 end
 
 local F = {
+    spawn=create_character_spawn,
     buffs=create_buffs, faction=create_faction_actions, towns=create_town_tiers, gear_scan=create_gear_scan,
     profile=create_profile, auto_skills=create_auto_skills, target_actions=create_target_actions,
     mortarchs=create_mortarch_actions, auto_upgrade=create_auto_upgrade, teleport=create_teleport,
@@ -1868,6 +1871,10 @@ local function start()
     manual_battle.start()
     income_actions.start()
     local function current_char() return M.selected_cqi and cm:get_character_by_cqi(M.selected_cqi) or nil end
+    extra.spawn=F.spawn({data=STRATEGIC.characters,character=current_char,faction=faction,
+        callback=player_callback,guard=guarded,message=message,prebattle=pre_battle_open,
+        busy=function() return M.busy end,trace=file_journal('wh3pt_characters.log',512*1024),
+        refresh=function() if views.ui.spawn and views.ui.visible then views.refresh() end end})
     -- Register selection tracking BEFORE create_teleport so in registration-ordered
     -- event dispatch, teleport's reselect(mover:cqi()) runs after clear_selection.
     local function char_view_open()

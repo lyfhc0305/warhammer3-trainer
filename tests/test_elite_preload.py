@@ -157,13 +157,14 @@ class ElitePreloadTests(unittest.TestCase):
         files = read_pack(self.path)
         meta = json.loads(files[preload.MARKER])
         meta['version'] = '2.46.0'
+        meta.pop('modules', None)  # v2.46 predates saved module choices
         files[preload.MARKER] = json.dumps(meta).encode()
         old = write_pack(files, 3)
         self.path.write_bytes(old)
         self.list.write_text(ENABLE + ORDER)
         store.check_launch(self.game, self.ca)
         review = self.review()
-        self.assertEqual(review.preview.modules, preload.Modules(True, True, True))
+        self.assertEqual(review.preview.modules, preload.Modules(True, True, True, True))
         self.assertTrue(review.matches)
         self.assertFalse(review.at_risk or review.show_after_install or review.can_save)
         self.assertNotEqual(review.preview.payload, old)

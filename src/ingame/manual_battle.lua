@@ -24,15 +24,19 @@ local function create_manual_battle(env)
         if not force and not dirty then return false end
         core:svr_save_bool('wh3pt_magic_pending', false)
         core:svr_save_bool('wh3pt_quick_enabled', false)
+        core:svr_save_bool('wh3pt_quick_prepared', false)
+        core:svr_save_bool('wh3pt_quick_fixed', false)
         local name = env.faction():name()
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting then cm:remove_effect_bundle('wh3pt_' .. def.id, name) end
+            if def.standby then cm:remove_effect_bundle('wh3pt_' .. def.standby.id, name) end
         end
         local errors = {}
         for _, def in ipairs(env.catalog) do
             if def.manual_battle and not def.battle_setting and env.read_model(def) then
                 errors[#errors + 1] = def.label
             end
+            if def.standby and env.read_model(def.standby) then errors[#errors + 1] = def.standby.label end
         end
         if env.buffs then pcall(function() env.buffs().collect() end) end
         dirty = false
@@ -89,6 +93,21 @@ local function create_manual_battle(env)
         end)
         return not ok or involved
     end
+    -- A dormant roster is optional. Failure must not discard unrelated
+    -- combat settings, or publish a battle switch without its hidden grants.
+    local function prepare(f, def)
+        local ok, err = pcall(function()
+            env.apply_model(f, def, 1)
+            local active, value = env.read_model(def)
+            assert(active and value == 1, '军队技能准备回读失败')
+        end)
+        if not ok then
+            cm:remove_effect_bundle('wh3pt_' .. def.id, f:name())
+            log('army standby unavailable: ' .. tostring(err))
+            assert(not env.read_model(def), '军队技能准备清理失败')
+        end
+        return ok
+    end
     function api.begin(context)
         api.cleanup()
         -- Missing or unknown decision is a failure, never a manual-battle fallback.
@@ -118,6 +137,8 @@ local function create_manual_battle(env)
                     if def.id == 'army_refresh' and active then
                         settings.quick = true
                         settings.fixed = def.charge_by_faction[f:name()] ~= nil
+                    elseif def.standby and not active and battle_involves_player() then
+                        settings.prepared = prepare(f, def.standby)
                     end
                     if def.id == 'vigour' then settings.vigour = active end
                     if def.battle_setting then
@@ -134,6 +155,7 @@ local function create_manual_battle(env)
             core:svr_save_bool('wh3pt_magic_enabled', settings.magic)
             core:svr_save_bool('wh3pt_cooldown_enabled', settings.cooldown)
             core:svr_save_bool('wh3pt_quick_enabled', settings.quick == true)
+            core:svr_save_bool('wh3pt_quick_prepared', settings.prepared == true)
             core:svr_save_bool('wh3pt_quick_fixed', settings.fixed == true)
             core:svr_save_bool('wh3pt_silence_enabled', settings.silence)
             core:svr_save_bool('wh3pt_general_enabled', settings.general)

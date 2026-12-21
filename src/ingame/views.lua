@@ -131,8 +131,11 @@ local function create_views(ctx)
             main, sub = '全部只在手动战斗生效', '战役地图上只保存设置；不影响战前预测和自动结算'
         end
         card(parent, 'strip', CX, 60, CW, 38, '', lit and 'accent' or 'active')
-        label(parent, 'strip_main', CX + 14, 62, CW - 28 - 92, 18, main, lit and 'accent' or 'muted')
-        label(parent, 'strip_sub', CX + 14, 80, CW - 28 - 92, 16, sub, 'hint')
+        local spawn = ui.group=='军队' and not ui.only_favourites
+        local width = CW - 28 - 92 - (spawn and 82 or 0)
+        label(parent, 'strip_main', CX + 14, 62, width, 18, main, lit and 'accent' or 'muted')
+        label(parent, 'strip_sub', CX + 14, 80, width, 16, sub, 'hint')
+        if spawn then button(parent,'spawn_open',CX+CW-170,65,76,28,'生成角色','accent') end
         button(parent, 'favourites_only', CX + CW - 88, 65, 30, 28, ui.only_favourites and '★' or '☆',
             ui.only_favourites and 'chip_on' or 'chip')
         button(parent, 'search_open', CX + CW - 52, 65, 44, 28, '搜索', 'chip')
@@ -239,10 +242,71 @@ local function create_views(ctx)
         end
     end
 
-    -- ------------------------------------------------------------------
+    -- The character picker shares the army tab, search and native scroll list.
+    function D.characters()
+        local parent,s,api=rows_parent,ui.spawn,ctx.spawn()
+        draw_search(parent)
+        button(parent,'spawn_back',CX,98,54,26,'返回','chip')
+        for i,key in ipairs({'本体','Mod','领主','英雄'}) do
+            local active=(i<=2 and s.source==key) or (i>2 and s.kind==key)
+            button(parent,'spawn_filter_'..i,CX+58+(i-1)*56,98,52,26,key,active and 'chip_on' or 'chip')
+        end
+        button(parent,'spawn_scan',CX+CW-108,98,108,26,api.scanning and '扫描中…' or '重扫 Mod','chip')
+            :SetDisabled(api.scanning or api.pending~=nil)
+        local mods=s.source=='Mod'
+        local match,query={},ui.query:lower()
+        for _,r in ipairs(mods and (api.mods or {}) or api.stock) do
+            if (s.kind=='领主')==(r.agent=='general') and (query=='' or
+                literal_find((r.label..' '..r.id..' '..(r.mod or '')):lower(),query,1,true)) then
+                match[#match+1]=r
+            end
+        end
+        local place=M.selected_cqi and selected_name() or '首都'
+        local note=mods and api.warning and ' · 扫描不完整' or ''
+        label(parent,'spawn_location',CX,128,CW,24,#match..' 项 · 在'..place..'附近生成'..note,'muted')
+        s.shown={}
+        if #match==0 then
+            close_list()
+            label(parent,'spawn_empty',CX,184,CW,32,mods and api.scanning and '正在读取启用的 Mod…'
+                or '无匹配角色，请更换筛选或检查已启用的 Mod','quiet_center')
+            return
+        end
+        local pages=math.ceil(#match/LIST_PAGE_SIZE)
+        s.page=math.max(1,math.min(pages,s.page))
+        local start=(s.page-1)*LIST_PAGE_SIZE
+        local count=math.min(#match-start,LIST_PAGE_SIZE)
+        local bottom=K.CONTENT_BOTTOM-(pages>1 and 34 or 0)
+        open_list('spawn:'..s.source..s.kind..s.page..query,count*54-4,154,bottom,54)
+        in_list(function()
+            for i=1,count do
+                local r,y=match[start+i],154+(i-1)*54
+                s.shown[r.id]=r
+                local armed=s.confirm==r and s.anchor==M.selected_cqi
+                local disabled=M.busy or api.pending~=nil or (mods and api.scanning)
+                local sig=table.concat({r.id,r.label,tostring(armed),tostring(disabled),r.mod or ''},'|')
+                list_row('spawn_'..i,y,50,sig,function(holder)
+                    card(holder,'spawn_card_'..i,CX,y,ROW_W,50,'',armed and 'enabled' or 'active')
+                    local title=label(holder,'spawn_title_'..i,CX+10,y+2,ROW_W-110,23,r.label,'body')
+                    local hint=(r.special and '特殊 · ' or '')..(r.mod or r.id)
+                    label(holder,'spawn_detail_'..i,CX+10,y+25,ROW_W-110,20,hint,'hint')
+                    K.tooltip(title,r.label..'\n'..r.id..'\n'..(r.mod or '本体')..' · '..r.agent)
+                    local b=button(holder,'spawn_make_'..r.id,CX+ROW_W-94,y+10,86,30,
+                        armed and '确认生成' or '生成',armed and 'accent' or 'chip')
+                    b:SetDisabled(disabled)
+                    K.tooltip(b,'请先备份存档。跨派系角色可能缺少专属机制。特殊角色已有同类时不可生成。')
+                end)
+            end
+        end)
+        if pages>1 then
+            local y=K.CONTENT_BOTTOM-30
+            button(parent,'spawn_prev',CX,y,64,26,'上页','chip'):SetDisabled(s.page==1)
+            label(parent,'spawn_page',CX+68,y,CW-136,26,s.page..' / '..pages,'quiet_center')
+            button(parent,'spawn_next',CX+CW-64,y,64,26,'下页','chip'):SetDisabled(s.page==pages)
+        end
+    end
+
     -- Rows. The state button only shows and flips the state; a changed value
     -- on a live row grows the row by a line with its own 应用 / 还原 chips.
-    -- ------------------------------------------------------------------
     local function draft_matches(raw, actual)
         local n = tonumber(raw)
         return n ~= nil and actual ~= nil and math.abs(n - actual) <= 0.001
@@ -1185,6 +1249,7 @@ local function create_views(ctx)
             local title = PAGES[ui.group].title
             if ui.sheet then
                 title = M.full_map_pending and '生效与待重试' or '正在生效'
+            elseif ui.spawn then title = '生成领主与英雄 · 试用'
             elseif ui.group == '神器' then
                 local state
                 if M.gear_count == false then
@@ -1232,6 +1297,8 @@ local function create_views(ctx)
             D.skill_editor()
         elseif ui.sheet then
             D.active_sheet(act_list)
+        elseif ui.spawn then
+            D.characters()
         elseif ui.group == '总览' then
             D.home(act_list)
         elseif ui.group == '阵营专属' then
@@ -1448,12 +1515,14 @@ local function create_views(ctx)
 
     local function close_panel()
         V.capture()
+        if ui.spawn then ui.spawn.confirm=nil end
         ui.visible, ui.sheet, ui.overlay, ui.armed = false, false, nil, nil
         if panel then panel:SetVisible(false) end
         if launcher then refit(launcher, '◆ 修改器 [F9]', 'active') end
     end
 
     local function go_page(name)
+        ui.spawn=nil
         ui.buff_page, ui.buff_group = 1, '全部'
         ui.strategic_page, ui.anc_page = 1, 1
         ui.group, ui.sheet, ui.overlay, ui.armed = name, false, nil, nil
@@ -1473,6 +1542,10 @@ local function create_views(ctx)
             render()
             ctx.message('已切换到当前玩家阵营，请重新选择操作')
             return
+        end
+        if ui.spawn and substring(id,1,11)~='spawn_make_' then
+            ui.spawn.confirm=nil
+            if id=='search_go' or id=='search_clear' then ui.spawn.page=1 end
         end
         if id == 'open' then
             if ui.visible then close_panel() else
@@ -1517,6 +1590,34 @@ local function create_views(ctx)
         elseif id == 'clear_filter' then
             V.capture()
             ui.only_favourites, ui.query, ui.search_text = false, '', ''
+        elseif id=='spawn_open' and ui.group=='军队' and not ui.sheet then
+            V.capture()
+            go_page('军队')
+            ui.spawn={source='本体',kind='领主',page=1}
+        elseif ui.spawn and not ui.sheet and substring(id,1,6)=='spawn_' then
+            V.capture()
+            local s,api=ui.spawn,ctx.spawn()
+            if id=='spawn_back' then go_page('军队')
+            elseif id=='spawn_next' then s.page=s.page+1
+            elseif id=='spawn_prev' then s.page=s.page-1
+            elseif id=='spawn_scan' then s.source,s.page='Mod',1; api.scan()
+            elseif id:match('^spawn_filter_[1-4]$') then
+                local i=tonumber(id:match('(%d)$'))
+                if i<=2 then s.source=i==1 and '本体' or 'Mod'
+                else s.kind=i==3 and '领主' or '英雄' end
+                s.page=1
+                if s.source=='Mod' and not api.mods then api.scan() end
+            elseif substring(id,1,11)=='spawn_make_' then
+                local r=s.shown[substring(id,12)]
+                if not r or api.pending or M.busy or (r.mod and api.scanning) then return end
+                if s.confirm==r and s.anchor==M.selected_cqi then
+                    s.confirm=nil
+                    ctx.guarded(function() api.spawn(r,s.anchor) end)
+                else
+                    s.confirm,s.anchor=r,M.selected_cqi
+                    ctx.message('请先备份存档，再次点击生成 · '..r.label)
+                end
+            end
         elseif id == 'search_open' then
             V.capture()
             ui.search_open = true
@@ -1808,6 +1909,7 @@ local function create_views(ctx)
 
     -- A new player faction gets a fresh UI state; saved drafts are the model's.
     function V.reset()
+        ui.spawn=nil
         faction_view.reset()
         cached_items, row_states = nil, nil
         skill_editor = nil

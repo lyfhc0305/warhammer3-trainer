@@ -1,4 +1,4 @@
--- RFC 8878, single-block Zstandard frames used for small PFH5 DB entries.
+-- RFC 8878, bounded Zstandard frames used for PFH5 DB entries.
 -- Read only. No dictionaries, external libraries, scripts or unbounded output.
 -- Unsupported encodings and malformed streams fail inside the caller's pcall.
 local function decode_group_frame(data,limit)
@@ -9,14 +9,15 @@ local function decode_group_frame(data,limit)
         while n>=2 do n=floor(n/2); v=v+1 end
         return v
     end
-    local pos=1
+    local pos,last=1,#data
     local function take(n)
-        assert(n>=0 and pos+n<=#data+1)
+        assert(n>=0 and pos+n<=last+1)
         local s=sub(data,pos,pos+n-1)
         pos=pos+n
         return s
     end
     local function number(n)
+        assert(pos+n<=last+1)
         local v=0
         for i=pos+n-1,pos,-1 do v=v*256+byte(data,i) end
         pos=pos+n
@@ -27,21 +28,22 @@ local function decode_group_frame(data,limit)
     local desc=number(1)
     assert(desc%4==0 and floor(desc/8)%4==0)
     local single=floor(desc/32)%2==1
-    if not single then number(1) end
+    local window=expected
+    if not single then
+        local wd=number(1)
+        window=2^(10+floor(wd/8))*(1+wd%8/8)
+    end
     local sizebytes=({[0]=single and 1 or 0,2,4,8})[floor(desc/64)]
     if sizebytes>0 then assert(number(sizebytes)+(sizebytes==2 and 256 or 0)==expected) end
-    local header=number(3)
-    local size,kind=floor(header/8),floor(header/2)%4
-    local last=#data-(floor(desc/4)%2)*4
-    assert(header%2==1 and pos+(kind==1 and 1 or size)==last+1)
-    if kind==0 then assert(size==expected); return take(size) end
-    if kind==1 then assert(size==expected); return string.rep(take(1),size) end
-    assert(kind==2)
+    local frame_end=#data-(floor(desc/4)%2)*4
+    local block_max=math.min(window,131072)
+    local output,rep,tables,inflate={}, {1,4,8}, {}
+    local ceiling
 
     -- Tables read forward, sequence codes and literal streams read backward.
     local function bits(start,n)
         if n==0 then return 0 end
-        assert(n<=24)
+        assert(n<=24 and start+n<=last*8)
         local first,finish=floor(start/8)+1,floor((start+n-1)/8)+1
         local v=byte(data,finish)%2^((start+n-1)%8+1)
         for i=finish-1,first+1,-1 do v=v*256+byte(data,i) end
@@ -180,18 +182,18 @@ local function decode_group_frame(data,limit)
         if mode<=1 then
             local n
             if fmt%2==0 then n=floor(number(1)/8) else n=floor(number(fmt==1 and 2 or 3)/16) end
-            assert(n<=expected)
+            assert(n<=ceiling-#output)
             if mode==0 then return take(n) end
             return string.rep(take(1),n)
         end
-        assert(mode==2)
         local width=({[0]=10,10,14,18})[fmt]
         -- A combined literal header can be 40 bits wide.
         local at=(pos-1)*8+4
         pos=pos+(width*2+4)/8
         local n,finish=bits(at,width),pos+bits(at+width,width)-1
-        assert(n<=expected and finish<=last)
-        local inflate=huffman()
+        assert(n<=ceiling-#output and finish<=last)
+        if mode==2 then inflate=huffman() end
+        assert(inflate,'missing literal tree')
         if fmt==0 then return inflate(n,finish) end
         local a,b,c=number(2),number(2),number(2)
         local chunk=math.ceil(n/4)
@@ -201,69 +203,97 @@ local function decode_group_frame(data,limit)
         segments[4]=inflate(n-3*chunk,finish)
         return table.concat(segments)
     end
-    local literal=literals()
-    local count=number(1)
-    if count==0 then assert(#literal==expected and pos==last+1); return literal end
-    if count==255 then count=number(2)+32512
-    elseif count>=128 then count=(count-128)*256+number(1) end
-    assert(count<=expected/3)
-    local modes=number(1)
-    assert(modes%4==0)
-    local function decoder(shift,log,default)
-        local mode=floor(modes/2^shift)%4
-        if mode==0 then return build(log,default) end
-        if mode==1 then
-            local symbol=number(1)
-            assert(symbol<#default)
-            return {[0]={symbol=symbol,bits=0,base=0}},0
-        end
-        assert(mode==2)
-        return distribution(log+3,#default-1)
+    local function append(raw)
+        assert(#output+#raw<=ceiling)
+        for i=1,#raw do output[#output+1]=sub(raw,i,i) end
     end
-    local lt,lb=decoder(6,6,{4,3,2,2,2,2,2,2,2,2,2,2,2,1,1,1,2,2,2,2,2,2,2,2,2,3,2,1,1,1,1,1,-1,-1,-1,-1})
-    local ot,ob=decoder(4,5,{1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1})
-    local mt,mb=decoder(2,6,{1,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1})
-    local read=stream(pos,last)
-    local l,o,m=lt[read(lb)],ot[read(ob)],mt[read(mb)]
-    local function lengths(first,base,widths)
-        local rules={}
-        for i,n in ipairs(widths) do
-            rules[first+i-1]={base,n}
-            base=base+2^n
+    local function compressed()
+        local literal=literals()
+        local count=number(1)
+        if count==0 then assert(pos==last+1); return append(literal) end
+        if count==255 then count=number(2)+32512
+        elseif count>=128 then count=(count-128)*256+number(1) end
+        assert(count<=(ceiling-#output)/3)
+        local modes=number(1)
+        assert(modes%4==0)
+        local function decoder(shift,log,default)
+            local mode=floor(modes/2^shift)%4
+            if mode==0 then tables[shift]={build(log,default)}
+            elseif mode==1 then
+                local symbol=number(1)
+                assert(symbol<#default)
+                tables[shift]={{[0]={symbol=symbol,bits=0,base=0}},0}
+            elseif mode==2 then
+                tables[shift]={distribution(log+3,#default-1)}
+            end
+            local prev=assert(tables[shift],'missing sequence table')
+            return prev[1],prev[2]
         end
-        return function(code)
-            if code<first then return code+(first==32 and 3 or 0) end
-            local rule=rules[code]
-            return rule[1]+read(rule[2])
+        local lt,lb=decoder(6,6,{4,3,2,2,2,2,2,2,2,2,2,2,2,1,1,1,2,2,2,2,2,2,2,2,2,3,2,1,1,1,1,1,-1,-1,-1,-1})
+        local ot,ob=decoder(4,5,{1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1})
+        local mt,mb=decoder(2,6,{1,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1})
+        local read=stream(pos,last)
+        local l,o,m=lt[read(lb)],ot[read(ob)],mt[read(mb)]
+        local function lengths(first,base,widths)
+            local rules={}
+            for i,n in ipairs(widths) do
+                rules[first+i-1]={base,n}
+                base=base+2^n
+            end
+            return function(code)
+                if code<first then return code+(first==32 and 3 or 0) end
+                local rule=rules[code]
+                return rule[1]+read(rule[2])
+            end
+        end
+        local litlen=lengths(16,16,{1,1,1,1,2,2,3,3,4,6,7,8,9,10,11,12,13,14,15,16})
+        local matchlen=lengths(32,35,{1,1,1,1,2,2,3,3,4,4,5,7,8,9,10,11,12,13,14,15,16})
+        local at=1
+        for i=1,count do
+            local offset=2^o.symbol+read(o.symbol)
+            local length=matchlen(m.symbol)
+            local n=litlen(l.symbol)
+            assert(at+n-1<=#literal and #output+n+length<=ceiling)
+            for k=at,at+n-1 do output[#output+1]=sub(literal,k,k) end
+            at=at+n
+            if offset>3 then
+                offset=offset-3
+                rep[3],rep[2],rep[1]=rep[2],rep[1],offset
+            else
+                local r=offset+(n==0 and 1 or 0)
+                offset=rep[r] or rep[1]-1
+                if r>2 then rep[3]=rep[2] end
+                if r>1 then rep[2],rep[1]=rep[1],offset end
+            end
+            assert(offset>=1 and offset<=#output and offset<=window)
+            for _=1,length do output[#output+1]=output[#output+1-offset] end
+            if i<count then
+                l=lt[l.base+read(l.bits)]
+                m=mt[m.base+read(m.bits)]
+                o=ot[o.base+read(o.bits)]
+            end
+        end
+        assert(read()==0)
+        append(sub(literal,at))
+    end
+    -- History, repeat offsets and entropy tables persist across blocks of
+    -- one frame only. Never publish a prefix if a later block is corrupt.
+    for _=1,1024 do
+        last=frame_end
+        local header=number(3)
+        local size,kind=floor(header/8),floor(header/2)%4
+        assert(size<=block_max and kind~=3)
+        last=pos+(kind==1 and 1 or size)-1
+        assert(last<=frame_end)
+        ceiling=math.min(expected,#output+block_max)
+        if kind==0 then append(take(size))
+        elseif kind==1 then append(string.rep(take(1),size))
+        else compressed() end
+        pos=last+1
+        if header%2==1 then
+            assert(last==frame_end and #output==expected)
+            return table.concat(output)
         end
     end
-    local litlen=lengths(16,16,{1,1,1,1,2,2,3,3,4,6,7,8,9,10,11,12,13,14,15,16})
-    local matchlen=lengths(32,35,{1,1,1,1,2,2,3,3,4,4,5,7,8,9,10,11,12,13,14,15,16})
-    local output,at,rep={},1,{1,4,8}
-    for i=1,count do
-        local offset=2^o.symbol+read(o.symbol)
-        local length=matchlen(m.symbol)
-        local n=litlen(l.symbol)
-        assert(at+n-1<=#literal and #output+n+length<=expected)
-        for k=at,at+n-1 do output[#output+1]=sub(literal,k,k) end
-        at=at+n
-        if offset>3 then
-            offset=offset-3
-            rep[3],rep[2],rep[1]=rep[2],rep[1],offset
-        else
-            local r=offset+(n==0 and 1 or 0)
-            offset=rep[r] or rep[1]-1
-            if r>2 then rep[3]=rep[2] end
-            if r>1 then rep[2],rep[1]=rep[1],offset end
-        end
-        assert(offset>=1 and offset<=#output)
-        for _=1,length do output[#output+1]=output[#output+1-offset] end
-        if i<count then
-            l=lt[l.base+read(l.bits)]
-            m=mt[m.base+read(m.bits)]
-            o=ot[o.base+read(o.bits)]
-        end
-    end
-    assert(read()==0 and #output+#literal-at+1==expected)
-    return table.concat(output)..sub(literal,at)
+    error('too many DB blocks')
 end

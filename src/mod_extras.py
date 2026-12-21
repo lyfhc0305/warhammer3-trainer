@@ -84,17 +84,17 @@ def _directory(kind, rows):
         (f'{prefix}_{token}_{i}', v, False) for i, v in enumerate(values, 1)]
 
 
-def _inputs(game, packs, modules, warnings, shared_labels=None):
-    wanted = set()
-    if modules.gear:
+def _inputs(game, packs, modules, warnings, shared_labels=None, *, only=None):
+    wanted = set(only or ())
+    if only is None and modules.gear:
         wanted.update(GEAR_SOURCES)
-    if modules.buffs:
+    if only is None and modules.buffs:
         wanted.update(BUFF_SOURCES)
     reserved, numeric = set(), {}
     stock, extra, origins = defaultdict(list), defaultdict(list), defaultdict(dict)
     versions, seen, labels, icons = {}, defaultdict(set), {}, set()
     for n, b in read_pack(game / 'data/db.pack', lambda n: n.startswith('db\\')
-                          and n.split('\\')[1] in wanted | (STOCK_SCOPES if modules.gear else set())).items():
+                          and n.split('\\')[1] in wanted | (STOCK_SCOPES if only is None and modules.gear else set())).items():
         table = n.split('\\')[1]
         version, rows = decode(table, b)
         if versions.setdefault(table, version) != version:

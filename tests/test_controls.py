@@ -285,12 +285,12 @@ class InstallerTests(unittest.TestCase):
         inputs = mod.Inputs(Selection((), 'used_mods.txt', 'stamp', ()), [{'name': 'fixture.pack'}], 'db', 'sig')
         unit = dict(id='sea', label='白象王', category_label='怪兽', mod='fixture.pack', shanhai=True)
         preview = mod.Preview(game, inputs, [unit], ['跳过的兵种缺少陆战记录'], b'preview', '',
-                              modules=mod.Modules(True, True, True))
+                              modules=mod.Modules(True, True, True, True))
         windows, events = [], []
         open_manager = inst.preload_ui.open_manager
 
         def inspect(*args, modules):
-            self.assertEqual(modules, mod.Modules(True, True, True))
+            self.assertEqual(modules, mod.Modules(True, True, True, True))
             events.append(('检查', threading.get_ident()))
             return preview
 
@@ -327,7 +327,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(enabled)
             self.assertEqual(close, '暂不生成')
             self.assertLess(text.index('缺少陆战记录'), text.index('白象王'))
-            self.assertIn('精英 1、装备 0、Buff 0，跳过 1 项', win.elite_note.cget('text'))
+            self.assertIn('精英 1、装备 0、Buff 0、军队技能 0，跳过 1 项', win.elite_note.cget('text'))
             self.assertTrue(any('缺少陆战记录' in line for line in win.logs))
             generate.assert_called_once()
             save.assert_not_called()

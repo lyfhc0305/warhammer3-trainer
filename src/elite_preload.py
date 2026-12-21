@@ -11,6 +11,7 @@ from elite_mods import ModRegiments, Selection, discover_enabled
 import elite_safety as safety
 import gear_scan
 import mod_extras
+import mod_army
 from mod_orders import TRAINER_PACKS as OWN
 from game_compat import check_startup_tables, content_digest, database_digest, game_version, read_manifest
 from pack_io import read_pack, write_pack
@@ -86,6 +87,7 @@ class Modules:
     elites: bool = True
     gear: bool = False
     buffs: bool = False
+    army: bool = False
 
     @property
     def extras(self):
@@ -97,8 +99,9 @@ class Modules:
         # offers the new defaults. Launch checks must use the actual contents.
         if not meta or (meta.get('version', '').startswith('2.46.')
                         and 'modules' not in meta and 'extras' not in meta):
-            return cls(elites=True, gear=True, buffs=True)
-        return cls.from_pack(meta)
+            return cls(elites=True, gear=True, buffs=True, army=True)
+        selected = cls.from_pack(meta)
+        return selected if 'army' in meta.get('modules', {}) else replace(selected, army=True)
 
     @classmethod
     def from_pack(cls, meta):
@@ -107,7 +110,7 @@ class Modules:
             both = bool(meta and 'extras' in meta)
             return cls(True, both, both)
         opts = meta['modules']
-        if (type(opts) is not dict or set(opts) != {'elites', 'gear', 'buffs'}
+        if (type(opts) is not dict or set(opts) not in ({'elites', 'gear', 'buffs'}, {'elites', 'gear', 'buffs', 'army'})
                 or any(type(v) is not bool for v in opts.values()) or not any(opts.values())):
             raise ValueError('预加载开关记录无效')
         return cls(**opts)
@@ -128,6 +131,7 @@ class Preview:
     modules: Modules = Modules()
     notes: tuple = ()
     scan: gear_scan.Scan | None = None
+    army: tuple = ()
 
 
 def selection_for(game, ca=None, *, order=None):
@@ -228,11 +232,14 @@ def _read_source(path, wanted_tables, modules):
     appearance = modules.elites or modules.gear
     models, icons, maps = {}, set(), []
     examples, count = [], 0
+    invalid_costs = False
     selected = False
     reserved = False
 
     def report(name, reason):
-        nonlocal count
+        nonlocal count, invalid_costs
+        if modules.army and name.lower().startswith(tuple('db\\' + t + '\\' for t in mod_army.METERS)):
+            invalid_costs = True
         count += 1
         if len(examples) < 5:
             examples.append(f'{name[:200]}  {str(reason)[:180]}')
@@ -240,7 +247,7 @@ def _read_source(path, wanted_tables, modules):
     def collect(name, size):
         nonlocal reserved
         low = name.casefold()
-        if low in ALLOWED or low in mod_extras.ALLOWED:
+        if low in ALLOWED or low in mod_extras.ALLOWED or low in mod_army.ALLOWED:
             reserved = True
         if appearance and low.endswith(safety.MODELS):
             models[low] = bool(size) and models.get(low, True)
@@ -276,6 +283,11 @@ def _read_source(path, wanted_tables, modules):
         except (ValueError, KeyError, IndexError, struct.error) as exc:
             report(name, exc)
             del files[name]
+    if invalid_costs:
+        # Never turn a damaged charge table into an unmetered army ability.
+        for name in list(files):
+            if name.lower().startswith('db\\army_special_abilities_tables\\'):
+                del files[name]
     note = ''
     if count:
         note = f'{path.name}  跳过 {count} 项  ' + '；'.join(examples)
@@ -310,6 +322,8 @@ def capture(game, ca=None, *, tables=None, raw_packs=None, modules=Modules(), or
         wanted_tables = wanted_tables | mod_extras.GEAR_SOURCES | mod_extras.ABILITY_TABLES
     if modules.buffs:
         wanted_tables = wanted_tables | mod_extras.BUFF_SOURCES
+    if modules.army:
+        wanted_tables = wanted_tables | mod_army.SOURCES
     appearance = modules.elites or modules.gear
     staged = {}
     for path in sel.paths:
@@ -512,7 +526,7 @@ def _catalog_loc(units):
 
 
 def _payload(files, metadata):
-    if set(files) - ALLOWED - (mod_extras.ALLOWED if metadata.get('extras') else set()):
+    if set(files) - ALLOWED - (mod_extras.ALLOWED if metadata.get('extras') else set()) - mod_army.ALLOWED:
         raise ValueError('精英包中出现意外文件')
     check_startup_tables(files)
     marker = {**metadata, 'content': content_digest(files)}
@@ -526,7 +540,7 @@ def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, r
     index = safety.UnitSafety()
     raw_packs = {}
     inputs = capture(game, ca, tables=index, raw_packs=raw_packs, modules=modules, order=order)
-    if not inputs.sources or not (modules.elites or modules.extras):
+    if not inputs.sources or not (modules.elites or modules.extras or modules.army):
         return Preview(game, inputs, [], [], b'', previous, modules=modules)
     if modules.elites or modules.gear:
         wanted = (LOOKUPS | safety.TABLES) if modules.elites else mod_extras.ABILITY_TABLES
@@ -560,11 +574,17 @@ def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, r
         gear, buffs, extension = mod_extras.generate(game, raw_packs, skipped, modules, index,
                                                     notes, mods.labels if modules.elites else None, scan)
         files.update(extension)
+    army = []
+    if modules.army:
+        army, extension = mod_army.generate(game, raw_packs, modules, skipped, index.warnings,
+                                           mods.labels if modules.elites else None)
+        files.update(extension)
     if files:
         meta = dict(api=API, version=VERSION, game=GAME_VERSION, signature=inputs.signature,
-                    database=inputs.database, sources=inputs.sources, units=sources)
+                    database=inputs.database, sources=inputs.sources, units=sources, modules=asdict(modules))
+        if modules.army:
+            meta['army'] = len(army)
         if modules.extras:
-            meta['modules'] = asdict(modules)
             meta['extras'] = dict(gear=len(gear), buffs=len(buffs))
             if scan and mod_extras.LOC in files:
                 meta['gear_scan'] = gear_scan.validate_saved(scan.used)
@@ -572,7 +592,7 @@ def generate(game, ca=None, previous='', *, modules=Modules(), installed=None, r
     if selection_for(game, ca, order=order).signature != inputs.selection.signature or database_digest(game) != inputs.database:
         raise ValueError('扫描期间清单或文件发生变化，请重新扫描')
     return Preview(game, inputs, units, skipped, payload, previous, content, tuple(index.warnings),
-                   tuple(gear), tuple(buffs), modules, tuple(notes), scan)
+                   tuple(gear), tuple(buffs), modules, tuple(notes), scan, tuple(army))
 
 
 def inspect_pack(path):
@@ -586,13 +606,16 @@ def inspect_pack(path):
         meta = json.loads(files.pop(MARKER))
         if (not isinstance(meta, dict) or meta.get('api') != API or meta.get('game') != GAME_VERSION
                 or not isinstance(meta.get('version'), str) or not isinstance(meta.get('sources'), list)
-                or meta.get('content') != content_digest(files) or set(files) - ALLOWED - mod_extras.ALLOWED):
+                or meta.get('content') != content_digest(files) or set(files) - ALLOWED - mod_extras.ALLOWED - mod_army.ALLOWED):
             raise ValueError('精英包文件或协议不匹配')
         order = sha(json.dumps([API, GAME_VERSION, meta['database'], meta['sources']], sort_keys=True).encode())
         if meta['signature'] != order:
             raise ValueError('精英包来源记录已损坏')
         ids = meta['units']
         modules = Modules.from_pack(meta)
+        if modules.army != ('army' in meta):
+            raise ValueError('军队技能开关与目录不符')
+        mod_army.validate(files, meta.get('army', 0))
         catalog = mod_extras.validate(files, meta.get('extras'))
         # Derived only from the validated local directories, never user metadata.
         meta.pop('_catalog_ids', None)
@@ -616,7 +639,7 @@ def inspect_pack(path):
         if (modules.extras != ('extras' in meta) or (not modules.elites and ids)
                 or (not modules.gear and counts.get('gear')) or (not modules.buffs and counts.get('buffs'))):
             raise ValueError('开关和实际预加载内容不符')
-        if ids == {} and mod_extras.LOC in files and not set(files).intersection(ALLOWED):
+        if ids == {} and (mod_extras.LOC in files or mod_army.LOC in files) and not set(files).intersection(ALLOWED):
             return meta
         loc = decode_loc(files[LOC])
         values = [r[1] for r in loc[1:]]

@@ -44,10 +44,10 @@ def _same_sources(info, inputs):
 
 def _same_result(info, preview):
     return bool(preview.payload and info['content'] == preview.content
-                # A 2.46 pack with identical content needs no refresh when
+                # An older pack with identical content needs no refresh when
                 # the new default switches find nothing to add.
                 and (preload.Modules.from_pack(info) == preview.modules
-                     or (not preview.gear and not preview.buffs
+                     or (not preview.gear and not preview.buffs and not preview.army
                          and preload.Modules.for_preview(info) == preview.modules))
                 and info['units'] == {u['id']: u['mod'] for u in preview.units})
 

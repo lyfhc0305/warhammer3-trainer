@@ -213,7 +213,7 @@ local function new_battle_trainer(manager)
         pcall(function()
             local time = manager:time_elapsed_ms()
             siege_log.add(time, event, 'when', os.date('%Y-%m-%d %H:%M:%S'), 'version', GENERAL_DATA.version,
-                'type', manager:battle_type(), 'cooldown', cooldown_on, 'quick', quick ~= nil,
+                'type', manager:battle_type(), 'cooldown', cooldown_on, 'quick', quick and quick.enabled or false,
                 'general', general.mode(), 'vigour', fatigue_on, 'conflict', manager:is_conflict_phase(),
                 'trainer_vanguard', vanguard_status)
             for _, u in ipairs(units()) do
@@ -261,7 +261,13 @@ local function new_battle_trainer(manager)
             local state = pending and '待恢复' or (shield.on and '开' or '关')
             sync_button(ui.shield, (pending and '友伤防护：' or '友伤防护（试验）：') .. state, pending and 'danger' or (shield.on and 'enabled' or 'active'))
         end
-        local lit = magic_on or cooldown_on or silence_on or free_fire or shield.on
+        if ui.army_refresh then
+            local enabled = quick and quick.enabled
+            local title = quick and not quick.standby and '军队额外快充' or '军队技能刷新'
+            sync_button(ui.army_refresh, title .. '：' .. (enabled and '开' or '关'), enabled and 'enabled' or 'active')
+            ui.army_refresh:SetDisabled(not quick or final_phase or stopped)
+        end
+        local lit = magic_on or cooldown_on or silence_on or free_fire or shield.on or (quick and quick.enabled)
         sync_state(ui.card_magic, lit and 'enabled' or 'active')
         sync_state(ui.sec_magic, lit and 'accent_sm' or 'section')
     end
@@ -849,6 +855,17 @@ local function new_battle_trainer(manager)
     function api.action(action)
         assert(allowed(), '战斗已结束，或属于多人/录像模式')
         if action:match('^buff_') then return buffs.click(action) end
+        if action == 'army_refresh' then
+            if not quick or final_phase then return end
+            quick.toggle()
+            update_magic_buttons()
+            if quick.enabled then
+                report('本场已开启，交战后在右侧施放本军支持的技能')
+            else
+                report(quick.standby and '军队技能刷新已关闭' or '额外快充已关闭，战前原版加成仍生效')
+            end
+            return
+        end
         if action == 'magic' or action == 'cooldown' then
             if action == 'magic' then magic_on = not magic_on else cooldown_on = not cooldown_on; ability_wait = 0 end
             local enabling = action == 'magic' and magic_on or action == 'cooldown' and cooldown_on
@@ -1138,7 +1155,10 @@ local function new_battle_trainer(manager)
         local saved_x, saved_y = string.match(core:svr_load_string('wh3pt_battle_launcher') or '', '^(%d+),(%d+)$')
         local saved_px, saved_py = string.match(core:svr_load_string('wh3pt_battle_panel') or '', '^(%d+),(%d+)$')
         launcher_s, placed = s, saved_x ~= nil
-        if quick then guard(function() quick.bind(make,root,w/s,h/s,fit_text,set_help) end) end
+        if quick and not guard(function() quick.bind(make,root,w/s,h/s,fit_text,set_help) end) then
+            guard(quick.stop)
+            quick=nil
+        end
         ui.panel_placed = saved_px ~= nil
         ui.panel_x, ui.panel_y = tonumber(saved_px), tonumber(saved_py)
         local default_x = math.max(0, w - 400 * s - 8 * s - lw * s)
@@ -1177,7 +1197,14 @@ local function new_battle_trainer(manager)
 
         -- Section 2: Magic & Suppression
         ui.card_magic = make(panel, 'card_magic', 'card', 8, 136, 352, 86, '', 'active')
-        ui.sec_magic = make(panel, 'sec_magic', 'label', 14, 140, 166, 18, '法术与防护', 'section', 12)
+        if quick then
+            ui.army_refresh = make(panel, 'army_refresh', 'button', 14, 138, 166, 20, '', 'active', 12)
+            set_help(ui.army_refresh, quick.standby
+                and '本场独立开关。交战后在右侧重复施放本军已拥有的适配技能，计量技能按快充进度施放。保留原版按钮、次数和冷却。'
+                or '战前已开启军队技能刷新。这里可暂停额外快充，原版技能的战前冷却、次数及消耗加成持续到战斗结束。')
+        else
+            ui.sec_magic = make(panel, 'sec_magic', 'label', 14, 140, 166, 18, '法术与防护', 'section', 12)
+        end
         ui.shield = make(panel, 'shield', 'button', 188, 138, 166, 20, '', 'active', 12)
         set_help(ui.shield, '仅本场为玩家部队设置友方效果伤害免疫属性，含后加入的玩家部队。弹丸、爆炸和漩涡的覆盖待实测。不会保护 AI 盟军或敌军。')
         magic_ui = make(panel, 'magic', 'button', 14, 160, 166, 26, '', 'active', 12)
@@ -1237,9 +1264,12 @@ local function new_battle_trainer(manager)
                     buffs.load()
                     magic_on = core:svr_load_bool('wh3pt_magic_enabled') == true
                     cooldown_on = core:svr_load_bool('wh3pt_cooldown_enabled') == true
-                    if core:svr_load_bool('wh3pt_quick_enabled') == true and QUICK_DATA and QUICK_DATA.casts then
+                    local native = core:svr_load_bool('wh3pt_quick_enabled') == true
+                    local standby = not native and core:svr_load_bool('wh3pt_quick_prepared') == true
+                    if (native or standby) and QUICK_DATA and QUICK_DATA.casts then
                         quick = new_quick_charge(manager, QUICK_DATA, owner,
-                            core:svr_load_bool('wh3pt_quick_fixed') == true, command, report)
+                            native and core:svr_load_bool('wh3pt_quick_fixed') == true, command, report, standby,
+                            function(u) return u:is_player_controlled() or general.owns(u) end)
                     end
                     silence_on = core:svr_load_bool('wh3pt_silence_enabled') == true
                     if core:svr_load_bool('wh3pt_general_enabled') == true then general.set_mode('all') end
@@ -1262,7 +1292,7 @@ local function new_battle_trainer(manager)
                 or c.string == 'wh3pt_battle_mode' or c.string == 'wh3pt_battle_revive'
                 or c.string == 'wh3pt_battle_heal' or c.string == 'wh3pt_battle_ammo'
                 or c.string == 'wh3pt_battle_magic' or c.string == 'wh3pt_battle_cooldown'
-                or c.string == 'wh3pt_battle_shield'
+                or c.string == 'wh3pt_battle_shield' or c.string == 'wh3pt_battle_army_refresh'
                 or c.string == 'wh3pt_battle_silence' or c.string == 'wh3pt_battle_general'
                 or c.string == 'wh3pt_battle_doctrine' or c.string == 'wh3pt_battle_general_pick'
                 or c.string == 'wh3pt_battle_general_key' or c.string == 'wh3pt_battle_general_fire'
@@ -1328,9 +1358,10 @@ local function new_battle_trainer(manager)
             guard(function() api.tick(final_phase) end)
             guard(api.fatigue_tick)
             guard(api.silence_tick)
-            if quick and allowed() and not final_phase and not guard(quick.tick) then
+            if quick and quick.enabled and allowed() and not final_phase and not guard(quick.tick) then
                 guard(quick.stop)
                 quick=nil
+                guard(update_magic_buttons)
             end
             if allowed() then guard(buffs.tick) end
             if shield.on and allowed() then guard(shield.update) end
@@ -1349,7 +1380,7 @@ local function new_battle_trainer(manager)
         end
         manager:register_phase_change_callback('VictoryCountdown', function()
             final_phase = true
-            if quick then guard(quick.stop) end
+            if quick then guard(quick.stop); guard(update_magic_buttons) end
             general.victory()
             guard(function() api.tick(true) end)
         end)

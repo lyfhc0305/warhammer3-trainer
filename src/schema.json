@@ -29,6 +29,372 @@
       }
     ]
   },
+  "agent_subtypes_tables": {
+    "3": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "auto_generate",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "is_caster",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "small_icon",
+        "type": "OptionalStringU8",
+        "default": "ui/campaign ui/agents/paladin.png"
+      },
+      {
+        "name": "associated_unit_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_actor_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "show_in_ui",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cap",
+        "type": "I32",
+        "default": "-1"
+      },
+      {
+        "name": "has_female_name",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_gain_xp",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "loyalty_is_applicable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "contributes_to_agent_cap",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitment_category",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "magic_lore",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "names_group",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "can_be_loaned",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "saving_settings",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_vo_culture_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "spam_click_vo_enabled",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_equip_ancillaries",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cost",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "recruitment_button_active_icon_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "recruitment_button_background_icon_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "audio_force_contextual_vo",
+        "type": "Boolean",
+        "default": "false"
+      }
+    ],
+    "2": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "auto_generate",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "is_caster",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "small_icon",
+        "type": "OptionalStringU8",
+        "default": "ui/campaign ui/agents/paladin.png"
+      },
+      {
+        "name": "associated_unit_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_actor_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "show_in_ui",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cap",
+        "type": "I32",
+        "default": "-1"
+      },
+      {
+        "name": "has_female_name",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_gain_xp",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "loyalty_is_applicable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "contributes_to_agent_cap",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitment_category",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "magic_lore",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "names_group",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "can_be_loaned",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "saving_settings",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_vo_culture_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "spam_click_vo_enabled",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_equip_ancillaries",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cost",
+        "type": "I32",
+        "default": null
+      },
+      {
+        "name": "recruitment_button_active_icon_path",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "recruitment_button_background_icon_path",
+        "type": "OptionalStringU8",
+        "default": null
+      }
+    ],
+    "1": [
+      {
+        "name": "key",
+        "type": "StringU8",
+        "default": null,
+        "is_key": true
+      },
+      {
+        "name": "auto_generate",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "is_caster",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "small_icon",
+        "type": "OptionalStringU8",
+        "default": "ui/campaign ui/agents/paladin.png"
+      },
+      {
+        "name": "associated_unit_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "audio_voiceover_actor_group",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "show_in_ui",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cap",
+        "type": "I32",
+        "default": "-1"
+      },
+      {
+        "name": "has_female_name",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_gain_xp",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "loyalty_is_applicable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "contributes_to_agent_cap",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitment_category",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "magic_lore",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "names_group",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "can_be_loaned",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "recruitable",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "saving_settings",
+        "type": "StringU8",
+        "default": null
+      },
+      {
+        "name": "audio_vo_culture_override",
+        "type": "OptionalStringU8",
+        "default": null
+      },
+      {
+        "name": "spam_click_vo_enabled",
+        "type": "Boolean",
+        "default": "false"
+      },
+      {
+        "name": "can_equip_ancillaries",
+        "type": "Boolean",
+        "default": "true"
+      },
+      {
+        "name": "cost",
+        "type": "I32",
+        "default": null
+      }
+    ]
+  },
   "ai_usage_groups_tables": {
     "12": [
       {

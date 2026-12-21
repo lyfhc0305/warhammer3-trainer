@@ -31,8 +31,8 @@ def summary(review):
         return 'Mod 预加载检查未完成。' + ('启动前请先停用独立包。' if review.at_risk else '详见「查看日志」。')
     preview = review.preview
     result = f'Mod 预加载检查完成，合格 {len(preview.units)} 个，跳过 {len(preview.skipped)} 项。'
-    if preview.modules.extras:
-        result = f'预加载检查完成，精英 {len(preview.units)}、装备 {len(preview.gear)}、Buff {len(preview.buffs)}，跳过 {len(preview.skipped)} 项。'
+    if preview.modules.extras or preview.modules.army:
+        result = f'预加载检查完成，精英 {len(preview.units)}、装备 {len(preview.gear)}、Buff {len(preview.buffs)}、军队技能 {len(preview.army)}，跳过 {len(preview.skipped)} 项。'
     selection = preview.inputs.selection
     if selection.fallback:
         result += selection.fallback
@@ -117,7 +117,7 @@ def describe(preview, search='', review=None):
         row = f"    {tag}{title}    {item['category_label']}{pool}    {item['id']}"
         if search.casefold() in (item['mod'] + row).casefold():
             groups[item['mod']].append(row)
-    for category, entries in [('装备', preview.gear), ('Buff', preview.buffs)]:
+    for category, entries in [('装备', preview.gear), ('Buff', preview.buffs), ('军队技能', preview.army)]:
         for item in entries:
             info = item.get('slot_label') or item.get('hint', '')
             if category == '装备':
@@ -173,7 +173,7 @@ class Manager:
         self.source_btn.configure(menu=self.source_menu)
         self.options, self.buttons = {}, {}
         defaults = preload.Modules.for_preview()
-        for key, label in (('elites', '精英'), ('gear', '装备（试用）'), ('buffs', '特殊 Buff（试用）')):
+        for key, label in (('elites', '精英'), ('gear', '装备（试用）'), ('buffs', '特殊 Buff（试用）'), ('army', '军队技能')):
             self.options[key] = tk.BooleanVar(win, getattr(defaults, key))
             btn = tk.Checkbutton(toggles, text=label, variable=self.options[key], command=self.refresh,
                 bg=THEME['bg'], fg=THEME['ink'], activebackground=THEME['bg'],
@@ -365,9 +365,11 @@ class Manager:
         for key, option in self.options.items():
             option.set(getattr(preview.modules, key))
         self.title.configure(text=f'合格 {len(preview.units)} 个    ·    山海池 {special} 个    ·    跳过 {len(preview.skipped)} 项')
-        if preview.modules.extras:
-            self.title.configure(text=f'精英 {len(preview.units)} · 装备 {len(preview.gear)} · Buff {len(preview.buffs)} · 跳过 {len(preview.skipped)}')
+        if preview.modules.extras or preview.modules.army:
+            self.title.configure(text=f'精英 {len(preview.units)} · 装备 {len(preview.gear)} · Buff {len(preview.buffs)} · 军队技能 {len(preview.army)} · 跳过 {len(preview.skipped)}')
         state = '未生成独立包，装备需生成并勾选后生效' if preview.modules.gear else '未生成独立包，仍可用精英动态扫描'
+        if preview.army:
+            state = '请生成并勾选预加载包后使用 Mod 军队技能刷新'
         if self.previous:
             if not preview.payload:
                 state = '旧包已保留'
@@ -386,7 +388,7 @@ class Manager:
                 state += '。没有可写入的内容，请先停用'
             else:
                 state += '。启动前请先刷新或停用' if self.previous else '。启动前请先生成或停用'
-        if not preview.modules.elites and not preview.modules.extras:
+        if not preview.modules.elites and not preview.modules.extras and not preview.modules.army:
             self.title.configure(text='未选择预加载内容')
             state = ('原包仍保留。要全部关闭，请在启动器取消勾选独立包。' if self.previous
                      else '请选择需要预加载的内容。精英动态扫描仍可用。')
@@ -417,8 +419,8 @@ class Manager:
         if self.busy or not self.review or not self.review.can_save:
             return
         prompt = f'将 {len(preview.units)} 个精英写入 data/{preload.NAME}，跳过 {len(preview.skipped)} 项。\n'
-        if preview.modules.extras:
-            prompt = (f'将 {len(preview.units)} 个精英、{len(preview.gear)} 件装备、{len(preview.buffs)} 个特殊 Buff'
+        if preview.modules.extras or preview.modules.army:
+            prompt = (f'将 {len(preview.units)} 个精英、{len(preview.gear)} 件装备、{len(preview.buffs)} 个特殊 Buff、{len(preview.army)} 项军队技能'
                       f'写入 data/{preload.NAME}。跳过 {len(preview.skipped)} 项。请先用新档测试。\n')
         selection = preview.inputs.selection
         if selection.manual or selection.fallback:
@@ -473,7 +475,7 @@ class Manager:
             meta = preload.inspect_pack(filename)
             extras = meta.get('extras', {})
             prompt = (f"恢复 v{meta['version']} 的 {len(meta['units'])} 个精英、"
-                      f"{extras.get('gear', 0)} 件装备和 {extras.get('buffs', 0)} 个 Buff？\n"
+                      f"{extras.get('gear', 0)} 件装备、{extras.get('buffs', 0)} 个 Buff 和 {meta.get('army', 0)} 项军队技能？\n"
                       '需要原游戏数据、Mod 和顺序一致，且通过当前检查。当前扩展包会先备份。')
         except (ValueError, OSError, KeyError) as exc:
             messagebox.showerror('恢复备份', str(exc), parent=self.win)
@@ -511,10 +513,10 @@ def smoke(report, game):
         initial = manager.modules()
         if initial != preview.modules or initial != preload.Modules.for_preview(manager.review.installed):
             raise ValueError('预加载初始勾选与预览或已有包不一致')
-        # Exercise all three switches through the worker, ending with all on.
+        # Exercise all switches through the worker, ending with all on.
         steps = []
-        for key, enabled in [('buffs', False), ('gear', False), ('elites', False),
-                             ('gear', True), ('buffs', True), ('elites', True)]:
+        for key, enabled in [('army', False), ('buffs', False), ('gear', False), ('elites', False),
+                             ('gear', True), ('buffs', True), ('elites', True), ('army', True)]:
             if manager.options[key].get() != enabled:
                 manager.buttons[key].invoke()
                 while manager.busy and time.monotonic() < deadline:
@@ -525,9 +527,10 @@ def smoke(report, game):
                     raise ValueError(manager.text.get('1.0', 'end').strip() or '扩展扫描超时')
                 opts = preview.modules
                 if (getattr(opts, key) != enabled or (not opts.elites and preview.units)
-                        or (not opts.gear and preview.gear) or (not opts.buffs and preview.buffs)):
+                        or (not opts.gear and preview.gear) or (not opts.buffs and preview.buffs)
+                        or (not opts.army and preview.army)):
                     raise ValueError('开关和预览结果不一致')
-                steps.append([len(preview.units), len(preview.gear), len(preview.buffs)])
+                steps.append([len(preview.units), len(preview.gear), len(preview.buffs), len(preview.army)])
         selection = preview.inputs.selection
         if selection.missing and '未找到的 Mod' not in manager.text.get('1.0', 'end'):
             raise ValueError('预加载窗口未列出缺失的 Mod')
@@ -538,13 +541,13 @@ def smoke(report, game):
             raise ValueError('预加载窗口状态与扫描结果不符')
         # The installation path presents the exact same result without rescanning.
         ready = open_manager(root, game, review=manager.review)
-        if ready.busy or ready.modules() != preload.Modules(True, True, True) or ready.preview is not preview or ready.save_btn.enabled != can_write:
+        if ready.busy or ready.modules() != preload.Modules(True, True, True, True) or ready.preview is not preview or ready.save_btn.enabled != can_write:
             raise ValueError('安装后检查结果未能复用')
         ready.win.destroy()
         result = dict(version=VERSION, api=preload.API, initial=vars(initial), modules=vars(preview.modules), steps=steps,
                       source=selection.source, fallback=selection.fallback, order_count=len(selection.orders),
                       units=len(preview.units), skipped=preview.skipped, notes=preview.notes,
-                      warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs),
+                      warnings=preview.warnings, gear=len(preview.gear), buffs=len(preview.buffs), army=len(preview.army),
                       shanhai=special, ui_checked=True, review_reused=True, sources=len(preview.inputs.sources),
                       missing=len(selection.missing), ambiguous=len(selection.ambiguous), blocked=len(selection.blocked),
                       unreadable=len(selection.unreadable), partial=len(selection.partial),

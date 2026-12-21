@@ -1,9 +1,10 @@
-"""One manual-battle bundle. No changes to native costs or currency sources."""
+"""Native pre-battle modifiers and a separate, dormant battle-only roster."""
 from collections import defaultdict
 from pathlib import Path
 import re
 
 from database import decode, encode
+from mod_text import ModText
 from pack_io import read_pack
 from shop_addon import encode_loc
 from strategic_data import chinese_labels
@@ -29,7 +30,32 @@ FLAGS = 'special_ability_to_auto_deactivate_flags_tables'
 GRANT = 'effect_bonus_value_unit_ability_junctions_tables'
 SOURCE_TABLES = BAR_TABLES | {ROC, FLAGS, GRANT}
 CD, USES, QUICK_ENABLE = 'wh3pt_army_recharge', 'wh3pt_army_uses', 'wh3pt_quick_enable'
+REPEAT_ENABLE = 'wh3pt_repeat_enable'
 SCOPE = 'faction_to_force_own'
+
+
+def hidden_unit(unit, key):
+    return dict(unit, key=key, requires_effect_enabling=True,
+                superseded_abilities_set=None, is_hidden_in_ui=True)
+
+
+def scripted_special(source, key, uid, *, passive=False, behaviour=None):
+    row = dict(source, key=key, unique_id=uid,
+               initial_recharge=86400.0 if passive else 0.0, num_uses=1 if passive else -1,
+               recharge_time=-1.0 if passive else 0.0, behaviour=behaviour,
+               additional_melee_cp=0, additional_missile_cp=0,
+               ability_available_ui_event=None, can_be_copied_to_transformation_unit=False)
+    if not passive:
+        row.update(ai_usage=None, ai_usage_template_group=None, shared_recharge_time=-1)
+    if row['target_friends'] and not row['target_enemies']:
+        row['only_affect_owned_units'] = True
+    return row
+
+
+def target_kind(row):
+    return ('ground' if row['target_ground'] else 'enemy' if row['target_enemies']
+            else 'friend' if row['target_friends'] else 'own')
+
 
 # Only fixed native three-tier bars. Never turn random rolls, lord upgrades,
 # scripted summons or an empty roster into grants of new skills.
@@ -71,18 +97,24 @@ def army_refresh(game, occupied):
 
     effect(CD, 'wh3_dlc29_effect_ability_cooldown_black_ark_bombardments')
     effect(USES, 'wh3_dlc25_effect_nur_chieftain_army_ability_uses_mod')
+    refreshable = set()
     for key, row in sorted(army.items()):
         base = row['unit_special_ability']
         u, s = units[base], special[base]
         if (s['passive'] or u['is_hidden_in_ui'] or u['source_type'] == 'quest'
+                or (u['is_unit_upgrade'] and s['spawned_unit'])
                 or s['num_uses'] == 0 or '_qb' in key or '_scripted' in key):
             continue
-        # These modifiers only adjust abilities already on the force. A zero
-        # count may be a scripted unlock. Never add uses to it or to -1.
+        # These modifiers only adjust ordinary abilities already on the force.
+        # Unit-upgrade summons belong to a lord or unit and can conflict with
+        # the engine's per-unit summon setup when rewritten at faction scope.
+        # A zero count may be a scripted unlock. Never add uses to it or to -1.
         if s['recharge_time'] > 0:
             link(CD, 'recharge_mod', key)
         if s['num_uses'] > 0:
             link(USES, 'uses_mod', key)
+        if s['recharge_time'] > 0 or s['num_uses'] > 0:
+            refreshable.add(key)
 
     rosters = defaultdict(set)
     for r in tables[FACTIONS]:
@@ -142,6 +174,7 @@ def army_refresh(game, occupied):
                          dict(effect=QUICK_ENABLE, scope=SCOPE, amount=1)],
                    hint='右下角免冷却、次数 +999、充能消耗降至 10%')
     private, charge = _early_access(tables, versions, army, units, special, effects, occupied, labels,
+                                    refreshable=refreshable,
                                     links_by_key=links_by_key, flags_by_ability=flags_by_ability)
     files.update(private)
     feature['early_passives'] = {
@@ -149,10 +182,14 @@ def army_refresh(game, occupied):
         'wh2_dlc09_sc_tmb_tomb_kings': 'wh3pt_early_tmb',
         'wh3_dlc29_sc_nag_undead_legions': 'wh3pt_early_tmb',
     }
+    # No native recharge, use-count or fixed-bar modifiers on the off path.
+    feature['standby'] = dict(id='army_standby', label='军队技能准备', sign=1, scope=SCOPE,
+                              effect=QUICK_ENABLE, early_passives=feature['early_passives'],
+                              also=[dict(effect=REPEAT_ENABLE, scope=SCOPE, amount=1)])
     return files, feature, charge
 
 
-def _early_access(tables, versions, army, units, special, effects, occupied, labels, *,
+def _early_access(tables, versions, army, units, special, effects, occupied, labels, *, refreshable,
                   links_by_key=None, flags_by_ability=None):
     """Script-only casts and dormant personal passives for hard-coded meters.
 
@@ -173,36 +210,42 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
             flags_by_ability[r['special_ability']].append(r)
     gods = {r['army_special_ability']: r for r in tables[ROC]}
     seeds = {**army, **units, **special}
+    names = ModText(labels, {})
 
     def copy(base, key, passive=False):
         if key in seeds or base not in units or special[base]['passive'] != passive:
             raise ValueError('专属充能技能无效：' + key)
         seeds[key] = True
-        out[UNIT].append(dict(units[base], key=key, requires_effect_enabling=True,
-                              superseded_abilities_set=None, is_hidden_in_ui=True))
+        out[UNIT].append(hidden_unit(units[base], key))
         # Keep the original phases, target flags, summoned unit and visuals.
         # Special engine behaviours consume/reset the real meter, so don't
         # attach them to scripted casts. Passive copies wait for a single reset.
-        row = dict(special[base], key=key, unique_id=allocate_ability_id(occupied, 1970000 + len(out[SPECIAL])),
-                   initial_recharge=86400.0 if passive else 0.0, num_uses=1 if passive else -1,
-                   recharge_time=-1.0 if passive else 0.0, behaviour=None,
-                   ability_available_ui_event=None, can_be_copied_to_transformation_unit=False)
-        if row['target_friends'] and not row['target_enemies']:
-            row['only_affect_owned_units'] = True
+        row = scripted_special(special[base], key, allocate_ability_id(occupied, 1970000 + len(out[SPECIAL])),
+                               passive=passive)
         out[SPECIAL].append(row)
         for tab, field in LINKS.items():
             if tab != SCALE:
                 out[tab].extend(dict(r, **{field: key}) for r in links_by_key[tab].get(base, ()))
-        label = labels.get('unit_abilities_onscreen_name_' + base, base)
+        label = names.get('unit_abilities_onscreen_name_' + base, base)
         for stem in ('unit_abilities_onscreen_name_', 'unit_abilities_tooltip_text_'):
             if labels.get(stem + base):
                 loc.append((stem + key, labels[stem + base], False))
         return row, label
 
-    if QUICK_ENABLE in effects:
-        raise ValueError('军队技能效果重名：' + QUICK_ENABLE)
-    out[EFFECT].append(dict(effects['wh3_main_effect_army_ability_enable_curse_of_the_slug_HIDDEN'],
-                            effect=QUICK_ENABLE, priority=0))
+    def active_copy(k, effect):
+        base = army[k]['unit_special_ability']
+        key = ('wh3pt_quick_' if effect == QUICK_ENABLE else 'wh3pt_repeat_') + k
+        row, label = copy(base, key)
+        out[ARMY].append(dict(army[k], army_special_ability=key, unit_special_ability=key,
+                              unique_id=allocate_ability_id(occupied, 1980000 + len(out[ARMY]))))
+        out[BONUS].append(dict(effect=effect, bonus_value_id='enable', force_ability=key))
+        return dict(key=key, native=k, base=base, label=label, target=target_kind(row))
+
+    for effect in (QUICK_ENABLE, REPEAT_ENABLE):
+        if effect in effects:
+            raise ValueError('军队技能效果重名：' + effect)
+        out[EFFECT].append(dict(effects['wh3_main_effect_army_ability_enable_curse_of_the_slug_HIDDEN'],
+                                effect=effect, priority=0))
     seen_casts = set()
     for r in sorted(tables[COST], key=lambda x: x['item_type']):
         k = r['item_type']
@@ -229,21 +272,30 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
         else:
             continue
         seen_casts.add(k)
-        key = 'wh3pt_quick_' + k
-        row, label = copy(base, key)
         if army_row['enables_siege_assault'] or not 0 < r['cost_value'] <= 10000:
             raise ValueError('未知军队技能规则：' + k)
-        out[ARMY].append(dict(army_row, army_special_ability=key, unit_special_ability=key,
-                              unique_id=allocate_ability_id(occupied, 1980000 + len(out[ARMY]))))
-        out[BONUS].append(dict(effect=QUICK_ENABLE, bonus_value_id='enable', force_ability=key))
-        if '{{tr:' in label:
-            label = '高级' + labels.get('unit_abilities_onscreen_name_' + base.removesuffix('_endless'), base)
+        cast = active_copy(k, QUICK_ENABLE)
+        if kind in ('waaagh', 'mark'):
+            cast['target'] = 'own'
         god = gods.get(k, {})
-        untargeted = not row['target_ground'] and not row['target_enemies'] and not row['target_friends']
-        target = ('own' if kind in ('waaagh', 'mark') or untargeted else 'ground' if row['target_ground']
-                  else 'enemy' if row['target_enemies'] else 'friend')
-        casts.append(dict(key=key, native=k, base=base, kind=kind, label=label, target=target,
-                          cost=r['cost_value'], tier=god.get('tier'), god=god.get('god_type')))
+        casts.append(dict(cast, kind=kind, cost=r['cost_value'], tier=god.get('tier'), god=god.get('god_type')))
+    # Only genuinely unmetered army actions. Never convert an unknown currency
+    # action into a free cast, or grant siege assault via a hidden duplicate.
+    ordinary = []
+    for k in sorted(refreshable - {r['item_type'] for r in tables[COST]}):
+        base = army[k]['unit_special_ability']
+        s = special[base]
+        if (units[base]['source_type'] != 'army' or army[k]['enables_siege_assault']
+                or s['behaviour'] or s['mana_cost'] or s['spawn_is_transformation']
+                or (not (s['target_ground'] or s['target_enemies'] or s['target_friends'])
+                    and (s['bombardment'] or s['vortex'] or s['activated_projectile'] or s['spawned_unit']))
+                or k.endswith('_ai') or any(token in k for token in (
+                    '_final_battle_', '_endgame_crisis_', '_quest_', '_pro10_', '_theatre_scheme_'))):
+            continue
+        cast = active_copy(k, REPEAT_ENABLE)
+        if cast['label'] == base:
+            cast['label'] = {'wh3_dlc29_army_abilities_stormvermin_menace_below': '地底威胁（暴风鼠）'}.get(k, base)
+        ordinary.append(cast)
     # Keep the ordinary rout exclusion. Only the hard-coded threshold condition
     # is replaced by our battle-side threshold check.
     seen_passives = set()
@@ -275,4 +327,4 @@ def _early_access(tables, versions, army, units, special, effects, occupied, lab
             passives.append(dict(key=key, native=base, race=race, tier=tier))
     files = {f'db\\{tab}\\wh3pt_quick': encode(tab, versions[tab], rows) for tab, rows in out.items() if rows}
     files[r'text\db\wh3pt_quick.loc'] = encode_loc(loc)
-    return files, dict(casts=casts, passives=passives)
+    return files, dict(casts=casts, passives=passives, ordinary=ordinary)

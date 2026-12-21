@@ -1,7 +1,9 @@
 -- Hard-coded battle meters have no army-local setter. Observe the player's
 -- actual earnings; never reset a native currency or replace a global rule.
-local function new_quick_charge(bm, data, owner, fixed, command, report)
+local function new_quick_charge(bm, data, owner, fixed, command, report, standby, owns)
     local api, buttons, shown, charges, rolls, fired = {}, {}, {}, {}, {}, {}
+    api.enabled, api.standby = not standby, standby
+    owns = owns or function(u) return u:is_player_controlled() end
     local hidden, page, last_cast, serial = false, 1, -1000, 0
     local label, next_page, fit, tip
     local function context(expr)
@@ -13,17 +15,19 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         if type(v)=='number' and v>=0 and v<100000000 then return v end
     end
     local function army()
-        if hidden or bm:is_multiplayer() or bm:is_replay() or not bm:is_conflict_phase()
+        if hidden or not api.enabled or bm:is_multiplayer() or bm:is_replay() or not bm:is_conflict_phase()
             or bm:is_any_cutscene_running() then return end
         local a = bm:get_player_army()
         if a and a:is_player_controlled() and a:faction_key()==owner then return a end
     end
-    local function roster()
-        local n = number(context('ArmyAbilitiesList.Size'))
+    -- In 9.0.6 ArmyAbilitiesList requires the pool flag, even for .Size.
+    local function roster(ryze)
+        local expr = ryze and 'ArmyAbilitiesList(true)' or 'ArmyAbilitiesList(false)'
+        local n = number(context(expr .. '.Size'))
         local list = {}
-        if not n or n>256 or n~=math.floor(n) then return list end
+        if not n or n>(api.mod_count or 0)+256 or n~=math.floor(n) then return list end
         for i=0,n-1 do
-            local key = context('ArmyAbilitiesList.At(' .. i .. ').RecordKey')
+            local key = context(expr .. '.At(' .. i .. ').RecordKey')
             if type(key)=='string' and key~='' then list[key]=true end
         end
         return list
@@ -94,7 +98,7 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
             local list = current_army:units()
             for i=1,list:count() do
                 local u = list:item(i)
-                if u:is_player_controlled() and u:is_deployed() and u:number_of_men_alive()>0
+                if owns(u) and u:is_deployed() and u:number_of_men_alive()>0
                     and not u:is_routing() and not u:is_shattered() then
                     local owned, id = {}, tostring(u:unique_ui_id())
                     for _, k in pairs(u:owned_passive_special_abilities()) do owned[k]=true end
@@ -110,8 +114,10 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         end
     end
     local function options(a, update)
-        local list, rows, status = roster(), {}, nil
+        local rows, status = {}, nil
         local normal, ryze = balance(a,false), balance(a,true)
+        local main_list = roster(false)
+        local ryze_list = ryze and roster(true) or {}
         local function add(d,c,cost)
             if c and cost>0 then rows[#rows+1]={def=d,bank=c,cost=cost} end
         end
@@ -137,6 +143,7 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         end
         local main_cap, ryze_cap = 300, 900
         for _, d in ipairs(data.casts) do
+            local list = d.kind=='ryze' and ryze_list or main_list
             if list[d.base] or list[d.native] then
                 if d.kind == 'ryze' and d.cost > ryze_cap then ryze_cap = d.cost
                 elseif (d.kind == 'mark' or d.kind == 'god' or d.kind == 'prisoner') and d.cost > main_cap then
@@ -157,6 +164,7 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         end
         local r = credit('ryze',ryze,ryze_cap)
         for _, d in ipairs(data.casts) do
+            local list = d.kind=='ryze' and ryze_list or main_list
             if list[d.base] or list[d.native] then
                 if d.kind=='waaagh' then
                     local limit = number(context('CurrentWaaaghThreshold'))
@@ -174,13 +182,21 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
             if x.cost~=y.cost then return x.cost<y.cost end
             return x.def.key<y.def.key
         end)
+        -- The hidden copies do not establish ownership. Require the original
+        -- in the local army's live list both when drawing and when casting.
+        if standby then
+            for _,d in ipairs(data.ordinary or {}) do
+                if main_list[d.native] or main_list[d.base] then rows[#rows+1]={def=d} end
+            end
+        end
         return rows,status
     end
     function api.bind(make, root, w, h, fit_text, set_help)
         fit,tip=fit_text,set_help
         local x,y=w-230,math.max(70,h-384)
-        label=make(root,'quick_label','label',x,y,158,24,'','accent_sm',12)
-        next_page=make(root,'quick_page','button',x+160,y,42,24,'›','active',12)
+        label=make(root,'quick_label','label',x,y,138,24,'','accent_sm',12)
+        next_page=make(root,'quick_page','button',x+140,y,62,24,'›','active',12)
+        tip(next_page,'下一页，末页点击返回第一页')
         label:SetVisible(false); next_page:SetVisible(false)
         for i=1,4 do
             buttons[i]=make(root,'quick_'..i,'button',x,y+26*i,202,24,'','active',12)
@@ -193,32 +209,57 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         if page>pages then page=1 end
         label:SetVisible(#rows>0 or status~=nil)
         next_page:SetVisible(pages>1)
-        if pages>1 then fit(next_page,page..'/'..pages..' ›','active') end
-        if status or #rows>0 then fit(label,status or '快充 · 点击施放','accent_sm') end
+        if pages>1 then fit(next_page,page..'/'..pages..'›','active') end
+        if status or #rows>0 then fit(label,status or '军队技能 · 点击施放','accent_sm') end
         shown={}
         for i,b in ipairs(buttons) do
             local x=rows[(page-1)*4+i]
             b:SetVisible(x~=nil)
             if x then
-                local ready=x.bank.value>=x.cost
+                local ready=not x.bank or x.bank.value>=x.cost
                 local desc=x.def.target=='own' and '作用于本军' or x.def.target=='friend' and '对准镜头中心的己方单位'
                     or x.def.target=='enemy' and '对准镜头中心的可见敌军' or '施放到镜头中心'
                 local suffix=ready and (x.def.target=='own' and '施放' or '镜头中心') or
                     (math.floor(x.bank.value*100/x.cost)..'%')
                 fit(b,x.def.label..' · '..suffix,ready and 'enabled' or 'inactive')
                 b:SetDisabled(not ready)
-                tip(b,x.def.label..' · '..desc..'。快充 '..math.floor(x.bank.value)..' / '..x.cost..'，保留原版计量条。')
+                local info=x.bank and ('快充 '..math.floor(x.bank.value)..' / '..x.cost..'，保留原版计量条。')
+                    or '重复施放，不修改原按钮的冷却和次数。'
+                tip(b,x.def.label..' · '..desc..'。'..info)
                 if ready then shown[i]=x.def.key end
             end
         end
     end
     function api.tick()
+        if not api.enabled then return end
         local a=army()
         if not a then draw({}); return end
-        draw(options(a,true))
+        local rows,status=options(a,true)
+        draw(rows,status)
+        if api.announce and not status and #rows==0 then
+            report('本军暂未识别到可额外施放的技能，交战中将持续检查')
+        end
+        api.announce=false
+    end
+    function api.toggle()
+        if hidden then return end
+        if standby and api.mod_count==nil and data.ordinary then
+            api.mod_count=load_mod_catalog('army',data.ordinary) or 0
+        end
+        api.enabled=not api.enabled
+        api.announce=api.enabled
+        -- Do not reset charges, rolls, one-shot passives or the cast debounce
+        -- when the player hides and reopens the tray.
+        if not api.enabled then draw({}) end
     end
     local function target(a,d)
-        local focus=bm:camera():target()
+        -- 9.0.6 also requires a battle_vector for army-wide casts. Supply
+        -- a live friendly unit position without depending on the camera.
+        local focus
+        if d.target~='own' then
+            focus=bm:camera():target()
+            if not focus then return end
+        end
         if d.target=='ground' then return focus end
         local enemy=d.target=='enemy'
         local armies=enemy and bm:get_non_player_alliance():armies()
@@ -229,11 +270,13 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
                 local u=list:item(j)
                 if u:is_deployed() and u:number_of_men_alive()>0 and
                    ((enemy and u:is_valid_target() and u:is_visible_to_alliance(bm:get_player_alliance()))
-                    or (not enemy and u:is_player_controlled())) then
+                    or (not enemy and owns(u))) then
                     local p=u:position()
-                    if d.target=='own' then return p end
-                    local dist=p:distance_xz(focus)
-                    if dist<distance then best,distance=p,dist end
+                    if p then
+                        if d.target=='own' then return p end
+                        local dist=p:distance_xz(focus)
+                        if dist<distance then best,distance=p,dist end
+                    end
                 end
             end
         end
@@ -249,30 +292,27 @@ local function new_quick_charge(bm, data, owner, fixed, command, report)
         local rows=options(a,false)
         for _, x in ipairs(rows) do
             local d=x.def
-            if d.key==key and x.bank.value>=x.cost then
-                local p
-                if d.target~='own' then
-                    p=target(a,d)
-                    if not p then report('请把镜头中心移到有效目标上','danger'); return end
-                end
-                last_cast=now
-                local ok, res = pcall(function()
-                    if d.target=='own' then return a:use_special_ability(d.key) end
-                    return a:use_special_ability(d.key,p)
-                end)
-                if not ok or res==false then
-                    report('游戏拒绝了快充施放','danger')
+            if d.key==key and (not x.bank or x.bank.value>=x.cost) then
+                local p=target(a,d)
+                if not p then
+                    report(d.target=='own' and '本军没有可用的在场部队' or '请把镜头中心移到有效目标上','danger')
                     return
                 end
-                x.bank.value=x.bank.value-x.cost
+                last_cast=now
+                local ok, res = pcall(function() return a:use_special_ability(d.key,p) end)
+                if not ok or res==false then
+                    report('游戏拒绝了军队技能施放','danger')
+                    return
+                end
+                if x.bank then x.bank.value=x.bank.value-x.cost end
                 if d.kind=='ushabti' then fired.ushabti=true end
                 if d.tier then serial=serial+1; rolls={} end
-                report('已请求快充施放 · '..d.label)
+                report('已请求施放 · '..d.label)
                 break
             end
         end
         draw(options(a,false))
     end
-    function api.stop() hidden=true; draw({}) end
+    function api.stop() hidden=true; api.enabled=false; draw({}) end
     return api
 end

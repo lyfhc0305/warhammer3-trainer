@@ -15,7 +15,7 @@ from ui_engine import FONT_SIZES, compensate, engine_rgb
 
 RESOLUTIONS = [(1280, 720), (1920, 1080), (2560, 1440)]
 TEXT_SCALES = [1.0, 1.5, 2.0]
-VIEWS = ['总览', '阵营专属', '内政', '军队', '战斗', '精英', '神器', '特殊Buff', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
+VIEWS = ['总览', '阵营专属', '内政', '军队', '生成角色', '战斗', '精英', '神器', '特殊Buff', 'sheet', 'collapsed', 'search', 'favs', 'preset', 'scale']
 
 
 @requires_game
@@ -2652,6 +2652,8 @@ class InGameTests(unittest.TestCase):
                 self.lua.execute(begin)
                 self.assertFalse(self.g.svr.wh3pt_cooldown_enabled)
                 self.assertTrue(self.g.svr.wh3pt_quick_enabled)
+                self.assertFalse(self.g.svr.wh3pt_quick_prepared)
+                self.assertIsNone(self.g.bundles.wh3pt_army_standby)
                 self.assertEqual(self.g.svr.wh3pt_quick_fixed, bool(bar))
                 bundle = self.g.bundles.wh3pt_army_refresh
                 self.assertEqual({e.key(e): e.value(e) for e in bundle.entries.values()}, expected)
@@ -2661,9 +2663,46 @@ class InGameTests(unittest.TestCase):
                 self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
                 self.assertFalse(self.g.svr.wh3pt_quick_enabled)
                 self.api.click('toggle_army_refresh')
+                self.lua.execute("core:trigger_event('BattleBeingFought',{is_autoresolved=function() return true end})")
+                self.assertIsNone(self.g.bundles.wh3pt_army_standby)
                 self.lua.execute(begin)
                 self.assertIsNone(self.g.bundles.wh3pt_army_refresh)
+                self.assertFalse(self.g.svr.wh3pt_quick_enabled)
+                self.assertFalse(self.g.svr.wh3pt_quick_fixed)
+                self.assertTrue(self.g.svr.wh3pt_quick_prepared)
+                self.assertEqual(self.api.read(definition), (False, None))
+                standby={'wh3pt_quick_enable':1,'wh3pt_repeat_enable':1}
+                standby.update({k:v for k,v in expected.items() if k.startswith('wh3pt_early_')})
+                entries=self.g.bundles.wh3pt_army_standby.entries
+                self.assertEqual({e.key(e): e.value(e) for e in entries.values()}, standby)
+                self.assertTrue(all(e.scope(e)=='faction_to_force_own' for e in entries.values()))
                 self.lua.execute("core:trigger_event('BattleConflictFinished', {})")
+                self.assertIsNone(self.g.bundles.wh3pt_army_standby)
+                self.assertFalse(self.g.svr.wh3pt_quick_prepared)
+
+    def test_army_standby_rejection_keeps_other_modifiers(self):
+        from tests.test_faction import MOCK, HUMAN
+        self.lua.execute(MOCK)
+        name='wh3_dlc25_nur_tamurkhan'
+        self.g.mock_faction(name,HUMAN[name])
+        self.api.start()
+        self.api.apply('attack',True,'50')
+        self.lua.execute("""
+            local apply=cm.apply_custom_effect_bundle_to_faction
+            function cm:apply_custom_effect_bundle_to_faction(b,f)
+                if b:key()=='wh3pt_army_standby' then
+                    attempted=true
+                    table.remove(b.entries,2)
+                end
+                apply(self,b,f)
+            end
+            core:trigger_event('BattleBeingFought',{is_autoresolved=function() return false end})
+        """)
+        self.assertTrue(self.g.attempted)
+        self.assertIsNone(self.g.bundles.wh3pt_army_standby)
+        self.assertFalse(self.g.svr.wh3pt_quick_prepared)
+        self.assertTrue(self.g.svr.wh3pt_magic_pending)
+        self.assertIsNotNone(self.g.bundles.wh3pt_attack)
 
     def test_army_refresh_rejects_incomplete_bundle_and_nonhuman(self):
         from tests.test_faction import MOCK, HUMAN
@@ -2695,7 +2734,7 @@ class InGameTests(unittest.TestCase):
         self.lua.execute("cm:get_faction(actor_key).is_human=function() return false end; start_manual()")
         self.assertEqual(self.g.attempts, 1)
 
-    def test_army_refresh_tables_are_additive_and_costs_are_private(self):
+    def test_army_refresh_tables_are_additive_and_exclude_unit_summon_upgrades(self):
         import army_refresh as ar
         from shop_addon import decode_loc
         from database import fields_of
@@ -2728,9 +2767,16 @@ class InGameTests(unittest.TestCase):
         self.assertEqual(set(groups), {(ar.CD, 'recharge_mod'), (ar.USES, 'uses_mod')} |
                          {('wh3pt_bar_'+r, b) for r in ar.BARS for b in ('disable','enable')})
         cd, uses = groups[ar.CD, 'recharge_mod'], groups[ar.USES, 'uses_mod']
-        self.assertGreater(len(cd), 190)
-        self.assertGreater(len(uses), 180)
+        self.assertGreater(len(cd), 180)
+        self.assertGreater(len(uses), 150)
         self.assertTrue({'wh3_dlc25_army_abilities_pandemicium','wh2_main_army_abilities_the_menace_below'} <= cd & uses)
+        summon_upgrades = {
+            k for k, row in abilities.items()
+            if ui[row]['is_unit_upgrade'] and special[row]['spawned_unit']
+        }
+        self.assertFalse(summon_upgrades & (cd | uses))
+        self.assertTrue({'wh2_dlc16_army_abilities_roused_to_wrath_3',
+                         'wh3_dlc23_army_abilities_blood_and_fireborn'} <= summon_upgrades)
         for key in uses | cd:
             v = special[abilities[key]]
             self.assertFalse(v['passive'] or ui[abilities[key]]['is_hidden_in_ui'] or '_qb' in key)
@@ -3022,6 +3068,8 @@ class InGameTests(unittest.TestCase):
         api=self.api
         if view=='collapsed':
             api.click('tab_总览'); api.click('collapse')
+        elif view=='生成角色':
+            api.click('tab_军队'); api.click('spawn_open')
         elif view=='sheet':
             api.click('tab_总览'); api.click('rail_count')
         elif view=='preset':
@@ -3086,6 +3134,64 @@ class InGameTests(unittest.TestCase):
                     self.assertLessEqual(font*1.25*ts,w.h+1,(ctx,w.id,w.text))
                 if w.template=='ui/wh3pt/button':
                     self.assertGreaterEqual(w.h,24*min(layout.scale,1.0)-0.5,(ctx,w.id))
+
+    def test_character_spawn_search_confirmation_and_readback(self):
+        self.lua.execute("""
+            local f=cm:get_faction('player')
+            function f:has_home_region() return true end
+            function f:home_region() return {name=function() return 'capital' end} end
+            local map={wh_main_emp_lord='wh_main_emp_cha_general_0',wh_main_emp_captain='wh_main_emp_cha_captain_0'}
+            local prev=common.get_context_value
+            common.get_context_value=function(kind,key,prop)
+                if kind=='CcoAgentSubtypeRecord' and prop=='AssociatedUnitOverride.Key' then return map[key] end
+                return prev(kind,key,prop)
+            end
+            created=0
+            local function add(kind,key)
+                created=created+1
+                local id=500+created
+                local ch={cqi=function() return id end, faction=function() return f end,
+                    military_force=function() return characters[1]:military_force() end,
+                    character_type=function(_,t) return t==kind end,character_subtype_key=function() return key end,
+                    has_military_force=function() return kind=='general' end, is_wounded=function() return false end,
+                    is_null_interface=function() return false end}
+                table.insert(characters,ch)
+                return ch
+            end
+            function cm:create_force_with_general(owner,army,region,x,y,kind,key,a,b,c,d,leader,cb)
+                assert(owner=='player' and army=='' and region=='capital' and x==250 and y==350)
+                assert(kind=='general' and key=='wh_main_emp_lord' and leader==false)
+                local ch=add(kind,key)
+                self:callback(function() cb(ch:cqi()) end,0.1)
+            end
+            characters[1].has_region=function() return true end
+            characters[1].region=function() return f:home_region() end
+            function cm:create_agent(owner,kind,key,x,y,no_select)
+                assert(owner=='player' and kind=='champion' and key=='wh_main_emp_captain' and no_select)
+                assert(x==202 and y==302)
+                return add(kind,key)
+            end
+        """)
+        self.api.click('open')
+        self.show('生成角色')
+        for i, (key, query) in enumerate([('wh_main_emp_lord','帝国将军'), ('wh_main_emp_captain','EMP_CAPTAIN')]):
+            if i:
+                self.api.model.selected_cqi=101
+                self.api.click('spawn_filter_4')
+            self.g.widgets['wh3pt_search'].SetStateText(self.g.widgets['wh3pt_search'],query)
+            self.api.click('search_go')
+            make='spawn_make_'+key
+            self.assertFalse(self.g.widgets['wh3pt_'+make].dead)
+            self.api.click(make)
+            self.assertEqual(self.g.created,i)
+            self.api.click(make)
+            self.api.click(make)
+            self.g.flush()
+            self.assertEqual(self.g.created,i+1,list(self.g.logs.values()))
+            self.assertIn('已生成',self.api.model.status)
+        self.api.click('spawn_back')
+        self.assertIsNone(self.api.views.ui.spawn)
+        self.assertFalse(self.g.widgets['wh3pt_spawn_open'].dead)
 
     def test_layout_bounds_and_text_fit_at_resolutions_and_text_scales(self):
         self.populate()
@@ -3632,7 +3738,12 @@ class InGameTests(unittest.TestCase):
                     self.assertEqual(img.attrib.get('canresizeheight'),'true',n)
             if n.startswith('db\\unit_special_abilities_tables'):
                 rows=decode('unit_special_abilities_tables',b)[1]
-                expected = 12 + 15 + 54 + sum(bool(d.ability) for d in self.api.strategic.buffs.values())
+                battle = self.files[r'script\battle\mod\wh3pt_battle.lua'].decode()
+                data = next(line for line in battle.splitlines() if line.startswith('local QUICK_DATA = '))
+                ordinary = self.lua.execute(data + ';return QUICK_DATA.ordinary')
+                self.assertEqual({d.key for d in ordinary.values()},
+                                 {r['key'] for r in rows if r['key'].startswith('wh3pt_repeat_')})
+                expected = 12 + 15 + 54 + len(ordinary) + sum(bool(d.ability) for d in self.api.strategic.buffs.values())
                 self.assertEqual(n, r'db\unit_special_abilities_tables\wh3pt_merged')
                 self.assertEqual(len(rows),expected)
                 self.assertEqual(len({r['unique_id'] for r in rows}),expected)

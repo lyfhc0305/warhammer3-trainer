@@ -55,7 +55,7 @@ class PythonAuditFixTests(unittest.TestCase):
             settings.write_text(json.dumps({'game': str(game)}), encoding='utf-8')
             with patch.object(tc, 'user_data_dir', return_value=cfg_dir), \
                     patch.object(tc, '_registry_candidates', return_value=([], [])):
-                self.assertEqual(tc.discover_game(default=''), str(game))
+                self.assertEqual(os.path.normcase(tc.discover_game(default='')), os.path.normcase(str(game)))
             # Corrupt non-dict JSON must never raise AttributeError on import/discovery.
             for payload in ('null', '[]', '123', '"oops"'):
                 settings.write_text(payload, encoding='utf-8')

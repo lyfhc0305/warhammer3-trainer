@@ -31,19 +31,27 @@ local function load_mod_catalog(kind, catalog)
         if not header then return end
         local n,tag=header:match('^1|9%.0%.6|(%d+)|([0-9a-f]+)$')
         n=tonumber(n)
-        assert(n and n<=4096 and #tag==16,'目录版本不符')
+        assert(n and n<=(kind=='army' and 128 or 4096) and #tag==16,'目录版本不符')
         local rows,seen,base={},{},{}
         for i,d in ipairs(catalog) do
-            if kind=='gear' then base[d.id]=i else seen[d.id]=true end
+            if kind=='gear' then base[d.id]=i
+            elseif kind=='army' then seen[d.native]=true
+            else seen[d.id]=true end
         end
         for i=1,n do
             local line=loc(prefix..'_'..tag..'_'..i)
             assert(line and #line<=16384 and line:match('|$'),'目录缺失')
             local v={}
             for part in line:gmatch('([^|]*)|') do v[#v+1]=part end
-            assert(#v==(kind=='gear' and 15 or 12) and not seen[key(v[1])] and v[3]~='' and v[4]~='','目录条目无效')
+            assert(#v==(kind=='gear' and 15 or kind=='army' and 6 or 12) and not seen[key(v[1])] and v[3]~='' and v[4]~='','目录条目无效')
             local d={id=v[1],label=v[3],mod=v[4],mod_token=tag}
-            if kind=='gear' then
+            if kind=='army' then
+                assert(v[2]:match('^wh3pt_mod_repeat_[0-9a-f]+$') and #v[2]==33 and not seen[v[2]]
+                    and not v[1]:lower():match('^wh3pt_') and not key(v[5]):lower():match('^wh3pt_')
+                    and ({own=true,ground=true,friend=true,enemy=true})[v[6]],'军队技能键无效')
+                d.native,d.key,d.base,d.target=v[1],v[2],v[5],v[6]
+                seen[d.key]=true
+            elseif kind=='gear' then
                 assert(v[2]:match('^wh3pt_mod_anc_[0-9a-f]+$') and #v[2]==34 and not v[1]:match('^wh3pt_'),'装备键无效')
                 d.native_key,d.slot,d.slot_label,d.slot_order=v[2],key(v[5]),v[6],assert(tonumber(v[7]))
                 d.rarity,d.rarity_label,d.rarity_short,d.rarity_rank=key(v[8]),v[9],v[10],assert(tonumber(v[11]))
